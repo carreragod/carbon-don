@@ -1,0 +1,644 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { MessageFlags } from 'discord.js';
+import { resolveTmuxCwd, validateTmuxName } from '../src/infra/tmux.ts';
+import { agyProvider } from '../src/providers/agy/index.ts';
+import {
+  buildAgentsPanel,
+  buildKeysPanel,
+  buildModePanel,
+  buildPeekPanel,
+  buildQuestionFormModal,
+  buildQuestionPromptView,
+  buildTmuxNewSessionModal,
+  buildTmuxNewWindowModal,
+  buildTmuxPanel,
+  buildTmuxRunModal,
+  buildTmuxScreenPanel,
+} from '../src/transports/discord/commands.ts';
+import {
+  cleanDiscordMarkdown,
+  formatWebhookUsername,
+  splitDiscordMessage,
+} from '../src/transports/discord/format.ts';
+import { formatSoloChannelName, formatSoloChannelTopic } from '../src/transports/discord/threads.ts';
+import { formatReplyQuoteBanner } from '../src/transports/discord/webhook.ts';
+
+describe('Discord Format', () => {
+  it('sanitizes forbidden webhook username substrings and file:// markdown links', () => {
+    assert.equal(formatWebhookUsername('🟠', 'discord-clyde-bot'), '🟠 dc-clyd-bot');
+    assert.equal(
+      cleanDiscordMarkdown('看下 [auth.ts](file:///home/dev/proj/auth.ts#L1-L10) 和 [图](file:///tmp/a.png)'),
+      '看下 `auth.ts` 和 `图`',
+    );
+  });
+
+  it('splits long fenced code blocks while keeping fences balanced', () => {
+    const body = '```ts\n' + Array.from({ length: 40 }, (_, i) => `const line_${i} = "hello world";`).join('\n') + '\n```';
+    const chunks = splitDiscordMessage(body, 300);
+    assert.ok(chunks.length >= 3);
+    for (const c of chunks) {
+      assert.ok(c.length <= 300, `chunk length ${c.length} exceeded 300`);
+      const fenceCount = (c.match(/```/g) ?? []).length;
+      assert.equal(fenceCount % 2, 0, `unbalanced fence in chunk:\n${c}`);
+    }
+  });
+
+  it('paginates peek context panel with unique button customIds across all pages', () => {
+    const preview = {
+      pane: {
+        paneId: '%31',
+        panePid: 100,
+        paneTty: '/dev/pts/1',
+        session: 'work',
+        windowName: 'agy',
+        display: 'work · agy · %31',
+        cwd: '/home/dev',
+        providerId: 'agy',
+        providerLabel: 'agy',
+        emoji: '🔵',
+        alreadyJoined: false,
+      },
+      recentTurns: Array.from({ length: 14 }, (_, i) => ({
+        role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
+        text: `turn ${i + 1}`,
+      })),
+      screenTail: 'screen',
+    };
+
+    for (const page of [1, 2, 3]) {
+      const panel = buildPeekPanel(preview, { view: 'turns', page });
+      assert.ok(panel.embeds.length <= 10);
+      const ids = panel.components.flatMap((row) =>
+        row.components.map((c) => {
+          const j = c.toJSON() as { custom_id?: string };
+          return j.custom_id ?? '';
+        }),
+      );
+      assert.equal(new Set(ids).size, ids.length, `duplicate customIds on page ${page}: ${ids}`);
+    }
+  });
+
+  it('renders /agents panel with Components V2 inline action rows under Discord 40-component limit', () => {
+    const panes = Array.from({ length: 24 }, (_, i) => ({
+      paneId: `%${i + 1}`,
+      panePid: 100 + i,
+      paneTty: `/dev/pts/${i + 1}`,
+      session: i < 8 ? 'work' : i < 16 ? 'review' : 'agents',
+      windowName: `win-${i + 1}`,
+      display: `sess · win-${i + 1} · %${i + 1}`,
+      cwd: i === 0 ? '/home/dev' : `/home/dev/code/worktrees/review-task-${i + 1}`,
+      providerId: i % 2 === 0 ? 'agy' : 'claude',
+      providerLabel: i % 2 === 0 ? 'agy' : 'Claude Code',
+      emoji: i % 2 === 0 ? '🔵' : '🟠',
+      alreadyJoined: i === 0,
+      memberId: i === 0 ? 'm_1' : undefined,
+      memberAlias: i === 0 ? '阿强' : undefined,
+      memberScope: i === 0 ? ('group' as const) : undefined,
+    }));
+
+    function walkComponents(nodes: unknown[]): { total: number; customIds: string[] } {
+      let total = 0;
+      const customIds: string[] = [];
+      const visit = (node: unknown) => {
+        if (!node || typeof node !== 'object') return;
+        const obj = node as { custom_id?: string; components?: unknown[]; accessory?: unknown };
+        total++;
+        if (obj.custom_id) customIds.push(obj.custom_id);
+        if (obj.accessory) visit(obj.accessory);
+        if (Array.isArray(obj.components)) {
+          for (const child of obj.components) visit(child);
+        }
+      };
+      for (const n of nodes) visit(n);
+      return { total, customIds };
+    }
+
+    const providerIcons = new Map([
+      [
+        'claude',
+        {
+          id: '111',
+          name: 'cd_prov_claude_abc123',
+          mention: '<:cd_prov_claude_abc123:111>',
+          url: 'https://cdn.discordapp.com/emojis/111.png?size=128',
+        },
+      ],
+      [
+        'agy',
+        {
+          id: '222',
+          name: 'cd_prov_agy_def456',
+          mention: '<:cd_prov_agy_def456:222>',
+          url: 'https://cdn.discordapp.com/emojis/222.png?size=128',
+        },
+      ],
+    ]);
+
+    for (const opts of [
+      { filter: 'all', page: 1, providerIcons },
+      { filter: 'all', page: 5, providerIcons },
+      { filter: 's:agents', page: 1, providerIcons },
+      { filter: 'joined', page: 1, providerIcons },
+    ]) {
+      const panel = buildAgentsPanel(panes, opts);
+      assert.equal(panel.flags, MessageFlags.IsComponentsV2);
+      assert.ok(panel.components.length <= 10);
+      const json = panel.components.map((c) => c.toJSON());
+      const serialized = JSON.stringify(json);
+      if (opts.filter === 'all' && opts.page === 1) {
+        assert.ok(serialized.includes('<:cd_prov_agy_def456:222>'));
+        assert.ok(serialized.includes('<:cd_prov_claude_abc123:111>'));
+        assert.ok(serialized.includes('"custom_id":"cd:peek:close"'));
+        assert.ok(serialized.includes('"label":"关闭"'));
+      }
+      const { total, customIds } = walkComponents(json);
+      assert.ok(total <= 40, `component count ${total} exceeded Discord 40 limit for ${JSON.stringify(opts)}`);
+      assert.equal(new Set(customIds).size, customIds.length, `duplicate customIds: ${customIds}`);
+      for (const id of customIds) {
+        assert.ok(id.length <= 100, `customId too long (${id.length}): ${id}`);
+      }
+    }
+
+    const modePanel = buildModePanel(
+      [
+        {
+          id: 'm_1',
+          alias: '阿强',
+          providerId: 'agy',
+          displayName: 'agy',
+          emoji: '🔵',
+          roleColor: 0x58a6ff,
+          scope: 'group',
+          notifyMode: 'reply',
+          paneId: '%31',
+          panePid: 100,
+          paneTty: '/dev/pts/1',
+          paneDisplay: 'work · don · %31',
+          cwd: '/home/dev',
+          joinedAt: new Date().toISOString(),
+          lastActiveAt: new Date().toISOString(),
+        },
+        {
+          id: 'm_2',
+          alias: '小助手',
+          providerId: 'claude',
+          displayName: 'Claude Code',
+          emoji: '🟠',
+          roleColor: 0xfb6f5f,
+          scope: 'solo',
+          notifyMode: 'verbose',
+          paneId: '%50',
+          panePid: 101,
+          paneTty: '/dev/pts/2',
+          paneDisplay: 'review · claude · %50',
+          cwd: '/home/dev/proj',
+          joinedAt: new Date().toISOString(),
+          lastActiveAt: new Date().toISOString(),
+        },
+      ],
+      { providerIcons },
+    );
+    assert.equal(modePanel.flags, MessageFlags.IsComponentsV2);
+    const modeJson = modePanel.components.map((c) => c.toJSON());
+    const modeWalk = walkComponents(modeJson);
+    assert.ok(modeWalk.total <= 40);
+    assert.equal(new Set(modeWalk.customIds).size, modeWalk.customIds.length);
+    const modeSerialized = JSON.stringify(modeJson);
+    assert.ok(modeSerialized.includes('<:cd_prov_agy_def456:222>'));
+    assert.ok(modeSerialized.includes('<:cd_prov_claude_abc123:111>'));
+    assert.ok(modeSerialized.includes('cd:mode:set:m_1:verbose'));
+
+    const keysPanel = buildKeysPanel(
+      {
+        member: {
+          id: 'm_1',
+          alias: '阿强',
+          providerId: 'agy',
+          displayName: 'agy',
+          emoji: '🔵',
+          roleColor: 0x58a6ff,
+          scope: 'group',
+          notifyMode: 'reply',
+          paneId: '%31',
+          panePid: 100,
+          paneTty: '/dev/pts/1',
+          paneDisplay: 'work · don · %31',
+          cwd: '/home/dev',
+          joinedAt: new Date().toISOString(),
+          lastActiveAt: new Date().toISOString(),
+        },
+        shortcuts: agyProvider.shortcuts ?? [],
+        screenTail: 'Select model:\n> gemini-3-pro\n  claude-opus',
+        modelState: {
+          currentModelLabel: 'Gemini 4 Neon',
+          currentFamilyId: 'gemini-4-neon',
+          currentEffort: 'xhigh',
+          models: [
+            {
+              id: 'gemini-4-neon',
+              label: 'Gemini 4 Neon',
+              description: '档位：Low / Med / High / XHigh',
+              efforts: ['low', 'medium', 'high', 'xhigh'],
+              defaultEffort: 'high',
+            },
+            {
+              id: 'claude-opus-5-5',
+              label: 'Claude Opus 5.5',
+              description: '档位：Low / Med / High',
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'high',
+            },
+          ],
+          availableEfforts: ['low', 'medium', 'high', 'xhigh'],
+          supportsModelSwitch: true,
+          supportsEffortSwitch: true,
+        },
+      },
+      {
+        allMembers: [
+          {
+            id: 'm_1',
+            alias: '阿强',
+            providerId: 'agy',
+            displayName: 'agy',
+            emoji: '🔵',
+            roleColor: 0x58a6ff,
+            scope: 'group',
+            notifyMode: 'verbose',
+            paneId: '%31',
+            panePid: 100,
+            paneTty: '/dev/pts/1',
+            paneDisplay: 'work · don · %31',
+            cwd: '/home/dev',
+            joinedAt: new Date().toISOString(),
+            lastActiveAt: new Date().toISOString(),
+          },
+          {
+            id: 'm_2',
+            alias: '小助手',
+            providerId: 'claude',
+            displayName: 'Claude Code',
+            emoji: '🟠',
+            roleColor: 0xfb6f5f,
+            scope: 'solo',
+            notifyMode: 'verbose',
+            paneId: '%50',
+            panePid: 101,
+            paneTty: '/dev/pts/2',
+            paneDisplay: 'review · claude · %50',
+            cwd: '/home/dev/proj',
+            joinedAt: new Date().toISOString(),
+            lastActiveAt: new Date().toISOString(),
+          },
+        ],
+        providerIcons,
+        statusNote: '⌨️ 刚刚发送：Alt+M',
+      },
+    );
+    assert.equal(keysPanel.flags, MessageFlags.IsComponentsV2);
+    const keysJson = keysPanel.components.map((c) => c.toJSON());
+    const keysWalk = walkComponents(keysJson);
+    assert.ok(keysWalk.total <= 40, `keys panel component count ${keysWalk.total} exceeded 40`);
+    assert.equal(new Set(keysWalk.customIds).size, keysWalk.customIds.length);
+    const keysSerialized = JSON.stringify(keysJson);
+    assert.ok(keysSerialized.includes('cd:keys:model:m_1'));
+    assert.ok(keysSerialized.includes('cd:keys:effort:m_1:xhigh'));
+    assert.ok(keysSerialized.includes('cd:keys:send:m_1:alt_m'));
+    assert.ok(keysSerialized.includes('cd:keys:custom:m_1'));
+    assert.ok(keysSerialized.includes('cd:peek:close'));
+    assert.ok(keysSerialized.includes('Gemini 4 Neon'));
+    assert.ok(!keysSerialized.includes('```text'), 'keys panel should not dump raw tmux capture');
+
+    // 响应消息顶部引用格式
+    assert.equal(
+      formatReplyQuoteBanner(
+        { text: '帮我修一下登录\n顺便跑单测', source: 'discord', channelId: 'ch1', messageId: 'm9' },
+        'g1',
+      ),
+      '> ↩️ [响应消息](https://discord.com/channels/g1/ch1/m9)：帮我修一下登录 顺便跑单测',
+    );
+    assert.equal(
+      formatReplyQuoteBanner({ text: '检查构建日志', source: 'terminal' }, 'g1'),
+      '> ⌨️ 终端提问：检查构建日志',
+    );
+    assert.equal(
+      formatReplyQuoteBanner({ text: '选了方案 A', source: 'question' }, 'g1'),
+      '> ❓ 选择回答：选了方案 A',
+    );
+
+    const samplePrompt = {
+      askId: 'q_abcd1234',
+      status: 'pending' as const,
+      selections: { 0: [0, 1] },
+      questions: [
+        {
+          question: '想要哪些功能？',
+          multiSelect: true,
+          options: [
+            { label: '(Recommended) 先帮我把 Claude Code 也接入（跑 setup --provider claude）' },
+            { label: '选项 B' },
+          ],
+        },
+        {
+          question: '部署方式？',
+          multiSelect: false,
+          options: [{ label: '本机' }, { label: '云端' }],
+        },
+      ],
+    };
+    const qView = buildQuestionPromptView(
+      {
+        id: 'm_1',
+        alias: '阿强',
+        providerId: 'agy',
+        displayName: 'agy',
+        emoji: '🔵',
+        roleColor: 0x58a6ff,
+        scope: 'group',
+        notifyMode: 'reply',
+        paneId: '%31',
+        panePid: 100,
+        paneTty: '/dev/pts/1',
+        paneDisplay: 'work · don · %31',
+        cwd: '/home/dev',
+        joinedAt: new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+      },
+      samplePrompt,
+      providerIcons,
+    );
+    assert.equal(qView.embeds.length, 1);
+    // 卡片下方只挂 1 行按钮（[📝 选择并提交] [✏️ 自定义] [⏹️ 跳过]），选答案全部在原生 Modal 本地零延迟完成
+    assert.equal(qView.components.length, 1);
+    const qSerialized = JSON.stringify(qView.components.map((c) => c.toJSON()));
+    assert.ok(qSerialized.includes('cd:ask:form:q_abcd1234'));
+    assert.ok(qSerialized.includes('cd:ask:custom:q_abcd1234'));
+    assert.ok(qSerialized.includes('cd:ask:cancel:q_abcd1234'));
+
+    const qModal = buildQuestionFormModal(samplePrompt).toJSON();
+    assert.equal(qModal.custom_id, 'cd:ask:fmodal:q_abcd1234');
+    // 2 题下拉框 + 1 个可选补充说明 = 3 个 Label 组件（<= 5）
+    assert.equal(qModal.components.length, 3);
+    const qModalSerialized = JSON.stringify(qModal);
+    assert.ok(qModalSerialized.includes('"custom_id":"q_0"'));
+    assert.ok(qModalSerialized.includes('"custom_id":"q_1"'));
+    assert.ok(qModalSerialized.includes('"custom_id":"note"'));
+    assert.ok(qModalSerialized.includes('⭐ 1.'));
+    assert.ok(qModalSerialized.includes('"description"'));
+  });
+
+  it('renders multi-node /agents and /peek panels with machine filters and collision-free paneRefs', () => {
+    const clusterPanes = [
+      {
+        paneId: '%1',
+        nodeId: undefined,
+        nodeLabel: 'hub',
+        panePid: 100,
+        paneTty: '/dev/pts/1',
+        session: 'work',
+        windowName: 'api',
+        display: 'work · api · %1',
+        cwd: '/home/dev/api',
+        providerId: 'agy',
+        providerLabel: 'agy',
+        emoji: '🔵',
+        alreadyJoined: true,
+        memberId: 'm_hub1',
+        memberAlias: '阿强',
+        memberScope: 'group' as const,
+      },
+      {
+        paneId: '%1',
+        nodeId: 'mbp',
+        nodeLabel: 'mbp',
+        panePid: 200,
+        paneTty: '/dev/ttys001',
+        session: 'work',
+        windowName: 'ios',
+        display: 'work · ios · %1',
+        cwd: '/Users/dev/ios',
+        providerId: 'agy',
+        providerLabel: 'agy',
+        emoji: '🔵',
+        alreadyJoined: false,
+      },
+      {
+        paneId: '%2',
+        nodeId: 'mbp',
+        nodeLabel: 'mbp',
+        panePid: 201,
+        paneTty: '/dev/ttys002',
+        session: 'dev',
+        windowName: 'cl',
+        display: 'dev · cl · %2',
+        cwd: '/Users/dev/web',
+        providerId: 'claude',
+        providerLabel: 'Claude Code',
+        emoji: '🟠',
+        alreadyJoined: false,
+      },
+    ];
+
+    function countV2(nodes: unknown[]): { total: number; customIds: string[] } {
+      let total = 0;
+      const customIds: string[] = [];
+      const visit = (node: unknown) => {
+        if (!node || typeof node !== 'object') return;
+        const obj = node as { custom_id?: string; components?: unknown[]; accessory?: unknown };
+        total++;
+        if (obj.custom_id) customIds.push(obj.custom_id);
+        if (obj.accessory) visit(obj.accessory);
+        if (Array.isArray(obj.components)) {
+          for (const child of obj.components) visit(child);
+        }
+      };
+      for (const n of nodes) visit(n);
+      return { total, customIds };
+    }
+
+    for (const filter of ['all', 'local|all', 'mbp|all', 'mbp|s:work', 'mbp|s:dev', 's:mbp/work']) {
+      const panel = buildAgentsPanel(clusterPanes, { filter, page: 1 });
+      const json = panel.components.map((c) => c.toJSON());
+      const serialized = JSON.stringify(json);
+      const walked = countV2(json);
+      assert.ok(walked.total <= 40, `cluster panel exceeded 40 components (${walked.total})`);
+      assert.equal(new Set(walked.customIds).size, walked.customIds.length);
+      assert.ok(serialized.includes('集群 Agent'));
+      assert.ok(serialized.includes('"custom_id":"cd:agents:node:all"'));
+      assert.ok(serialized.includes('"custom_id":"cd:agents:node:local"'));
+      assert.ok(serialized.includes('"custom_id":"cd:agents:node:mbp"'));
+      assert.ok(serialized.includes('"custom_id":"cd:agents:filter"'));
+      if (filter === 'mbp|all') {
+        // 切到 mbp 后，session 下拉框只展示 mbp 自己的 session（work / dev）
+        assert.ok(serialized.includes('"value":"mbp|s:work"'));
+        assert.ok(serialized.includes('"value":"mbp|s:dev"'));
+        assert.ok(serialized.includes('cd:agents:peek:mbp@%1'));
+        assert.ok(!serialized.includes('cd:agents:peek:%1'));
+      }
+      if (filter === 'mbp|s:dev') {
+        assert.ok(serialized.includes('cd:agents:peek:mbp@%2'));
+        assert.ok(!serialized.includes('cd:agents:peek:mbp@%1'));
+      }
+      if (filter === 'local|all') {
+        assert.ok(serialized.includes('"value":"local|s:work"'));
+        assert.ok(serialized.includes('cd:agents:peek:%1'));
+        assert.ok(!serialized.includes('mbp@%1'));
+      }
+    }
+
+    // 最坏组件数压测：3 台机器 + 4 台机器，每页 4 条全未入群（每条 3 按钮）+ 分页 5 按钮，必须 <= 40
+    for (const remoteNames of [
+      ['mbp', 'mini'],
+      ['mbp', 'mini', 'vps'],
+    ]) {
+      const heavy = [
+        ...Array.from({ length: 6 }, (_, i) => ({
+          ...clusterPanes[0]!,
+          paneId: `%${i + 1}`,
+          alreadyJoined: false,
+          memberId: undefined,
+          memberAlias: undefined,
+          memberScope: undefined,
+        })),
+        ...remoteNames.map((n, i) => ({
+          ...clusterPanes[1]!,
+          nodeId: n,
+          nodeLabel: n,
+          paneId: `%${20 + i}`,
+        })),
+      ];
+      const panel = buildAgentsPanel(heavy, { filter: 'all', page: 1 });
+      const walked = countV2(panel.components.map((c) => c.toJSON()));
+      assert.ok(
+        walked.total <= 40,
+        `heavy cluster (${remoteNames.length + 1} nodes) exceeded 40 components: ${walked.total}`,
+      );
+      assert.equal(new Set(walked.customIds).size, walked.customIds.length);
+    }
+
+    const peek = buildPeekPanel(
+      {
+        pane: clusterPanes[1]!,
+        recentTurns: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'hello' }],
+        screenTail: 'ok',
+      },
+      { allPanes: clusterPanes },
+    );
+    const peekJson = JSON.stringify(peek.components.map((r) => r.toJSON()));
+    assert.ok(peekJson.includes('cd:peek:join:group:mbp@%1'));
+    assert.ok(peekJson.includes('"value":"%1"'));
+    assert.ok(peekJson.includes('"value":"mbp@%1"'));
+
+    // 独立单聊频道命名与 topic 格式
+    assert.equal(
+      formatSoloChannelName({ emoji: '🔵', alias: 'iOS App', nodeId: 'mbp' }),
+      '🔵-mbp-ios-app',
+    );
+    assert.equal(
+      formatSoloChannelName({ emoji: '🔵', alias: 'mbp-ios', nodeId: 'mbp' }),
+      '🔵-mbp-ios',
+    );
+    assert.equal(formatSoloChannelName({ emoji: '🟠', alias: '小助手' }), '🟠-小助手');
+    assert.ok(
+      formatSoloChannelTopic({
+        displayName: 'agy',
+        paneDisplay: 'mbp · backend · agy · %360',
+        cwd: '/Users/dev/code/nas',
+        task: '修构建',
+      }).includes('mbp · backend · agy · %360'),
+    );
+
+    // /tmux 控制台、截屏卡片、弹窗与输入校验
+    assert.equal(validateTmuxName(' dev-1 '), 'dev-1');
+    assert.throws(() => validateTmuxName('bad:name'));
+    assert.throws(() => validateTmuxName('bad.name'));
+    assert.throws(() => validateTmuxName('   '));
+    assert.ok(resolveTmuxCwd('~').length > 0);
+    assert.throws(() => resolveTmuxCwd('/nonexistent-carbon-don-path-xyz'));
+
+    const tmuxPanes = [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        paneId: `%${i + 1}`,
+        nodeId: undefined,
+        nodeLabel: 'hub',
+        session: i < 3 ? 'work' : 'ops',
+        window: i + 1,
+        windowName: `w${i + 1}`,
+        index: 0,
+        fg: i % 2 === 0 ? 'zsh' : 'agy',
+        cwd: '/home/dev/proj',
+        display: `${i < 3 ? 'work' : 'ops'} · w${i + 1} · %${i + 1}`,
+        alreadyJoined: i === 0,
+        memberId: i === 0 ? 'm_1' : undefined,
+        memberAlias: i === 0 ? '阿强' : undefined,
+      })),
+      {
+        paneId: '%20',
+        nodeId: 'mbp',
+        nodeLabel: 'mbp',
+        session: 'backend',
+        window: 1,
+        windowName: 'zsh',
+        index: 0,
+        fg: 'zsh',
+        cwd: '/Users/dev/code/nas',
+        display: 'backend · zsh · %20',
+        alreadyJoined: false,
+      },
+    ];
+
+    for (const nodeList of [
+      [
+        { nodeId: 'hub', online: true, local: true },
+        { nodeId: 'mbp', online: true },
+      ],
+      [
+        { nodeId: 'hub', online: true, local: true },
+        { nodeId: 'mbp', online: true },
+        { nodeId: 'mini', online: true },
+      ],
+      [
+        { nodeId: 'hub', online: true, local: true },
+        { nodeId: 'mbp', online: true },
+        { nodeId: 'mini', online: true },
+        { nodeId: 'vps', online: true },
+      ],
+    ]) {
+      const panel = buildTmuxPanel(tmuxPanes, { nodes: nodeList, filter: 'local|all', page: 1 });
+      const walked = countV2(panel.components.map((c) => c.toJSON()));
+      assert.ok(
+        walked.total <= 40,
+        `/tmux panel (${nodeList.length} nodes) exceeded 40 components: ${walked.total}`,
+      );
+      assert.equal(new Set(walked.customIds).size, walked.customIds.length);
+    }
+
+    const mbpTmux = buildTmuxPanel(tmuxPanes, {
+      nodes: [
+        { nodeId: 'hub', online: true, local: true },
+        { nodeId: 'mbp', online: true },
+      ],
+      filter: 'mbp|all',
+      page: 1,
+    });
+    const mbpSerialized = JSON.stringify(mbpTmux.components.map((c) => c.toJSON()));
+    assert.ok(mbpSerialized.includes('cd:tmux:scr:mbp@%20'));
+    assert.ok(mbpSerialized.includes('cd:tmux:run:mbp@%20'));
+    assert.ok(mbpSerialized.includes('cd:tmux:nsess:mbp'));
+    assert.ok(mbpSerialized.includes('cd:tmux:nwin:mbp:backend'));
+
+    const scr = buildTmuxScreenPanel(tmuxPanes[6]!, '$ echo hi\nhi', { statusNote: '✅ OK' });
+    const scrSerialized = JSON.stringify(scr.components.map((r) => r.toJSON()));
+    assert.ok(scrSerialized.includes('cd:tmux:sref:mbp@%20'));
+    assert.ok(scrSerialized.includes('cd:tmux:ctrlc:mbp@%20'));
+    assert.ok(scrSerialized.includes('cd:agents:join:solo:mbp@%20'));
+
+    assert.equal(buildTmuxNewSessionModal('mbp', 'mbp').toJSON().custom_id, 'cd:tmux:nsessm:mbp');
+    assert.equal(
+      buildTmuxNewWindowModal('mbp', 'mbp', 'backend').toJSON().custom_id,
+      'cd:tmux:nwinm:mbp',
+    );
+    assert.equal(buildTmuxRunModal('mbp@%20').toJSON().custom_id, 'cd:tmux:runm:mbp@%20');
+  });
+});

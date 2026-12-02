@@ -1,0 +1,2750 @@
+/**
+ * CarbonDonHub：核心业务编排层。
+ *
+ * 连接左侧 AgentProvider 适配器、右侧 ChatTransport 适配器与底层 tmux/watcher/reaper。
+ * 本文件零平台 SDK 依赖（不 import discord.js），可配合内存 MockTransport 全链路单测。
+ */
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import {
+  NodeOfflineError,
+  type ClusterHubHandlers,
+  type ClusterHubServer,
+} from '../cluster/hub-bridge.ts';
+import {
+  normalizeNodeId,
+  paneStorageKey,
+  parsePaneRef,
+  sanitizeNodeName,
+  type NodeToHubFrame,
+  type SerializedFilePayload,
+} from '../cluster/protocol.ts';
+import { logger } from '../infra/logger.ts';
+import {
+  capturePane,
+  createSession,
+  createWindow,
+  getPane,
+  killPane,
+  killSession,
+  listPanes,
+  sendKeys,
+  sendRawKeys,
+  type SendKeysOptions,
+  type TmuxPane,
+} from '../infra/tmux.ts';
+import { getProvider, listProviders } from '../providers/registry.ts';
+import { COMMON_NAV_SHORTCUTS, resolveKeySpec } from '../providers/shortcuts.ts';
+import type {
+  ChatEntry,
+  ModelStateSnapshot,
+  PromptQuestion,
+  ProviderShortcut,
+} from '../providers/types.ts';
+import type {
+  ChatTransport,
+  ClusterNodeSummary,
+  DiscoveredPane,
+  InboundAttachment,
+  InboundMessage,
+  InboundReaction,
+  Member,
+  MemberKeysView,
+  MemberScope,
+  NotifyMode,
+  OutboundFile,
+  OutboundMessage,
+  OutboundReplyRef,
+  PaneContextPreview,
+  QuestionPromptPayload,
+  SendKeyResult,
+  SwitchModelResult,
+  TmuxActionResult,
+  TmuxPaneView,
+  TransportHandlers,
+} from '../transports/types.ts';
+import {
+  listLocalAvatarFiles,
+  loadAvatarPool,
+  loadCustomAvatarUrls,
+  pickRandomAvatar,
+} from './avatars.ts';
+import { detectSinglePane, discoverAgentPanes, verifyMemberPresence, type PresenceState } from './discover.ts';
+import { EchoGuard } from './echo-guard.ts';
+import { injectToMember } from './injector.ts';
+import { LiveProgressTracker } from './live-progress.ts';
+import { formatInboundWithAttachments, validateOutboundFiles } from './media.ts';
+import { Reaper } from './reaper.ts';
+import { MemberRegistry, sanitizeAlias } from './registry.ts';
+import { routeInboundMessage } from './router.ts';
+import { SessionIndex } from './session-index.ts';
+import { TranscriptWatcher } from './transcript-watcher.ts';
+
+const log = logger('hub');
+
+export type HubConfig = {
+  homeDir?: string;
+  nodeName?: string;
+  allowedUsers: string[];
+  sessionAllowlist: string[];
+  avatarBaseUrl?: string;
+  avatarPoolUrls?: string[];
+  reaperIntervalMs: number;
+  watcherIntervalMs: number;
+  cursorFile?: string;
+};
+
+export type JoinInput = {
+  paneId: string;
+  nodeId?: string;
+  alias?: string;
+  scope?: MemberScope;
+  task?: string;
+  providerId?: string;
+  notifyMode?: NotifyMode;
+  sessionId?: string;
+  transcriptPath?: string;
+};
+
+export type JoinOutcome =
+  | { ok: true; member: Member; updated: boolean }
+  | { ok: false; error: string };
+
+export class CarbonDonHub {
+  readonly registry: MemberRegistry;
+  readonly sessionIndex = new SessionIndex();
+  readonly echoGuard = new EchoGuard();
+  readonly liveProgress = new LiveProgressTracker();
+  readonly watcher: TranscriptWatcher;
+  readonly reaper: Reaper;
+
+  #cfg: HubConfig;
+  #localNodeLabel: string;
+  #cluster?: ClusterHubServer;
+  #transport: ChatTransport;
+  #startedAt = Date.now();
+  #dismissing = new Set<string>();
+  #syncedAvatarUrls: string[] = [];
+  /** 记住每个小弟正在处理的那条老大消息，驱动 📨 → 👀 → ✅/❌ 反应流转，以及点 👀 临时追看实时过程 */
+  #pendingMsg = new Map<
+    string,
+    { channelId: string; messageId: string; stage: 'sent' | 'seen'; watching: boolean }
+  >();
+  #verifyPresence: (member: Member) => Promise<PresenceState>;
+  #sendKeysFn?: typeof import('../infra/tmux.ts').sendKeys;
+  #sendRawKeysFn: (paneId: string, keys: readonly string[]) => Promise<void>;
+  #capturePaneFn: (paneId: string, lines?: number) => Promise<string>;
+  #questionDismissDelayMs: number;
+  #modelSwitchWaitMs: number;
+  /** 记住每个小弟当前轮次对应的老大触发消息，用于过程卡与最终答复顶部引用 */
+  #currentPrompt = new Map<string, OutboundReplyRef>();
+  /** 跟踪待老大回答的交互选择题卡片（ask_question / AskUserQuestion） */
+  #pendingQuestions = new Map<
+    string,
+    { memberId: string; cardMessageId?: string; prompt: QuestionPromptPayload }
+  >();
+
+  constructor(opts: {
+    config: HubConfig;
+    registry: MemberRegistry;
+    transport: ChatTransport;
+    verifyPresence?: (member: Member) => Promise<PresenceState>;
+    sendKeysFn?: typeof import('../infra/tmux.ts').sendKeys;
+    sendRawKeysFn?: (paneId: string, keys: readonly string[]) => Promise<void>;
+    capturePaneFn?: (paneId: string, lines?: number) => Promise<string>;
+    questionDismissDelayMs?: number;
+    modelSwitchWaitMs?: number;
+  }) {
+    this.#cfg = opts.config;
+    this.#localNodeLabel = sanitizeNodeName(
+      opts.config.nodeName || hostname().split('.')[0] || 'local',
+    );
+    this.registry = opts.registry;
+    this.#transport = opts.transport;
+    this.#verifyPresence = opts.verifyPresence ?? verifyMemberPresence;
+    this.#sendKeysFn = opts.sendKeysFn;
+    this.#sendRawKeysFn = opts.sendRawKeysFn ?? sendRawKeys;
+    this.#capturePaneFn = opts.capturePaneFn ?? capturePane;
+    this.#questionDismissDelayMs = opts.questionDismissDelayMs ?? 350;
+    this.#modelSwitchWaitMs = opts.modelSwitchWaitMs ?? 650;
+
+    this.watcher = new TranscriptWatcher({
+      registry: this.registry,
+      cursorFile: this.#cfg.cursorFile,
+      filterMember: (m) => !m.nodeId,
+      isLiveWatching: (memberId) => this.#isLiveWatching(memberId),
+      onEntries: (member, entries) => this.#onMirroredEntries(member, entries),
+    });
+
+    this.reaper = new Reaper({
+      registry: this.registry,
+      verifyPresence: (m) => this.#verifyPresenceForMember(m),
+      onOffline: async (member, state) => {
+        const reason =
+          state === 'pane_dead'
+            ? '💤 终端已关闭，自动回收'
+            : state === 'fingerprint_mismatch'
+              ? '💤 终端已被其他进程接管，自动回收'
+              : '💤 Agent 已退出，自动回收';
+        await this.dismissMember(member.id, reason);
+      },
+      onCleanupOrphans: async () => {
+        await this.cleanupOrphanRoles();
+      },
+    });
+  }
+
+  get localNodeLabel(): string {
+    return this.#localNodeLabel;
+  }
+
+  listClusterNodes(): ClusterNodeSummary[] {
+    const remote =
+      this.#cluster?.listNodes().map((n) => ({ nodeId: n.nodeId, online: n.online })) ?? [];
+    return [{ nodeId: this.#localNodeLabel, online: true, local: true }, ...remote];
+  }
+
+  #toTmuxPaneView(pane: TmuxPane, nodeId?: string): TmuxPaneView {
+    const existing = this.registry.findByPane(pane.paneId, nodeId ?? '');
+    return {
+      paneId: pane.paneId,
+      nodeId,
+      nodeLabel: nodeId ?? this.#localNodeLabel,
+      session: pane.session,
+      window: pane.window,
+      windowName: pane.windowName,
+      index: pane.index,
+      fg: pane.fg,
+      cwd: pane.cwd,
+      display: pane.display,
+      alreadyJoined: Boolean(existing),
+      memberId: existing?.id,
+      memberAlias: existing?.alias,
+    };
+  }
+
+  async listTmuxPanes(targetNode?: string): Promise<TmuxPaneView[]> {
+    const cleanTarget = targetNode?.trim();
+    const fetchLocal = async (): Promise<TmuxPaneView[]> => {
+      const all = await listPanes().catch(() => []);
+      const allow = this.#cfg.sessionAllowlist;
+      const filtered = allow.length ? all.filter((p) => allow.includes(p.session)) : all;
+      return filtered.map((p) => this.#toTmuxPaneView(p, undefined));
+    };
+    const fetchRemote = async (nodeId: string): Promise<TmuxPaneView[]> => {
+      if (!this.#cluster?.isOnline(nodeId)) return [];
+      try {
+        const list = await this.#cluster.call(nodeId, 'listAllPanes', {}, 6_000);
+        return list.map((p) => this.#toTmuxPaneView(p, nodeId));
+      } catch (err) {
+        log.warn('列举远端节点 tmux pane 失败', { nodeId, err: String(err) });
+        return [];
+      }
+    };
+
+    let panes: TmuxPaneView[];
+    if (cleanTarget && cleanTarget !== 'all') {
+      const norm = normalizeNodeId(cleanTarget, this.#localNodeLabel);
+      panes = norm ? await fetchRemote(norm) : await fetchLocal();
+    } else {
+      const remoteNodeIds = this.#cluster?.listOnlineNodeIds() ?? [];
+      const [localList, ...remoteLists] = await Promise.all([
+        fetchLocal(),
+        ...remoteNodeIds.map((id) => fetchRemote(id)),
+      ]);
+      panes = [...localList, ...remoteLists.flat()];
+    }
+
+    return panes.sort((a, b) => {
+      const aRemote = a.nodeId ? 1 : 0;
+      const bRemote = b.nodeId ? 1 : 0;
+      if (aRemote !== bRemote) return aRemote - bRemote;
+      const byNode = (a.nodeId ?? '').localeCompare(b.nodeId ?? '', undefined, { numeric: true });
+      if (byNode !== 0) return byNode;
+      const bySession = a.session.localeCompare(b.session, undefined, { numeric: true });
+      if (bySession !== 0) return bySession;
+      if (a.window !== b.window) return a.window - b.window;
+      return a.paneId.localeCompare(b.paneId, undefined, { numeric: true });
+    });
+  }
+
+  async tmuxNewSession(args: {
+    nodeId?: string;
+    name: string;
+    windowName?: string;
+    cwd?: string;
+    command?: string;
+    waitMs?: number;
+  }): Promise<TmuxActionResult> {
+    const targetNodeId = normalizeNodeId(args.nodeId, this.#localNodeLabel);
+    if (targetNodeId) {
+      if (!this.#cluster?.isOnline(targetNodeId)) {
+        return { ok: false, error: `节点 \`${targetNodeId}\` 当前离线，无法新建 session。` };
+      }
+      try {
+        const res = await this.#cluster.call(
+          targetNodeId,
+          'tmuxNewSession',
+          {
+            name: args.name,
+            windowName: args.windowName,
+            cwd: args.cwd,
+            command: args.command,
+            waitMs: args.waitMs,
+          },
+          20_000,
+        );
+        if (!res.ok) return res;
+        log.info('已在远端节点新建 tmux session', {
+          nodeId: targetNodeId,
+          session: res.pane.session,
+          paneId: res.pane.paneId,
+        });
+        return {
+          ok: true,
+          pane: this.#toTmuxPaneView(res.pane, targetNodeId),
+          screenTail: res.screenTail,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
+    if (this.#cfg.sessionAllowlist.length && !this.#cfg.sessionAllowlist.includes(args.name.trim())) {
+      return { ok: false, error: `session "${args.name}" 不在 SESSION_ALLOWLIST 中` };
+    }
+    try {
+      const pane = await createSession({
+        name: args.name,
+        windowName: args.windowName,
+        cwd: args.cwd,
+      });
+      let screenTail: string | undefined;
+      const cmd = args.command?.trim();
+      if (cmd) {
+        await new Promise((r) => setTimeout(r, 300));
+        await (this.#sendKeysFn ?? sendKeys)(pane.paneId, cmd, {
+          enter: true,
+          enterDelayMs: 60,
+          bracketedPaste: false,
+        });
+        const waitMs = Math.max(0, Math.min(args.waitMs ?? 800, 10_000));
+        if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+        screenTail = await this.#capturePaneFn(pane.paneId, 45).catch(() => '');
+      }
+      const latest = (await getPane(pane.paneId)) ?? pane;
+      log.info('已在本机新建 tmux session', { session: latest.session, paneId: latest.paneId });
+      return { ok: true, pane: this.#toTmuxPaneView(latest, undefined), screenTail };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async tmuxNewWindow(args: {
+    nodeId?: string;
+    session: string;
+    windowName?: string;
+    cwd?: string;
+    command?: string;
+    waitMs?: number;
+  }): Promise<TmuxActionResult> {
+    const targetNodeId = normalizeNodeId(args.nodeId, this.#localNodeLabel);
+    if (targetNodeId) {
+      if (!this.#cluster?.isOnline(targetNodeId)) {
+        return { ok: false, error: `节点 \`${targetNodeId}\` 当前离线，无法新建 window。` };
+      }
+      try {
+        const res = await this.#cluster.call(
+          targetNodeId,
+          'tmuxNewWindow',
+          {
+            session: args.session,
+            windowName: args.windowName,
+            cwd: args.cwd,
+            command: args.command,
+            waitMs: args.waitMs,
+          },
+          20_000,
+        );
+        if (!res.ok) return res;
+        log.info('已在远端节点新建 tmux window', {
+          nodeId: targetNodeId,
+          session: res.pane.session,
+          paneId: res.pane.paneId,
+        });
+        return {
+          ok: true,
+          pane: this.#toTmuxPaneView(res.pane, targetNodeId),
+          screenTail: res.screenTail,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
+    if (
+      this.#cfg.sessionAllowlist.length &&
+      !this.#cfg.sessionAllowlist.includes(args.session.trim())
+    ) {
+      return { ok: false, error: `session "${args.session}" 不在 SESSION_ALLOWLIST 中` };
+    }
+    try {
+      const pane = await createWindow({
+        session: args.session,
+        windowName: args.windowName,
+        cwd: args.cwd,
+      });
+      let screenTail: string | undefined;
+      const cmd = args.command?.trim();
+      if (cmd) {
+        await new Promise((r) => setTimeout(r, 300));
+        await (this.#sendKeysFn ?? sendKeys)(pane.paneId, cmd, {
+          enter: true,
+          enterDelayMs: 60,
+          bracketedPaste: false,
+        });
+        const waitMs = Math.max(0, Math.min(args.waitMs ?? 800, 10_000));
+        if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+        screenTail = await this.#capturePaneFn(pane.paneId, 45).catch(() => '');
+      }
+      const latest = (await getPane(pane.paneId)) ?? pane;
+      log.info('已在本机新建 tmux window', { session: latest.session, paneId: latest.paneId });
+      return { ok: true, pane: this.#toTmuxPaneView(latest, undefined), screenTail };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async tmuxRunCommand(args: {
+    paneId: string;
+    nodeId?: string;
+    command: string;
+    waitMs?: number;
+  }): Promise<TmuxActionResult> {
+    const parsed = parsePaneRef(args.paneId);
+    const paneId = parsed.paneId;
+    const targetNodeId = normalizeNodeId(args.nodeId ?? parsed.nodeId, this.#localNodeLabel);
+    const cmd = args.command.trim();
+    if (!cmd) return { ok: false, error: '命令不能为空' };
+
+    if (targetNodeId) {
+      if (!this.#cluster?.isOnline(targetNodeId)) {
+        return { ok: false, error: `节点 \`${targetNodeId}\` 当前离线，无法执行命令。` };
+      }
+      try {
+        const res = await this.#cluster.call(
+          targetNodeId,
+          'tmuxRunCommand',
+          { paneId, command: cmd, waitMs: args.waitMs },
+          20_000,
+        );
+        if (!res.ok) return res;
+        log.info('已在远端 tmux pane 执行命令', { nodeId: targetNodeId, paneId });
+        return {
+          ok: true,
+          pane: this.#toTmuxPaneView(res.pane, targetNodeId),
+          screenTail: res.screenTail,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
+    const paneBefore = await getPane(paneId);
+    if (!paneBefore) return { ok: false, error: `找不到 pane ${paneId}` };
+    if (
+      this.#cfg.sessionAllowlist.length &&
+      !this.#cfg.sessionAllowlist.includes(paneBefore.session)
+    ) {
+      return { ok: false, error: `session "${paneBefore.session}" 不在 SESSION_ALLOWLIST 中` };
+    }
+    try {
+      await (this.#sendKeysFn ?? sendKeys)(paneId, cmd, {
+        enter: true,
+        enterDelayMs: 60,
+        bracketedPaste: false,
+      });
+      const waitMs = Math.max(0, Math.min(args.waitMs ?? 800, 10_000));
+      if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+      const latest = (await getPane(paneId)) ?? paneBefore;
+      const screenTail = await this.#capturePaneFn(paneId, 45).catch(() => '');
+      log.info('已在本机 tmux pane 执行命令', { paneId });
+      return { ok: true, pane: this.#toTmuxPaneView(latest, undefined), screenTail };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async tmuxCaptureScreen(args: {
+    paneId: string;
+    nodeId?: string;
+    lines?: number;
+  }): Promise<TmuxActionResult> {
+    const parsed = parsePaneRef(args.paneId);
+    const paneId = parsed.paneId;
+    const targetNodeId = normalizeNodeId(args.nodeId ?? parsed.nodeId, this.#localNodeLabel);
+
+    if (targetNodeId) {
+      if (!this.#cluster?.isOnline(targetNodeId)) {
+        return { ok: false, error: `节点 \`${targetNodeId}\` 当前离线，无法截屏。` };
+      }
+      try {
+        const [list, screenTail] = await Promise.all([
+          this.#cluster.call(targetNodeId, 'listAllPanes', {}, 6_000),
+          this.#cluster.call(targetNodeId, 'capturePane', { paneId, lines: args.lines ?? 45 }, 8_000),
+        ]);
+        const pane = list.find((p) => p.paneId === paneId);
+        if (!pane) return { ok: false, error: `节点 \`${targetNodeId}\` 上找不到 pane ${paneId}` };
+        return { ok: true, pane: this.#toTmuxPaneView(pane, targetNodeId), screenTail };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
+    const pane = await getPane(paneId);
+    if (!pane) return { ok: false, error: `找不到 pane ${paneId}` };
+    const screenTail = await this.#capturePaneFn(paneId, args.lines ?? 45).catch(() => '');
+    return { ok: true, pane: this.#toTmuxPaneView(pane, undefined), screenTail };
+  }
+
+  async tmuxSendRawKey(args: {
+    paneId: string;
+    nodeId?: string;
+    keys: string[];
+    waitMs?: number;
+  }): Promise<TmuxActionResult> {
+    const parsed = parsePaneRef(args.paneId);
+    const paneId = parsed.paneId;
+    const targetNodeId = normalizeNodeId(args.nodeId ?? parsed.nodeId, this.#localNodeLabel);
+    if (targetNodeId) {
+      if (!this.#cluster?.isOnline(targetNodeId)) {
+        return { ok: false, error: `节点 \`${targetNodeId}\` 当前离线。` };
+      }
+      try {
+        const r = await this.#cluster.call(targetNodeId, 'sendRawKeys', { paneId, keys: args.keys });
+        if (!r.ok) return { ok: false, error: r.error };
+        const waitMs = Math.max(0, Math.min(args.waitMs ?? 350, 5_000));
+        if (waitMs > 0) await new Promise((res) => setTimeout(res, waitMs));
+        return this.tmuxCaptureScreen({ paneId, nodeId: targetNodeId });
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
+    try {
+      await this.#sendRawKeysFn(paneId, args.keys);
+      const waitMs = Math.max(0, Math.min(args.waitMs ?? 350, 5_000));
+      if (waitMs > 0) await new Promise((res) => setTimeout(res, waitMs));
+      return this.tmuxCaptureScreen({ paneId });
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async tmuxKill(args: {
+    nodeId?: string;
+    kind: 'pane' | 'session';
+    target: string;
+  }): Promise<{ ok: true; summary: string } | { ok: false; error: string }> {
+    const parsed = args.kind === 'pane' ? parsePaneRef(args.target) : { paneId: args.target };
+    const cleanTarget = parsed.paneId.trim();
+    const targetNodeId = normalizeNodeId(args.nodeId ?? parsed.nodeId, this.#localNodeLabel);
+    const nodeLabel = targetNodeId ?? this.#localNodeLabel;
+
+    // 若待关闭的 pane / session 中有已入群小弟，提前找出来并在关闭后立刻优雅退场
+    const toDismiss =
+      args.kind === 'pane'
+        ? [this.registry.findByPane(cleanTarget, targetNodeId ?? '')].filter(
+            (m): m is Member => Boolean(m),
+          )
+        : this.registry
+            .listByNode(targetNodeId)
+            .filter((m) => m.paneDisplay.includes(`${cleanTarget} ·`));
+
+    if (targetNodeId) {
+      if (!this.#cluster?.isOnline(targetNodeId)) {
+        return { ok: false, error: `节点 \`${targetNodeId}\` 当前离线，无法关闭。` };
+      }
+      try {
+        const res = await this.#cluster.call(targetNodeId, 'tmuxKill', {
+          kind: args.kind,
+          target: cleanTarget,
+        });
+        if (!res.ok) return res;
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    } else {
+      try {
+        if (args.kind === 'session') await killSession(cleanTarget);
+        else await killPane(cleanTarget);
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
+    for (const m of toDismiss) {
+      await this.dismissMember(m.id, '🛑 老大通过 /tmux 关闭了终端').catch(() => {});
+    }
+
+    const kindLabel = args.kind === 'session' ? 'session' : 'pane';
+    log.info('已通过 /tmux 关闭终端', { nodeId: targetNodeId, kind: args.kind, target: cleanTarget });
+    return {
+      ok: true,
+      summary: `🗑️ 已关闭 **${nodeLabel}** 的 ${kindLabel} \`${cleanTarget}\`${
+        toDismiss.length ? `（已同步退场 ${toDismiss.length} 位小弟）` : ''
+      }。`,
+    };
+  }
+
+  attachCluster(cluster: ClusterHubServer): void {
+    this.#cluster = cluster;
+  }
+
+  createClusterHandlers(): ClusterHubHandlers {
+    return {
+      onNodeConnected: async (info) => {
+        this.#syncNodeMembers(info.nodeId);
+      },
+      onHook: async (nodeId, providerId, payload) => {
+        await this.handleHookIngress(providerId, payload, nodeId);
+      },
+      onEntries: async (nodeId, memberId, paneId, entries) => {
+        const member =
+          this.registry.get(memberId) ?? this.registry.findByPane(paneId, nodeId);
+        if (!member) return;
+        await this.#onMirroredEntries(member, entries);
+      },
+      onCliRequest: async (nodeId, req) => this.#handleRemoteCliRequest(nodeId, req),
+    };
+  }
+
+  #syncNodeMembers(nodeId: string | undefined): void {
+    if (!nodeId || !this.#cluster) return;
+    const members = this.registry.listByNode(nodeId);
+    const liveWatchingIds = members
+      .filter((m) => this.#isLiveWatching(m.id))
+      .map((m) => m.id);
+    this.#cluster.sendFrame(nodeId, {
+      type: 'sync_members',
+      members,
+      liveWatchingIds,
+    });
+  }
+
+  async #verifyPresenceForMember(member: Member): Promise<PresenceState> {
+    if (!member.nodeId) return this.#verifyPresence(member);
+    if (!this.#cluster?.isOnline(member.nodeId)) return 'node_offline';
+    try {
+      return await this.#cluster.call(member.nodeId, 'verifyPresence', { member });
+    } catch (err) {
+      log.warn('远端节点在线检测失败，按离线保护处理', {
+        nodeId: member.nodeId,
+        paneId: member.paneId,
+        err: String(err),
+      });
+      return 'node_offline';
+    }
+  }
+
+  async #sendKeysForMember(
+    member: Member,
+    text: string,
+    opts: SendKeysOptions = {},
+  ): Promise<void> {
+    if (!member.nodeId) {
+      await (this.#sendKeysFn ?? sendKeys)(member.paneId, text, opts);
+      return;
+    }
+    if (!this.#cluster?.isOnline(member.nodeId)) {
+      throw new NodeOfflineError(member.nodeId);
+    }
+    const res = await this.#cluster.call(member.nodeId, 'sendKeys', {
+      paneId: member.paneId,
+      text,
+      enter: opts.enter,
+      enterDelayMs: opts.enterDelayMs,
+      bracketedPaste: opts.bracketedPaste,
+    });
+    if (!res.ok) throw new Error(res.error);
+  }
+
+  async #sendRawKeysForMember(member: Member, keys: readonly string[]): Promise<void> {
+    if (!member.nodeId) {
+      await this.#sendRawKeysFn(member.paneId, keys);
+      return;
+    }
+    if (!this.#cluster?.isOnline(member.nodeId)) {
+      throw new NodeOfflineError(member.nodeId);
+    }
+    const res = await this.#cluster.call(member.nodeId, 'sendRawKeys', {
+      paneId: member.paneId,
+      keys: [...keys],
+    });
+    if (!res.ok) throw new Error(res.error);
+  }
+
+  async #capturePaneForMember(member: Member, lines = 24): Promise<string> {
+    if (!member.nodeId) {
+      return this.#capturePaneFn(member.paneId, lines);
+    }
+    if (!this.#cluster?.isOnline(member.nodeId)) return '';
+    return this.#cluster.call(member.nodeId, 'capturePane', {
+      paneId: member.paneId,
+      lines,
+    });
+  }
+
+  async #fetchHistoryForMember(
+    member: Member,
+    limit: number,
+  ): Promise<{ entries: ChatEntry[]; source?: string }> {
+    if (member.nodeId) {
+      if (!this.#cluster?.isOnline(member.nodeId)) return { entries: [] };
+      return this.#cluster.call(member.nodeId, 'fetchHistory', {
+        providerId: member.providerId,
+        paneId: member.paneId,
+        sessionId: member.sessionId,
+        transcriptPath: member.transcriptPath,
+        cwd: member.cwd,
+        limit,
+      });
+    }
+    const provider = getProvider(member.providerId);
+    if (!provider) return { entries: [] };
+    return provider.fetchHistory(
+      {
+        paneId: member.paneId,
+        sessionId: member.sessionId,
+        transcriptPath: member.transcriptPath,
+        cwd: member.cwd,
+      },
+      limit,
+    );
+  }
+
+  async #resolveAttachmentsForMember(
+    member: Member,
+    attachments: InboundAttachment[],
+    nodeCache: Map<string, InboundAttachment[]>,
+  ): Promise<InboundAttachment[]> {
+    if (!member.nodeId || !attachments.length) return attachments;
+    const cached = nodeCache.get(member.nodeId);
+    if (cached) return cached;
+
+    const payloads: SerializedFilePayload[] = [];
+    const payloadIndices: number[] = [];
+    for (let i = 0; i < attachments.length; i++) {
+      const att = attachments[i]!;
+      if (att.localPath && existsSync(att.localPath)) {
+        try {
+          payloads.push({
+            name: att.name,
+            base64: readFileSync(att.localPath).toString('base64'),
+          });
+          payloadIndices.push(i);
+        } catch {
+          /* 读取失败保留为传输失败 */
+        }
+      }
+    }
+
+    const cloned: InboundAttachment[] = attachments.map((a) => ({
+      ...a,
+      localPath: undefined,
+    }));
+
+    if (payloads.length && this.#cluster?.isOnline(member.nodeId)) {
+      try {
+        const res = await this.#cluster.call(
+          member.nodeId,
+          'saveInboundFiles',
+          { files: payloads },
+          30_000,
+        );
+        for (let k = 0; k < payloadIndices.length; k++) {
+          const origIdx = payloadIndices[k]!;
+          const remotePath = res.localPaths[k];
+          if (remotePath) {
+            cloned[origIdx]!.localPath = remotePath;
+          }
+        }
+      } catch (err) {
+        log.warn('向远端节点传输附件失败', {
+          nodeId: member.nodeId,
+          err: String(err),
+        });
+      }
+    }
+
+    nodeCache.set(member.nodeId, cloned);
+    return cloned;
+  }
+
+  async #handleRemoteCliRequest(
+    nodeId: string,
+    req: Extract<NodeToHubFrame, { type: 'cli_req' }>,
+  ): Promise<{ status: number; body: unknown }> {
+    const body = req.body ?? {};
+    switch (req.action) {
+      case 'members':
+        return { status: 200, body: { ok: true, members: this.registry.list() } };
+
+      case 'join': {
+        if (!body.paneId) return { status: 400, body: { ok: false, error: 'missing paneId' } };
+        const out = await this.joinMember({
+          paneId: body.paneId,
+          nodeId,
+          alias: body.alias,
+          scope: body.scope,
+          task: body.task,
+          providerId: body.providerId,
+          notifyMode: body.notifyMode,
+        });
+        return { status: out.ok ? 200 : 400, body: out };
+      }
+
+      case 'leave': {
+        const lookup = body.target || body.paneId;
+        if (!lookup) {
+          return { status: 400, body: { ok: false, error: 'missing target or paneId' } };
+        }
+        const member = this.registry.findByTarget(lookup, nodeId);
+        if (!member) {
+          return { status: 404, body: { ok: false, error: `未找到已入群的小弟 ${lookup}` } };
+        }
+        const reason = body.note?.trim()
+          ? `👋 小弟主动退场：${body.note.trim()}`
+          : '👋 小弟已完成任务，主动退场';
+        await this.dismissMember(member.id, reason);
+        return { status: 200, body: { ok: true, alias: member.alias, paneId: member.paneId } };
+      }
+
+      case 'rename': {
+        const lookup = body.target || body.paneId;
+        if (!lookup || !body.name?.trim()) {
+          return { status: 400, body: { ok: false, error: 'missing target/paneId or name' } };
+        }
+        const member = this.registry.findByTarget(lookup, nodeId);
+        if (!member) {
+          return { status: 400, body: { ok: false, error: `找不到已入群的小弟 ${lookup}` } };
+        }
+        const out = await this.renameMember(member.id, body.name);
+        return { status: out.ok ? 200 : 400, body: out };
+      }
+
+      case 'say': {
+        const lookup = body.target || body.paneId;
+        const inlineFiles: OutboundFile[] = (body.files ?? []).map((f) => ({
+          name: f.name,
+          content: Buffer.from(f.base64, 'base64'),
+        }));
+        if (!lookup || (!body.text?.trim() && !inlineFiles.length)) {
+          return { status: 400, body: { ok: false, error: 'missing target/paneId or text/files' } };
+        }
+        const member = this.registry.findByTarget(lookup, nodeId);
+        if (!member) {
+          return { status: 400, body: { ok: false, error: `找不到已入群的小弟 ${lookup}` } };
+        }
+        const out = await this.postManualMessage(member.id, {
+          text: body.text,
+          inlineFiles,
+        });
+        return { status: out.ok ? 200 : 400, body: out };
+      }
+    }
+  }
+
+  transportHandlers(): TransportHandlers {
+    return {
+      onUserMessage: (ev) => this.handleInboundMessage(ev),
+      onReaction: (ev) => this.handleReaction(ev),
+      onJoinCommand: async ({ paneId, nodeId, scope, alias, task }) => {
+        const res = await this.joinMember({ paneId, nodeId, scope, alias, task });
+        if (!res.ok) return `❌ 加入失败：${res.error}`;
+        const m = res.member;
+        const where =
+          m.scope === 'solo'
+            ? m.soloRoomKind === 'channel'
+              ? `专属单聊频道${m.threadId ? ` <#${m.threadId}>` : ''}`
+              : `专属单聊子区${m.threadId ? ` <#${m.threadId}>` : ''}`
+            : '主群';
+        return `${m.emoji} **${m.alias}** 已${res.updated ? '更新并' : ''}进入${where}（\`${m.paneDisplay}\`）`;
+      },
+      onLeaveCommand: async ({ target, all }) => {
+        if (all || target?.toLowerCase() === 'all') {
+          const allMembers = this.registry.list();
+          if (!allMembers.length) return '作战室里目前没有在场的小弟。';
+          for (const m of allMembers) {
+            await this.dismissMember(m.id, '🚪 老大下令全员退下');
+          }
+          return `✅ 已让全部 ${allMembers.length} 名小弟退下。`;
+        }
+        if (!target) return '请指定要退下的小弟，或传 `all: true` 清场。';
+        const m = this.registry.findByTarget(target);
+        if (!m) return `找不到在场的小弟 \`${target}\`。`;
+        await this.dismissMember(m.id, '🚪 老大在群里请出退下');
+        return `✅ **${m.alias}** 已退下。`;
+      },
+      onRenameCommand: async ({ target, newName }) => {
+        const res = await this.renameMember(target, newName);
+        if (!res.ok) return `❌ 改名失败：${res.error}`;
+        return `✅ **${res.oldAlias}** 已改名为 **${res.member.alias}**。`;
+      },
+      onModeCommand: async ({ target, mode }) => {
+        const m = this.registry.findByTarget(target);
+        if (!m) return `找不到在场的小弟 \`${target}\`。`;
+        const updated = this.registry.patch(m.id, { notifyMode: mode }) ?? m;
+        const turn = this.liveProgress.get(m.id);
+        if (turn) {
+          if (mode === 'verbose') {
+            turn.active = true;
+            turn.dirty = true;
+            await this.liveProgress.flush(updated, this.#liveIo());
+          } else if (!turn.viaReaction) {
+            turn.active = false;
+          }
+        }
+        if (updated.nodeId) {
+          this.#syncNodeMembers(updated.nodeId);
+          if (mode !== 'quiet') {
+            this.#cluster?.sendFrame(updated.nodeId, { type: 'kick_watcher' });
+          }
+        } else if (mode !== 'quiet') {
+          this.watcher.kick();
+        }
+        return `✅ **${m.alias}** 推送模式已切换为 \`${mode}\`。`;
+      },
+      onHistoryCommand: async ({ target, limit }) => {
+        const m = this.registry.findByTarget(target);
+        if (!m) return `找不到在场的小弟 \`${target}\`。`;
+        if (m.nodeId && !this.#cluster?.isOnline(m.nodeId)) {
+          return `节点 \`${m.nodeId}\` 当前离线，暂时无法拉取 **${m.alias}** 的历史记录。`;
+        }
+        const provider = getProvider(m.providerId);
+        if (!provider) return `未找到 ${m.providerId} 适配器。`;
+        const { entries } = await this.#fetchHistoryForMember(
+          m,
+          Math.max(1, Math.min(limit, 20)),
+        );
+        const turns = entries.filter(
+          (e) => e.role === 'user' || (e.role === 'assistant' && e.isFinal !== false),
+        );
+        if (!turns.length) return `未找到 **${m.alias}** 的原生会话历史。`;
+        // 一条消息一条消息分开推送，明确区分「我的话」与「Agent 的话」
+        for (const e of turns) {
+          const ids = await this.#transport.postAs(
+            m,
+            e.role === 'user'
+              ? { style: 'user_echo', title: '👤 我（历史记录）', text: e.text }
+              : { style: 'reply', text: e.text },
+          );
+          this.registry.recordMessages(m.id, ids);
+        }
+        return `✅ 已逐条拉取 **${m.alias}** 最近 ${turns.length} 条对话历史。`;
+      },
+      onAllCommand: async ({ text }) => {
+        const targets = this.registry.listByScope('group');
+        if (!targets.length) return '主群里目前没有在场的小弟。';
+        const promptRef: OutboundReplyRef = { text: text.trim(), source: 'discord' };
+        const results: string[] = [];
+        for (const m of targets) {
+          const r = await injectToMember(m, text, {
+            echoGuard: this.echoGuard,
+            verifyPresence: (member) => this.#verifyPresenceForMember(member),
+            sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(m, t, opts),
+          });
+          results.push(r.ok ? `✅ ${m.alias}` : `❌ ${m.alias} (${r.error})`);
+          if (r.ok) {
+            this.#setCurrentPrompt(m.id, promptRef);
+            this.liveProgress.beginTurn(m.id, {
+              active: m.notifyMode === 'verbose',
+              prompt: promptRef,
+            });
+            if (m.notifyMode === 'verbose') {
+              await this.liveProgress.flush(m, this.#liveIo());
+            }
+          } else if (r.code !== 'send_failed' && r.code !== 'node_offline') {
+            await this.dismissMember(m.id, `💤 ${r.error}，自动回收`);
+          }
+        }
+        return `📣 已向主群小弟广播：\n${results.join('\n')}`;
+      },
+      onDismissAction: async (memberId) => {
+        const m = this.registry.get(memberId);
+        if (!m) return '这位小弟已经退下了。';
+        await this.dismissMember(m.id, '🚪 老大点击按钮请出退下');
+        return `✅ **${m.alias}** 已退下。`;
+      },
+      getMemberKeysView: (target) => this.getMemberKeysView(target),
+      onSendKeyAction: (args) => this.sendKeysToMember(args.target, args.keySpec, {
+        waitCaptureMs: args.waitCaptureMs,
+      }),
+      onSwitchModelAction: (args) => this.switchMemberModel(args.target, args.familyId),
+      onSwitchEffortAction: (args) => this.switchMemberEffort(args.target, args.effort),
+      getPendingQuestion: (askId) => this.getPendingQuestion(askId),
+      onQuestionSelect: (args) => this.handleQuestionSelect(args),
+      onQuestionSubmit: (args) => this.handleQuestionSubmit(args),
+      listDiscoverablePanes: () => this.listDiscoverablePanes(),
+      peekPaneContext: (paneId, nodeId) => this.peekPaneContext(paneId, nodeId),
+      listActiveMembers: () => this.registry.list(),
+      listClusterNodes: () => this.listClusterNodes(),
+      listTmuxPanes: (nodeId) => this.listTmuxPanes(nodeId),
+      tmuxNewSession: (args) => this.tmuxNewSession(args),
+      tmuxNewWindow: (args) => this.tmuxNewWindow(args),
+      tmuxRunCommand: (args) => this.tmuxRunCommand(args),
+      tmuxCaptureScreen: (args) => this.tmuxCaptureScreen(args),
+      tmuxSendRawKey: (args) => this.tmuxSendRawKey(args),
+      tmuxKill: (args) => this.tmuxKill(args),
+      getHealthSummary: async () => {
+        const panes = await this.listDiscoverablePanes();
+        return {
+          members: this.registry.list().length,
+          panes: panes.length,
+          uptimeSec: Math.floor((Date.now() - this.#startedAt) / 1000),
+          nodes: this.listClusterNodes(),
+        };
+      },
+    };
+  }
+
+  async start(): Promise<void> {
+    await this.#transport.start(this.transportHandlers());
+    await this.reconcileOnStart();
+    for (const p of listProviders()) {
+      p.warmModelCatalog?.();
+    }
+    this.watcher.start(this.#cfg.watcherIntervalMs);
+    this.reaper.start(this.#cfg.reaperIntervalMs);
+  }
+
+  async stop(): Promise<void> {
+    this.reaper.stop();
+    this.watcher.stop();
+    await this.#transport.stop();
+  }
+
+  /** 启动时对账：清理离线期间死掉的小弟与残留的孤儿 Role，同步本机头像库到平台 CDN，并为成员补齐或升级头像。 */
+  async reconcileOnStart(): Promise<void> {
+    await this.reaper.sweep();
+    await this.cleanupOrphanRoles();
+    await this.#syncLocalAvatarPool();
+
+    const pool = this.#resolveAvatarPool();
+    const poolSet = new Set(pool);
+    const useBaseUrl = Boolean(this.#cfg.avatarBaseUrl && !this.#cfg.avatarPoolUrls?.length);
+
+    for (const m of this.registry.list()) {
+      const needsRefresh = !m.avatarUrl || (!useBaseUrl && poolSet.size > 0 && !poolSet.has(m.avatarUrl));
+      if (needsRefresh) {
+        this.registry.patch(m.id, { avatarUrl: this.#pickAvatar(m.providerId) });
+      }
+    }
+    this.watcher.kick();
+  }
+
+  async #syncLocalAvatarPool(): Promise<void> {
+    if (!this.#transport.syncAvatarAssets) return;
+    const customUrls = loadCustomAvatarUrls({
+      homeDir: this.#cfg.homeDir,
+      envUrls: this.#cfg.avatarPoolUrls,
+    });
+    if (customUrls.length) return;
+    if (this.#cfg.avatarBaseUrl) return;
+
+    const files = listLocalAvatarFiles({ homeDir: this.#cfg.homeDir });
+    if (!files.length) return;
+    try {
+      this.#syncedAvatarUrls = await this.#transport.syncAvatarAssets(files);
+    } catch (err) {
+      log.warn('同步本机头像库失败，回退默认头像池', String(err));
+    }
+  }
+
+  #resolveAvatarPool(): string[] {
+    return loadAvatarPool({
+      homeDir: this.#cfg.homeDir,
+      envUrls: this.#cfg.avatarPoolUrls,
+      syncedUrls: this.#syncedAvatarUrls,
+    });
+  }
+
+  #pickAvatar(providerId: string): string | undefined {
+    const pool = this.#resolveAvatarPool();
+    if (this.#cfg.avatarBaseUrl && !this.#cfg.avatarPoolUrls?.length) {
+      return `${this.#cfg.avatarBaseUrl.replace(/\/$/, '')}/${providerId}.png`;
+    }
+    const used = new Set(
+      this.registry
+        .list()
+        .map((m) => m.avatarUrl)
+        .filter((u): u is string => Boolean(u)),
+    );
+    return pickRandomAvatar(used, pool);
+  }
+
+  async cleanupOrphanRoles(): Promise<number> {
+    const active = this.registry.activeRoleIds();
+    const known = this.registry.knownRoleIds();
+    const hasOrphans = [...known].some((id) => !active.has(id));
+    if (!hasOrphans) return 0;
+    const resolved = await this.#transport.cleanupOrphanRoles(active, known);
+    if (resolved.length) {
+      this.registry.clearKnownOrphans(resolved);
+      log.info('已清理残留孤儿 Role', { count: resolved.length });
+    }
+    return resolved.length;
+  }
+
+  async listDiscoverablePanes(): Promise<DiscoveredPane[]> {
+    const localPromise = discoverAgentPanes(this.#cfg.sessionAllowlist).catch(() => []);
+    const remoteNodeIds = this.#cluster?.listOnlineNodeIds() ?? [];
+    const remotePromises = remoteNodeIds.map(async (nodeId) => {
+      try {
+        const list = await this.#cluster!.call(nodeId, 'discoverPanes', {}, 6_000);
+        return list.map((rp): DiscoveredPane => {
+          const existing = this.registry.findByPane(rp.paneId, nodeId);
+          return {
+            paneId: rp.paneId,
+            nodeId,
+            nodeLabel: nodeId,
+            panePid: rp.panePid,
+            paneTty: rp.paneTty,
+            session: rp.session,
+            windowName: rp.windowName,
+            display: rp.display,
+            cwd: rp.cwd,
+            providerId: rp.providerId,
+            providerLabel: rp.providerLabel,
+            emoji: rp.emoji,
+            alreadyJoined: Boolean(existing),
+            memberId: existing?.id,
+            memberAlias: existing?.alias,
+            memberScope: existing?.scope,
+          };
+        });
+      } catch (err) {
+        log.warn('发现远端节点 pane 失败', { nodeId, err: String(err) });
+        return [] as DiscoveredPane[];
+      }
+    });
+
+    const [localDetected, ...remoteLists] = await Promise.all([localPromise, ...remotePromises]);
+    const localPanes: DiscoveredPane[] = localDetected.map(({ pane, provider }) => {
+      const existing = this.registry.findByPane(pane.paneId, '');
+      return {
+        paneId: pane.paneId,
+        nodeId: undefined,
+        nodeLabel: this.#localNodeLabel,
+        panePid: pane.pid,
+        paneTty: pane.tty,
+        session: pane.session,
+        windowName: pane.windowName,
+        display: pane.display,
+        cwd: pane.cwd,
+        providerId: provider.id,
+        providerLabel: provider.displayName,
+        emoji: provider.emoji,
+        alreadyJoined: Boolean(existing),
+        memberId: existing?.id,
+        memberAlias: existing?.alias,
+        memberScope: existing?.scope,
+      };
+    });
+
+    return [...localPanes, ...remoteLists.flat()].sort((a, b) => {
+      if (a.alreadyJoined !== b.alreadyJoined) return a.alreadyJoined ? -1 : 1;
+      const aRemote = a.nodeId ? 1 : 0;
+      const bRemote = b.nodeId ? 1 : 0;
+      if (aRemote !== bRemote) return aRemote - bRemote;
+      const byNode = (a.nodeId ?? '').localeCompare(b.nodeId ?? '', undefined, { numeric: true });
+      if (byNode !== 0) return byNode;
+      const bySession = a.session.localeCompare(b.session, undefined, { numeric: true });
+      if (bySession !== 0) return bySession;
+      const byWin = a.windowName.localeCompare(b.windowName, undefined, { numeric: true });
+      if (byWin !== 0) return byWin;
+      return a.paneId.localeCompare(b.paneId, undefined, { numeric: true });
+    });
+  }
+
+  async peekPaneContext(paneRef: string, explicitNodeId?: string): Promise<PaneContextPreview | null> {
+    const parsed = parsePaneRef(paneRef);
+    const paneId = parsed.paneId;
+    const targetNodeId = normalizeNodeId(explicitNodeId ?? parsed.nodeId, this.#localNodeLabel);
+
+    if (targetNodeId) {
+      if (!this.#cluster?.isOnline(targetNodeId)) return null;
+      const remote = await this.#cluster
+        .call(targetNodeId, 'peekPane', { paneId }, 12_000)
+        .catch(() => null);
+      if (!remote) return null;
+      const existing = this.registry.findByPane(remote.pane.paneId, targetNodeId);
+      const discovered: DiscoveredPane = {
+        paneId: remote.pane.paneId,
+        nodeId: targetNodeId,
+        nodeLabel: targetNodeId,
+        panePid: remote.pane.panePid,
+        paneTty: remote.pane.paneTty,
+        session: remote.pane.session,
+        windowName: remote.pane.windowName,
+        display: remote.pane.display,
+        cwd: remote.pane.cwd,
+        providerId: remote.pane.providerId,
+        providerLabel: remote.pane.providerLabel,
+        emoji: remote.pane.emoji,
+        alreadyJoined: Boolean(existing),
+        memberId: existing?.id,
+        memberAlias: existing?.alias,
+        memberScope: existing?.scope,
+      };
+      return {
+        pane: discovered,
+        recentTurns: remote.recentTurns,
+        screenTail: remote.screenTail,
+      };
+    }
+
+    const detected = await detectSinglePane(paneId);
+    if (!detected) return null;
+    const { pane, provider, agentPid } = detected;
+    const existing = this.registry.findByPane(pane.paneId, '');
+    const indexed = this.sessionIndex.get(paneStorageKey(pane.paneId));
+
+    const discovered: DiscoveredPane = {
+      paneId: pane.paneId,
+      nodeId: undefined,
+      nodeLabel: this.#localNodeLabel,
+      panePid: pane.pid,
+      paneTty: pane.tty,
+      session: pane.session,
+      windowName: pane.windowName,
+      display: pane.display,
+      cwd: pane.cwd,
+      providerId: provider.id,
+      providerLabel: provider.displayName,
+      emoji: provider.emoji,
+      alreadyJoined: Boolean(existing),
+      memberId: existing?.id,
+      memberAlias: existing?.alias,
+      memberScope: existing?.scope,
+    };
+
+    const recentTurns: { role: 'user' | 'assistant'; text: string }[] = [];
+    let sessionId = existing?.sessionId ?? indexed?.sessionId;
+    let transcriptPath = existing?.transcriptPath ?? indexed?.transcriptPath;
+
+    // 还没收到 hook 时，通过 provider 自己的原生会话反查（如 agy 的 /proc/<pid>/fd）
+    if (!sessionId && !transcriptPath && provider.resolveNativeSession) {
+      const resolved = provider.resolveNativeSession({
+        paneId: pane.paneId,
+        agentPid,
+        cwd: pane.cwd,
+        allowCwdFallback: true,
+      });
+      if (resolved) {
+        sessionId = resolved.sessionId ?? sessionId;
+        transcriptPath = resolved.transcriptPath ?? transcriptPath;
+      }
+    }
+
+    if (sessionId || transcriptPath) {
+      try {
+        const hist = await provider.fetchHistory(
+          { paneId: pane.paneId, sessionId, transcriptPath, cwd: pane.cwd },
+          60,
+        );
+        for (const e of hist.entries) {
+          if (e.role === 'user' || (e.role === 'assistant' && e.isFinal !== false)) {
+            recentTurns.push({ role: e.role, text: e.text });
+          }
+        }
+      } catch {
+        /* 拿不到原生会话时直接走实时截屏兜底 */
+      }
+    }
+
+    let screenTail = '';
+    try {
+      screenTail = await this.#capturePaneFn(pane.paneId, 45);
+    } catch {
+      screenTail = '(无法抓取终端屏幕)';
+    }
+
+    return { pane: discovered, recentTurns: recentTurns.slice(-60), screenTail };
+  }
+
+  async joinMember(input: JoinInput): Promise<JoinOutcome> {
+    const parsed = parsePaneRef(input.paneId);
+    const paneId = parsed.paneId;
+    const targetNodeId = normalizeNodeId(input.nodeId ?? parsed.nodeId, this.#localNodeLabel);
+
+    if (targetNodeId) {
+      if (!this.#cluster?.isOnline(targetNodeId)) {
+        return { ok: false, error: `节点 ${targetNodeId} 当前离线，无法加入 pane ${paneId}` };
+      }
+      const detected = await this.#cluster
+        .call(targetNodeId, 'detectPane', {
+          paneId,
+          resolveSession: !input.sessionId && !input.transcriptPath,
+        })
+        .catch(() => null);
+      if (!detected) {
+        return {
+          ok: false,
+          error: `在节点 ${targetNodeId} 上找不到或未能识别 pane ${paneId} 的前台 Agent`,
+        };
+      }
+
+      const indexed = this.sessionIndex.get(paneStorageKey(detected.paneId, targetNodeId));
+      const providerId = input.providerId || detected.providerId || indexed?.providerId;
+      if (!providerId) {
+        return { ok: false, error: `未能识别 ${targetNodeId}@${paneId} 的前台 Agent` };
+      }
+      const provider = getProvider(providerId);
+      const scope: MemberScope = input.scope ?? 'group';
+      const notifyMode: NotifyMode = input.notifyMode ?? 'verbose';
+      const resolvedSessionId = input.sessionId ?? indexed?.sessionId ?? detected.sessionId;
+      const resolvedTranscriptPath =
+        input.transcriptPath ?? indexed?.transcriptPath ?? detected.transcriptPath;
+      const paneDisplay = `${targetNodeId} · ${detected.display}`;
+
+      const existing = this.registry.findByPane(detected.paneId, targetNodeId);
+      if (existing) {
+        let current = this.registry.patch(existing.id, {
+          task: input.task ?? existing.task,
+          notifyMode: input.notifyMode ?? existing.notifyMode,
+          sessionId: resolvedSessionId ?? existing.sessionId,
+          transcriptPath: resolvedTranscriptPath ?? existing.transcriptPath,
+          paneDisplay,
+          cwd: detected.cwd,
+          lastActiveAt: new Date().toISOString(),
+        })!;
+        if (input.alias?.trim()) {
+          const rn = await this.renameMember(current.id, input.alias.trim());
+          if (!rn.ok) return { ok: false, error: rn.error };
+          current = rn.member;
+        }
+        this.#syncNodeMembers(targetNodeId);
+        this.#cluster.sendFrame(targetNodeId, { type: 'kick_watcher' });
+        return { ok: true, member: current, updated: true };
+      }
+
+      const id = this.registry.newId();
+      const alias = this.registry.allocateAlias(input.alias, providerId, detected.cwd);
+      const appearance = this.registry.allocateAppearance(
+        provider?.roleColor ?? 0x58a6ff,
+        provider?.emoji ?? '🤖',
+      );
+      const avatarUrl = this.#pickAvatar(providerId);
+      const now = new Date().toISOString();
+      const member: Member = {
+        id,
+        alias,
+        providerId,
+        displayName: provider?.displayName ?? detected.providerLabel ?? providerId,
+        emoji: appearance.emoji,
+        roleColor: appearance.roleColor,
+        avatarUrl,
+        scope,
+        notifyMode,
+        task: input.task?.trim() || undefined,
+        nodeId: targetNodeId,
+        paneId: detected.paneId,
+        panePid: detected.panePid,
+        paneTty: detected.paneTty,
+        paneDisplay,
+        cwd: detected.cwd,
+        sessionId: resolvedSessionId,
+        transcriptPath: resolvedTranscriptPath,
+        joinedAt: now,
+        lastActiveAt: now,
+      };
+
+      const spawned = await this.#transport.spawnPersona(member);
+      member.roleId = spawned.roleId;
+      member.threadId = spawned.threadId;
+      member.soloRoomKind = spawned.soloRoomKind;
+      member.joinMessageId = spawned.joinMessageId;
+
+      this.registry.upsert(member);
+      if (spawned.joinMessageId) {
+        this.registry.recordMessages(member.id, [spawned.joinMessageId]);
+      }
+
+      await this.#cluster.call(targetNodeId, 'anchorMember', { member }).catch((err) => {
+        log.warn('远端节点锚定会话游标失败', { nodeId: targetNodeId, paneId, err: String(err) });
+      });
+      this.#syncNodeMembers(targetNodeId);
+      log.info('远端小弟入群', {
+        nodeId: targetNodeId,
+        alias: member.alias,
+        paneId: member.paneId,
+        scope: member.scope,
+      });
+      return { ok: true, member, updated: false };
+    }
+
+    const pane = await getPane(paneId);
+    if (!pane) return { ok: false, error: `找不到 tmux pane ${paneId}` };
+    if (this.#cfg.sessionAllowlist.length && !this.#cfg.sessionAllowlist.includes(pane.session)) {
+      return { ok: false, error: `session "${pane.session}" 不在 SESSION_ALLOWLIST 中` };
+    }
+
+    const detected = await detectSinglePane(pane.paneId);
+    const indexed = this.sessionIndex.get(paneStorageKey(pane.paneId));
+    const providerId = input.providerId || detected?.provider.id || indexed?.providerId;
+    if (!providerId) {
+      return {
+        ok: false,
+        error: `未能识别 pane ${pane.paneId} 的前台 Agent（目前支持已注册的 provider，或显式传 --provider）`,
+      };
+    }
+
+    const provider = getProvider(providerId);
+    const scope: MemberScope = input.scope ?? 'group';
+    const notifyMode: NotifyMode = input.notifyMode ?? 'verbose';
+
+    // 若尚未通过 hook 拿到原生会话，尝试通过进程 PID 精确反查（严格模式，不靠 cwd 瞎猜）
+    const nativeResolved =
+      !input.sessionId && !input.transcriptPath && !indexed?.transcriptPath && provider?.resolveNativeSession
+        ? provider.resolveNativeSession({
+            paneId: pane.paneId,
+            agentPid: detected?.agentPid,
+            cwd: pane.cwd,
+            allowCwdFallback: false,
+          })
+        : null;
+    const resolvedSessionId = input.sessionId ?? indexed?.sessionId ?? nativeResolved?.sessionId;
+    const resolvedTranscriptPath =
+      input.transcriptPath ?? indexed?.transcriptPath ?? nativeResolved?.transcriptPath;
+
+    // 同一 pane 重复 join：幂等更新（若传了新 alias 则同步改名）
+    const existing = this.registry.findByPane(pane.paneId, '');
+    if (existing) {
+      let current = this.registry.patch(existing.id, {
+        task: input.task ?? existing.task,
+        notifyMode: input.notifyMode ?? existing.notifyMode,
+        sessionId: resolvedSessionId ?? existing.sessionId,
+        transcriptPath: resolvedTranscriptPath ?? existing.transcriptPath,
+        paneDisplay: pane.display,
+        cwd: pane.cwd,
+        lastActiveAt: new Date().toISOString(),
+      })!;
+      if (input.alias?.trim()) {
+        const rn = await this.renameMember(current.id, input.alias.trim());
+        if (!rn.ok) return { ok: false, error: rn.error };
+        current = rn.member;
+      }
+      this.watcher.kick();
+      return { ok: true, member: current, updated: true };
+    }
+
+    const id = this.registry.newId();
+    const alias = this.registry.allocateAlias(input.alias, providerId, pane.cwd);
+    const appearance = this.registry.allocateAppearance(
+      provider?.roleColor ?? 0x58a6ff,
+      provider?.emoji ?? '🤖',
+    );
+    const avatarUrl = this.#pickAvatar(providerId);
+
+    const now = new Date().toISOString();
+    const member: Member = {
+      id,
+      alias,
+      providerId,
+      displayName: provider?.displayName ?? providerId,
+      emoji: appearance.emoji,
+      roleColor: appearance.roleColor,
+      avatarUrl,
+      scope,
+      notifyMode,
+      task: input.task?.trim() || undefined,
+      paneId: pane.paneId,
+      panePid: pane.pid,
+      paneTty: pane.tty,
+      paneDisplay: pane.display,
+      cwd: pane.cwd,
+      sessionId: resolvedSessionId,
+      transcriptPath: resolvedTranscriptPath,
+      joinedAt: now,
+      lastActiveAt: now,
+    };
+
+    const spawned = await this.#transport.spawnPersona(member);
+    member.roleId = spawned.roleId;
+    member.threadId = spawned.threadId;
+    member.soloRoomKind = spawned.soloRoomKind;
+    member.joinMessageId = spawned.joinMessageId;
+
+    this.registry.upsert(member);
+    if (spawned.joinMessageId) {
+      this.registry.recordMessages(member.id, [spawned.joinMessageId]);
+    }
+
+    // 立刻将游标锚定在当前 transcript 末尾，避免入群吐陈年历史，同时不错过下一句话
+    await this.watcher.anchorNow(member);
+    log.info('小弟入群', { alias: member.alias, paneId: member.paneId, scope: member.scope });
+    return { ok: true, member, updated: false };
+  }
+
+  async renameMember(
+    target: string,
+    rawNewName: string,
+  ): Promise<{ ok: true; member: Member; oldAlias: string } | { ok: false; error: string }> {
+    const member = this.registry.findByTarget(target);
+    if (!member) return { ok: false, error: `找不到已入群的小弟 ${target}` };
+
+    const newAlias = sanitizeAlias(rawNewName);
+    if (!newAlias) return { ok: false, error: '新名字不能为空' };
+
+    const oldAlias = member.alias;
+    if (oldAlias === newAlias) return { ok: true, member, oldAlias };
+
+    const clash = this.registry
+      .list()
+      .find((m) => m.id !== member.id && m.alias.toLowerCase() === newAlias.toLowerCase());
+    if (clash) {
+      const clashPane = clash.nodeId ? `${clash.nodeId}@${clash.paneId}` : clash.paneId;
+      return { ok: false, error: `名字「${newAlias}」已被 pane ${clashPane} 占用` };
+    }
+
+    const updated = this.registry.patch(member.id, {
+      alias: newAlias,
+      lastActiveAt: new Date().toISOString(),
+    })!;
+    if (updated.nodeId) {
+      this.#syncNodeMembers(updated.nodeId);
+    }
+
+    const ids = await this.#transport.renamePersona(updated, oldAlias);
+    this.registry.recordMessages(updated.id, ids);
+    log.info('小弟更名', { nodeId: updated.nodeId, paneId: updated.paneId, oldAlias, newAlias });
+    return { ok: true, member: updated, oldAlias };
+  }
+
+  async dismissMember(memberId: string, reasonText: string): Promise<Member | null> {
+    if (this.#dismissing.has(memberId)) return null;
+    const member = this.registry.get(memberId);
+    if (!member) return null;
+
+    this.#dismissing.add(memberId);
+    try {
+      this.#pendingMsg.delete(member.id);
+      this.#currentPrompt.delete(member.id);
+      this.liveProgress.clear(member.id);
+      for (const [askId, q] of [...this.#pendingQuestions.entries()]) {
+        if (q.memberId === member.id) this.#pendingQuestions.delete(askId);
+      }
+      if (!member.nodeId) {
+        this.watcher.forget(member.paneId);
+      }
+      this.echoGuard.forget(paneStorageKey(member.paneId, member.nodeId));
+      this.registry.remove(member.id);
+      if (member.nodeId) {
+        this.#cluster?.sendFrame(member.nodeId, { type: 'forget_pane', paneId: member.paneId });
+        this.#syncNodeMembers(member.nodeId);
+      }
+      try {
+        const res = await this.#transport.dismissPersona(member, reasonText);
+        if (res.roleDeleted) {
+          this.registry.markRoleDeleted(member.roleId);
+        }
+      } catch (err) {
+        log.warn('平台侧退场清理异常（已保留 roleId 待巡检重试删除）', {
+          alias: member.alias,
+          err: String(err),
+        });
+      }
+      log.info('小弟退场', {
+        nodeId: member.nodeId,
+        alias: member.alias,
+        paneId: member.paneId,
+        reasonText,
+      });
+      return member;
+    } finally {
+      this.#dismissing.delete(memberId);
+    }
+  }
+
+  getMemberShortcuts(member: Member): readonly ProviderShortcut[] {
+    const provider = getProvider(member.providerId);
+    return provider?.shortcuts ?? COMMON_NAV_SHORTCUTS;
+  }
+
+  async #inspectMemberModelState(
+    member: Member,
+    screenTail: string,
+  ): Promise<ModelStateSnapshot | undefined> {
+    if (member.nodeId) {
+      if (!this.#cluster?.isOnline(member.nodeId)) return undefined;
+      try {
+        return (
+          (await this.#cluster.call(member.nodeId, 'inspectModelState', {
+            providerId: member.providerId,
+            paneId: member.paneId,
+            screenTail,
+            transcriptPath: member.transcriptPath,
+          })) ?? undefined
+        );
+      } catch (err) {
+        log.debug('读取远端模型状态失败（忽略）', {
+          nodeId: member.nodeId,
+          alias: member.alias,
+          err: String(err),
+        });
+        return undefined;
+      }
+    }
+    const provider = getProvider(member.providerId);
+    if (!provider?.inspectModelState) return undefined;
+    try {
+      return await provider.inspectModelState({
+        paneId: member.paneId,
+        screenTail,
+        transcriptPath: member.transcriptPath,
+      });
+    } catch (err) {
+      log.debug('读取模型状态失败（忽略）', { alias: member.alias, err: String(err) });
+      return undefined;
+    }
+  }
+
+  async getMemberKeysView(target: string): Promise<MemberKeysView | null> {
+    const member = this.registry.findByTarget(target);
+    if (!member) return null;
+    const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
+    const modelState = await this.#inspectMemberModelState(member, screenTail);
+    return {
+      member,
+      shortcuts: this.getMemberShortcuts(member),
+      screenTail,
+      modelState,
+    };
+  }
+
+  async sendKeysToMember(
+    target: string,
+    keySpec: string,
+    opts: { waitCaptureMs?: number } = {},
+  ): Promise<SendKeyResult> {
+    const member = this.registry.findByTarget(target);
+    if (!member) return { ok: false, error: `找不到在场的小弟 \`${target}\`` };
+
+    const shortcuts = this.getMemberShortcuts(member);
+    const resolved = resolveKeySpec(keySpec, shortcuts);
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+
+    const presence = await this.#verifyPresenceForMember(member);
+    if (presence === 'node_offline') {
+      return {
+        ok: false,
+        error: `**${member.alias}** 所在节点 \`${member.nodeId}\` 当前离线（设备可能休眠或断网），恢复连线后再试。`,
+      };
+    }
+    if (presence !== 'ok') {
+      const reason =
+        presence === 'pane_dead'
+          ? '终端已关闭'
+          : presence === 'fingerprint_mismatch'
+            ? '终端已被其他进程接管'
+            : `${member.displayName} 已退出`;
+      await this.dismissMember(member.id, `💤 ${reason}，自动回收`);
+      return { ok: false, error: `**${member.alias}** ${reason}` };
+    }
+
+    try {
+      await this.#sendRawKeysForMember(member, resolved.tmuxKeys);
+    } catch (err) {
+      return {
+        ok: false,
+        error: `发送按键失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    if (resolved.tmuxKeys.some((k) => k === 'Escape' || k === 'C-c')) {
+      this.liveProgress.markInterrupted(member.id);
+    }
+
+    this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
+    log.info('已向小弟发送按键', {
+      nodeId: member.nodeId,
+      alias: member.alias,
+      paneId: member.paneId,
+      keys: resolved.tmuxKeys,
+    });
+
+    const waitMs = opts.waitCaptureMs ?? 0;
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    const screenTail =
+      waitMs > 0 ? await this.#capturePaneForMember(member, 24).catch(() => '') : '';
+    const modelState =
+      waitMs > 0 ? await this.#inspectMemberModelState(member, screenTail) : undefined;
+
+    return {
+      ok: true,
+      member,
+      display: resolved.display,
+      description: resolved.description,
+      shortcuts,
+      screenTail,
+      modelState,
+    };
+  }
+
+  async switchMemberModel(target: string, familyId: string): Promise<SwitchModelResult> {
+    const member = this.registry.findByTarget(target);
+    if (!member) return { ok: false, error: `找不到在场的小弟 \`${target}\`` };
+
+    if (this.liveProgress.isRunning(member.id)) {
+      return {
+        ok: false,
+        error: `**${member.alias}** 正在思考或执行工具中，请先点「Esc」中断或等本轮完成后再切模型。`,
+      };
+    }
+
+    const provider = getProvider(member.providerId);
+    if (!provider?.inspectModelState || !provider.buildSwitchModelCommand) {
+      return { ok: false, error: `${member.displayName} 暂不支持遥控切换模型。` };
+    }
+
+    const presence = await this.#verifyPresenceForMember(member);
+    if (presence === 'node_offline') {
+      return {
+        ok: false,
+        error: `**${member.alias}** 所在节点 \`${member.nodeId}\` 当前离线（设备可能休眠或断网），恢复连线后再试。`,
+      };
+    }
+    if (presence !== 'ok') {
+      const reason =
+        presence === 'pane_dead'
+          ? '终端已关闭'
+          : presence === 'fingerprint_mismatch'
+            ? '终端已被其他进程接管'
+            : `${member.displayName} 已退出`;
+      await this.dismissMember(member.id, `💤 ${reason}，自动回收`);
+      return { ok: false, error: `**${member.alias}** ${reason}` };
+    }
+
+    const beforeScreen = await this.#capturePaneForMember(member, 24).catch(() => '');
+    const beforeState = await this.#inspectMemberModelState(member, beforeScreen);
+    const family = beforeState?.models.find((m) => m.id === familyId);
+    if (!family) {
+      return { ok: false, error: `未找到可选模型 \`${familyId}\`，请先点「刷新」重试。` };
+    }
+
+    const cmd = provider.buildSwitchModelCommand({
+      family,
+      effort: beforeState?.currentEffort,
+    });
+    if (!cmd) {
+      return { ok: false, error: `无法为模型 **${family.label}** 构造切换指令。` };
+    }
+
+    try {
+      await this.#sendKeysForMember(member, cmd, {
+        enter: true,
+        enterDelayMs: 120,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        error: `发送切模型指令失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    if (this.#modelSwitchWaitMs > 0) {
+      await new Promise((r) => setTimeout(r, this.#modelSwitchWaitMs));
+    }
+    const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
+    const modelState = await this.#inspectMemberModelState(member, screenTail);
+    this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
+    log.info('已切换小弟模型', {
+      nodeId: member.nodeId,
+      alias: member.alias,
+      paneId: member.paneId,
+      familyId,
+      cmd,
+    });
+
+    const summary = modelState?.currentModelLabel
+      ? `🧠 模型已切为 **${modelState.currentModelLabel}**${modelState.currentEffort ? ` (${modelState.currentEffort})` : ''}`
+      : `🧠 已发送 \`${cmd}\` 切换至 **${family.label}**`;
+
+    return {
+      ok: true,
+      member,
+      summary,
+      view: {
+        member,
+        shortcuts: this.getMemberShortcuts(member),
+        screenTail,
+        modelState,
+      },
+    };
+  }
+
+  async switchMemberEffort(target: string, effort: string): Promise<SwitchModelResult> {
+    const member = this.registry.findByTarget(target);
+    if (!member) return { ok: false, error: `找不到在场的小弟 \`${target}\`` };
+
+    if (this.liveProgress.isRunning(member.id)) {
+      return {
+        ok: false,
+        error: `**${member.alias}** 正在思考或执行工具中，请先点「Esc」中断或等本轮完成后再切思考强度。`,
+      };
+    }
+
+    const provider = getProvider(member.providerId);
+    if (!provider?.buildSwitchEffortCommand) {
+      return { ok: false, error: `${member.displayName} 暂不支持遥控切换思考强度。` };
+    }
+
+    const cleanEffort = effort.trim().toLowerCase();
+    const cmd = provider.buildSwitchEffortCommand(cleanEffort);
+    if (!cmd) {
+      return { ok: false, error: `不支持的思考强度档位 \`${effort}\`。` };
+    }
+
+    const presence = await this.#verifyPresenceForMember(member);
+    if (presence === 'node_offline') {
+      return {
+        ok: false,
+        error: `**${member.alias}** 所在节点 \`${member.nodeId}\` 当前离线（设备可能休眠或断网），恢复连线后再试。`,
+      };
+    }
+    if (presence !== 'ok') {
+      const reason =
+        presence === 'pane_dead'
+          ? '终端已关闭'
+          : presence === 'fingerprint_mismatch'
+            ? '终端已被其他进程接管'
+            : `${member.displayName} 已退出`;
+      await this.dismissMember(member.id, `💤 ${reason}，自动回收`);
+      return { ok: false, error: `**${member.alias}** ${reason}` };
+    }
+
+    const beforeScreen = await this.#capturePaneForMember(member, 24).catch(() => '');
+    const beforeState = await this.#inspectMemberModelState(member, beforeScreen);
+    if (
+      beforeState &&
+      beforeState.availableEfforts.length === 0 &&
+      !beforeState.supportsEffortSwitch
+    ) {
+      return {
+        ok: false,
+        error: `当前模型${beforeState.currentModelLabel ? `（${beforeState.currentModelLabel}）` : ''}为固定推理预算，不支持调整思考强度。`,
+      };
+    }
+    if (
+      beforeState &&
+      beforeState.availableEfforts.length > 0 &&
+      !beforeState.availableEfforts.includes(cleanEffort)
+    ) {
+      return {
+        ok: false,
+        error: `当前模型不支持 \`${cleanEffort}\` 档位（可用：${beforeState.availableEfforts.join(' / ')}）。`,
+      };
+    }
+
+    try {
+      await this.#sendKeysForMember(member, cmd, {
+        enter: true,
+        enterDelayMs: 120,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        error: `发送思考强度指令失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    if (this.#modelSwitchWaitMs > 0) {
+      await new Promise((r) => setTimeout(r, this.#modelSwitchWaitMs));
+    }
+    const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
+    const modelState = await this.#inspectMemberModelState(member, screenTail);
+    this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
+    log.info('已切换小弟思考强度', {
+      nodeId: member.nodeId,
+      alias: member.alias,
+      paneId: member.paneId,
+      effort: cleanEffort,
+      cmd,
+    });
+
+    const summary = `⚡ 思考强度已切为 **${modelState?.currentEffort ?? cleanEffort}**`;
+
+    return {
+      ok: true,
+      member,
+      summary,
+      view: {
+        member,
+        shortcuts: this.getMemberShortcuts(member),
+        screenTail,
+        modelState,
+      },
+    };
+  }
+
+  getPendingQuestion(askId: string): QuestionPromptPayload | null {
+    return this.#pendingQuestions.get(askId)?.prompt ?? null;
+  }
+
+  async handleQuestionSelect(args: {
+    askId: string;
+    questionIndex: number;
+    optionIndices: number[];
+  }): Promise<
+    { ok: true; member: Member; prompt: QuestionPromptPayload } | { ok: false; error: string }
+  > {
+    const state = this.#pendingQuestions.get(args.askId);
+    if (!state) return { ok: false, error: '该提问已结束或失效。' };
+    const member = this.registry.get(state.memberId);
+    if (!member) {
+      this.#pendingQuestions.delete(args.askId);
+      return { ok: false, error: '这位小弟已经退场了。' };
+    }
+    const q = state.prompt.questions[args.questionIndex];
+    if (!q) return { ok: false, error: '无效的问题编号。' };
+
+    const valid = args.optionIndices.filter((i) => Number.isInteger(i) && i >= 0 && i < q.options.length);
+    state.prompt = {
+      ...state.prompt,
+      selections: { ...state.prompt.selections, [args.questionIndex]: valid },
+    };
+    return { ok: true, member, prompt: state.prompt };
+  }
+
+  async handleQuestionSubmit(args: {
+    askId: string;
+    selections?: Record<number, number[]>;
+    note?: string;
+    customText?: string;
+    cancel?: boolean;
+  }): Promise<
+    { ok: true; member: Member; prompt: QuestionPromptPayload } | { ok: false; error: string }
+  > {
+    const state = this.#pendingQuestions.get(args.askId);
+    if (!state) return { ok: false, error: '该提问已处理或已过期。' };
+    const member = this.registry.get(state.memberId);
+    if (!member) {
+      this.#pendingQuestions.delete(args.askId);
+      return { ok: false, error: '这位小弟已经退场了。' };
+    }
+
+    if (args.selections) {
+      const sanitized: Record<number, number[]> = { ...state.prompt.selections };
+      for (let i = 0; i < state.prompt.questions.length; i++) {
+        const q = state.prompt.questions[i]!;
+        const rawIdxs = args.selections[i];
+        if (!Array.isArray(rawIdxs)) continue;
+        sanitized[i] = rawIdxs.filter(
+          (idx) => Number.isInteger(idx) && idx >= 0 && idx < q.options.length,
+        );
+      }
+      state.prompt = { ...state.prompt, selections: sanitized };
+    }
+
+    const provider = getProvider(member.providerId);
+    const escCount = provider?.dismissQuestionEscCount?.(state.prompt.questions.length) ?? 1;
+    const sendEscapes = async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+      for (let i = 0; i < escCount; i++) {
+        const res = await this.sendKeysToMember(member.id, 'esc');
+        if (!res.ok) return { ok: false, error: res.error };
+        if (i < escCount - 1 && this.#questionDismissDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, 180));
+        }
+      }
+      return { ok: true };
+    };
+
+    if (args.cancel) {
+      this.#pendingQuestions.delete(args.askId);
+      const keyRes = await sendEscapes();
+      if (!keyRes.ok) return { ok: false, error: keyRes.error };
+      const frozen: QuestionPromptPayload = {
+        ...state.prompt,
+        status: 'cancelled',
+        summaryText: '已跳过（发送 Esc 取消提问）',
+      };
+      if (state.cardMessageId) {
+        await this.#transport.editAs?.(member, state.cardMessageId, {
+          style: 'system',
+          accentColor: 0x6e7681,
+          questionPrompt: frozen,
+        });
+      }
+      return { ok: true, member, prompt: frozen };
+    }
+
+    let answerText = '';
+    let summaryLines: string[] = [];
+
+    if (args.customText?.trim()) {
+      const custom = args.customText.trim();
+      // 压成单行注入，避免 TUI 中途排队输入时受多行 paste 影响
+      answerText = `关于刚才的问题，我的回答：${custom.replace(/\s*\n+\s*/g, '；')}`;
+      summaryLines = [`✏️ 自定义回答：${custom}`];
+    } else {
+      const missing: number[] = [];
+      const formattedParts: string[] = [];
+      for (let i = 0; i < state.prompt.questions.length; i++) {
+        const q = state.prompt.questions[i]!;
+        const idxs = state.prompt.selections[i] ?? [];
+        if (!idxs.length) {
+          missing.push(i + 1);
+          continue;
+        }
+        const chosen = idxs
+          .map((idx) => q.options[idx]?.label)
+          .filter((x): x is string => Boolean(x));
+        if (!chosen.length) {
+          missing.push(i + 1);
+          continue;
+        }
+        formattedParts.push(`${i + 1}) ${q.question} → ${chosen.join('、')}`);
+        summaryLines.push(`**${i + 1}. ${q.question}**\n→ ${chosen.join('；')}`);
+      }
+
+      if (missing.length) {
+        return {
+          ok: false,
+          error: `请先完成第 ${missing.join('、')} 题的选择，或点「✏️ 自定义」直接输入。`,
+        };
+      }
+      const note = args.note?.trim();
+      answerText = `关于刚才的问题，我的选择：${formattedParts.join('；')}${
+        note ? `；补充说明：${note.replace(/\s*\n+\s*/g, '；')}` : ''
+      }`;
+      if (note) {
+        summaryLines.push(`📝 补充说明：${note}`);
+      }
+    }
+
+    // 先消费状态防双击重发
+    this.#pendingQuestions.delete(args.askId);
+
+    // 1. 按 Provider 规则发送对应次数 Esc，彻底关掉阻塞中的提问弹窗（agy 每题 1 次，Claude 仅 1 次）
+    const escRes = await sendEscapes();
+    if (!escRes.ok) return { ok: false, error: escRes.error };
+    if (this.#questionDismissDelayMs > 0) {
+      await new Promise((r) => setTimeout(r, this.#questionDismissDelayMs));
+    }
+
+    // 2. 注入精确的结构化答案文本（走 echoGuard 防止回声刷屏）
+    const injected = await injectToMember(member, answerText, {
+      echoGuard: this.echoGuard,
+      verifyPresence: (m) => this.#verifyPresenceForMember(m),
+      sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(member, t, opts),
+    });
+    if (!injected.ok) return { ok: false, error: injected.error };
+
+    if (!this.#currentPrompt.has(member.id) && !member.lastPrompt) {
+      const qPrompt: OutboundReplyRef = {
+        text: args.customText?.trim() || summaryLines.join('；').replace(/\*\*/g, ''),
+        source: 'question',
+      };
+      this.#setCurrentPrompt(member.id, qPrompt);
+    }
+
+    const frozen: QuestionPromptPayload = {
+      ...state.prompt,
+      status: 'submitted',
+      summaryText: summaryLines.join('\n'),
+    };
+    if (state.cardMessageId) {
+      await this.#transport.editAs?.(member, state.cardMessageId, {
+        style: 'system',
+        accentColor: 0x3fb950,
+        questionPrompt: frozen,
+      });
+    }
+    log.info('已在 Discord 提交交互提问答案', {
+      alias: member.alias,
+      askId: args.askId,
+      custom: Boolean(args.customText?.trim()),
+    });
+    return { ok: true, member, prompt: frozen };
+  }
+
+  #hasPendingQuestion(memberId: string): boolean {
+    for (const q of this.#pendingQuestions.values()) {
+      if (q.memberId === memberId && q.prompt.status === 'pending') return true;
+    }
+    return false;
+  }
+
+  async #openQuestionCard(
+    member: Member,
+    introText: string,
+    questions: PromptQuestion[],
+  ): Promise<boolean> {
+    const sliced = questions.slice(0, 5);
+    if (!sliced.length) return false;
+    const sig = sliced.map((q) => q.question).join('\n');
+    for (const state of this.#pendingQuestions.values()) {
+      if (
+        state.memberId === member.id &&
+        state.prompt.status === 'pending' &&
+        state.prompt.questions.map((q) => q.question).join('\n') === sig
+      ) {
+        // 已由 PreToolUse Hook 或上一轮轮询发出同一组提问卡片，跳过重复发卡
+        return false;
+      }
+    }
+
+    await this.#resolvePendingQuestionsFromTerminal(member);
+    if (introText) {
+      const introIds = await this.#transport.postAs(member, {
+        style: 'reply',
+        text: introText,
+        replyTo: await this.#ensurePrompt(member),
+      });
+      this.registry.recordMessages(member.id, introIds);
+    }
+    const askId = `q_${randomBytes(4).toString('hex')}`;
+    const prompt: QuestionPromptPayload = {
+      askId,
+      questions: sliced,
+      selections: {},
+      status: 'pending',
+    };
+    const ids = await this.#transport.postAs(member, {
+      style: 'system',
+      accentColor: 0xf0b132,
+      questionPrompt: prompt,
+    });
+    this.registry.recordMessages(member.id, ids);
+    this.#pendingQuestions.set(askId, {
+      memberId: member.id,
+      cardMessageId: ids[0],
+      prompt,
+    });
+    return true;
+  }
+
+  async #resolvePendingQuestionsFromTerminal(member: Member): Promise<void> {
+    for (const [askId, state] of [...this.#pendingQuestions.entries()]) {
+      if (state.memberId !== member.id) continue;
+      this.#pendingQuestions.delete(askId);
+      if (state.cardMessageId) {
+        await this.#transport.editAs?.(member, state.cardMessageId, {
+          style: 'system',
+          accentColor: 0x3fb950,
+          questionPrompt: {
+            ...state.prompt,
+            status: 'resolved_terminal',
+            summaryText: '已在终端完成选择',
+          },
+        });
+      }
+    }
+  }
+
+  async postManualMessage(
+    paneOrTarget: string,
+    payload: { text?: string; filePaths?: string[]; inlineFiles?: OutboundFile[] },
+  ): Promise<{ ok: true; messageIds: string[]; fileCount: number } | { ok: false; error: string }> {
+    const member = this.registry.findByTarget(paneOrTarget);
+    if (!member) return { ok: false, error: `找不到已入群的小弟 ${paneOrTarget}` };
+
+    const text = payload.text?.trim() ?? '';
+    const filePaths = payload.filePaths ?? [];
+    const inlineFiles = payload.inlineFiles ?? [];
+    if (!text && !filePaths.length && !inlineFiles.length) {
+      return { ok: false, error: '至少需要提供正文或文件路径' };
+    }
+
+    const validated = validateOutboundFiles(filePaths);
+    if (!validated.ok) return { ok: false, error: validated.error };
+    const allFiles: OutboundFile[] = [...validated.files, ...inlineFiles];
+
+    const ids = await this.#transport.postAs(member, {
+      text: text || undefined,
+      files: allFiles.length ? allFiles : undefined,
+    });
+    this.registry.recordMessages(member.id, ids);
+    this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
+    return { ok: true, messageIds: ids, fileCount: allFiles.length };
+  }
+
+  /** Hook Ingress 入口：任何 pane 都会更新全局索引，但仅已入群 pane 才会推送/唤醒镜像。 */
+  async handleHookIngress(
+    providerId: string,
+    rawPayload: unknown,
+    nodeId?: string,
+  ): Promise<void> {
+    const provider = getProvider(providerId);
+    if (!provider) return;
+    const ev = provider.normalizeHook(rawPayload);
+    if (!ev) return;
+
+    const effectiveNode = normalizeNodeId(nodeId, this.#localNodeLabel);
+    const storageKey = ev.paneId ? paneStorageKey(ev.paneId, effectiveNode) : undefined;
+    this.sessionIndex.record({
+      paneId: storageKey,
+      providerId: ev.providerId,
+      sessionId: ev.sessionId,
+      transcriptPath: ev.transcriptPath,
+      cwd: ev.cwd,
+    });
+
+    if (!ev.paneId) return;
+    const member = this.registry.findByPane(ev.paneId, effectiveNode ?? '');
+    if (!member) return; // 未入群：静默隔离
+
+    // 防子 Agent（如 image-generator / research subagent）劫持父会话：
+    // 子 Agent 继承了父 pane 的 $TMUX_PANE，但其 sessionId 与前台主进程绑定的会话不同。
+    if (
+      !effectiveNode &&
+      ev.sessionId &&
+      member.sessionId &&
+      ev.sessionId !== member.sessionId &&
+      provider.resolveNativeSession
+    ) {
+      const detected = await detectSinglePane(member.paneId).catch(() => null);
+      const liveSession = provider.resolveNativeSession({
+        paneId: member.paneId,
+        agentPid: detected?.agentPid,
+        cwd: member.cwd,
+        allowCwdFallback: false,
+      });
+      if (liveSession?.sessionId && liveSession.sessionId !== ev.sessionId) {
+        log.debug('忽略子 Agent 的 Hook 事件，防止劫持主会话', {
+          paneId: member.paneId,
+          mainSession: liveSession.sessionId,
+          subSession: ev.sessionId,
+        });
+        return;
+      }
+    }
+
+    // 若 hook 带来了新/更精确的会话路径，同步回写 member
+    const needPatch =
+      (ev.sessionId && ev.sessionId !== member.sessionId) ||
+      (ev.transcriptPath && ev.transcriptPath !== member.transcriptPath);
+    if (needPatch) {
+      this.registry.patch(member.id, {
+        sessionId: ev.sessionId ?? member.sessionId,
+        transcriptPath: ev.transcriptPath ?? member.transcriptPath,
+        lastActiveAt: new Date().toISOString(),
+      });
+      if (member.nodeId) {
+        this.#syncNodeMembers(member.nodeId);
+      }
+    }
+
+    if (ev.type === 'session_end') {
+      await this.dismissMember(member.id, `💤 会话结束${ev.summary ? `（${ev.summary}）` : ''}，自动退场`);
+      return;
+    }
+
+    if (ev.type === 'user_prompt') {
+      await this.#markPendingSeen(member.id);
+      const hasActiveTurn = Boolean(this.liveProgress.get(member.id));
+      // 不在这里盲清 #currentPrompt：若只是子代理/后台任务唤醒，后续仍需沿用原问题引用；
+      // 若确为本地终端新提问，下面 watcher.kick() 会在几毫秒内读到新的 USER_INPUT 并覆盖。
+      this.liveProgress.markThinking(
+        member.id,
+        member.notifyMode === 'verbose',
+        hasActiveTurn ? this.#currentPrompt.get(member.id) : undefined,
+      );
+      if (hasActiveTurn) {
+        await this.liveProgress.flush(member, this.#liveIo());
+      }
+    } else if (ev.type === 'turn_done') {
+      await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
+      await this.#markPendingDone(member.id, '✅');
+    } else if (ev.type === 'error') {
+      await this.liveProgress.finishTurn(member, 'error', this.#liveIo());
+      await this.#markPendingDone(member.id, '❌');
+    }
+
+    if (ev.type === 'question' && ev.questions?.length) {
+      await this.#openQuestionCard(member, '', ev.questions);
+      this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
+      return;
+    }
+
+    if (ev.type === 'tool_use' && ev.summary === 'AskUserQuestion') {
+      await this.#resolvePendingQuestionsFromTerminal(member);
+    }
+
+    const isMirroring = member.nodeId
+      ? Boolean(member.transcriptPath || member.sessionId)
+      : this.watcher.isMirroring(member.paneId);
+
+    if (ev.type === 'error' && ev.summary) {
+      const ids = await this.#transport.postAs(member, {
+        style: 'error',
+        title: '⚠️ 执行出错',
+        text: ev.summary,
+      });
+      this.registry.recordMessages(member.id, ids);
+    } else if (ev.type === 'permission' && ev.summary) {
+      // AskUserQuestion 期间 Claude Code 会伴随发一条 permission_prompt 通知；已弹出交互选择卡时不再重复刷「需要授权」
+      if (!this.#hasPendingQuestion(member.id)) {
+        const ids = await this.#transport.postAs(member, {
+          style: 'error',
+          accentColor: 0xf0b132,
+          title: '🔐 需要授权',
+          text: ev.summary,
+        });
+        this.registry.recordMessages(member.id, ids);
+      }
+    } else if (ev.type === 'waiting' && ev.summary && !isMirroring) {
+      if (!this.#hasPendingQuestion(member.id)) {
+        const ids = await this.#transport.postAs(member, {
+          style: 'system',
+          accentColor: 0xf0b132,
+          title: '⏳ 等待输入',
+          text: ev.summary,
+        });
+        this.registry.recordMessages(member.id, ids);
+      }
+    }
+
+    // 踢一脚增量镜像，把刚写盘的最新回复立刻推到群里
+    if (member.notifyMode !== 'quiet' || this.#isLiveWatching(member.id)) {
+      if (member.nodeId) {
+        this.#cluster?.sendFrame(member.nodeId, { type: 'kick_watcher' });
+      } else {
+        this.watcher.kick();
+      }
+    }
+  }
+
+  async handleReaction(ev: InboundReaction): Promise<void> {
+    if (!this.#cfg.allowedUsers.includes(ev.userId)) return;
+    if (ev.emoji !== '👀') return;
+
+    let matchedLocal = false;
+    const matchedRemoteNodes = new Set<string>();
+    for (const [memberId, pending] of this.#pendingMsg.entries()) {
+      if (pending.messageId !== ev.messageId) continue;
+      pending.watching = ev.added;
+      this.liveProgress.setWatching(memberId, ev.added);
+      const member = this.registry.get(memberId);
+      log.info(ev.added ? '老大点 👀 开启本轮实时追看' : '老大取消 👀 关闭本轮实时追看', {
+        alias: member?.alias ?? memberId,
+        messageId: ev.messageId,
+      });
+      if (member) {
+        if (member.nodeId) {
+          matchedRemoteNodes.add(member.nodeId);
+          this.#syncNodeMembers(member.nodeId);
+        } else {
+          matchedLocal = true;
+        }
+        await this.liveProgress.flush(member, this.#liveIo());
+      }
+    }
+
+    if (ev.added) {
+      if (matchedLocal) this.watcher.kick();
+      for (const nodeId of matchedRemoteNodes) {
+        this.#cluster?.sendFrame(nodeId, { type: 'kick_watcher' });
+      }
+    }
+  }
+
+  async handleInboundMessage(ev: InboundMessage): Promise<void> {
+    if (!this.#cfg.allowedUsers.includes(ev.userId)) {
+      log.warn('忽略非白名单用户消息', { userId: ev.userId });
+      return;
+    }
+
+    const replyTargetChannel = ev.threadId ?? ev.channelId;
+    const decision = routeInboundMessage(ev, this.registry);
+
+    switch (decision.kind) {
+      case 'ignore':
+        return;
+
+      case 'dismiss': {
+        await this.dismissMember(decision.target.id, '🚪 老大发话请出退下');
+        await this.#transport.react(replyTargetChannel, ev.messageId, '👋');
+        return;
+      }
+
+      case 'rename': {
+        const res = await this.renameMember(decision.target.id, decision.newName);
+        if (res.ok) {
+          await this.#transport.react(replyTargetChannel, ev.messageId, '🏷️');
+        } else {
+          await this.#transport.replyNotice(
+            replyTargetChannel,
+            ev.messageId,
+            `❌ 改名失败：${res.error}`,
+          );
+        }
+        return;
+      }
+
+      case 'send_key': {
+        const errors: string[] = [];
+        let anyOk = false;
+        for (const target of decision.targets) {
+          const res = await this.sendKeysToMember(target.id, decision.keySpec);
+          if (res.ok) {
+            anyOk = true;
+          } else {
+            errors.push(`**${target.alias}**：${res.error}`);
+          }
+        }
+        if (anyOk && !errors.length) {
+          await this.#transport.react(replyTargetChannel, ev.messageId, '⌨️');
+        } else {
+          await this.#transport.replyNotice(
+            replyTargetChannel,
+            ev.messageId,
+            `⚠️ 发送按键失败：\n${errors.join('\n')}`,
+          );
+        }
+        return;
+      }
+
+      case 'dismissed_reply': {
+        await this.#transport.replyNotice(
+          replyTargetChannel,
+          ev.messageId,
+          `⚠️ **${decision.alias}** 已经退场，消息未投递。`,
+        );
+        return;
+      }
+
+      case 'no_members': {
+        await this.#transport.replyNotice(
+          replyTargetChannel,
+          ev.messageId,
+          '作战室里目前没有在场的小弟。在终端跟 Agent 说「join don / 加入 don」或直接敲 `/agents` 拉人进来。',
+        );
+        return;
+      }
+
+      case 'ambiguous': {
+        const list = decision.groupMembers
+          .map((m) => (m.roleId ? `<@&${m.roleId}>` : `\`@${m.alias}\``))
+          .join('、');
+        await this.#transport.replyNotice(
+          replyTargetChannel,
+          ev.messageId,
+          `当前主群有多位小弟在场：${list}\n请 **Reply** 某条消息、**@小弟** 点名，或用 \`/all\` 广播。`,
+        );
+        return;
+      }
+
+      case 'deliver': {
+        const localFormatted = formatInboundWithAttachments(decision.text, ev.attachments);
+        if (localFormatted.failedNames.length && !localFormatted.text) {
+          await this.#transport.replyNotice(
+            replyTargetChannel,
+            ev.messageId,
+            `⚠️ 附件下载失败（${localFormatted.failedNames.join('、')}），消息未投递，请重试。`,
+          );
+          return;
+        }
+        if (!localFormatted.text) return;
+
+        let anyOk = false;
+        const errors: string[] = [];
+        const nodeAttachmentCache = new Map<string, InboundAttachment[]>();
+        const promptSummary = this.#formatDiscordPromptSummary(decision.text, ev.attachments);
+        const promptRef: OutboundReplyRef = {
+          text: promptSummary,
+          source: 'discord',
+          channelId: replyTargetChannel,
+          messageId: ev.messageId,
+        };
+        for (const target of decision.targets) {
+          if (target.nodeId && !this.#cluster?.isOnline(target.nodeId)) {
+            errors.push(
+              `**${target.alias}**：节点 ${target.nodeId} 当前离线（设备可能休眠或断网），恢复连线后再试`,
+            );
+            continue;
+          }
+
+          let targetText = localFormatted.text;
+          let targetFailedNames: string[] = [];
+          if (target.nodeId && ev.attachments.length) {
+            const remoteAtts = await this.#resolveAttachmentsForMember(
+              target,
+              ev.attachments,
+              nodeAttachmentCache,
+            );
+            const remoteFormatted = formatInboundWithAttachments(decision.text, remoteAtts);
+            if (!remoteFormatted.text) {
+              errors.push(
+                `**${target.alias}**：附件传输到节点 ${target.nodeId} 失败（${remoteFormatted.failedNames.join('、')}）`,
+              );
+              continue;
+            }
+            targetText = remoteFormatted.text;
+            targetFailedNames = remoteFormatted.failedNames.filter(
+              (n) => !localFormatted.failedNames.includes(n),
+            );
+          }
+
+          const res = await injectToMember(target, targetText, {
+            echoGuard: this.echoGuard,
+            verifyPresence: (m) => this.#verifyPresenceForMember(m),
+            sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(target, t, opts),
+          });
+          if (res.ok) {
+            anyOk = true;
+            if (targetFailedNames.length) {
+              errors.push(
+                `**${target.alias}** 部分附件未能传到节点 ${target.nodeId}：${targetFailedNames.join('、')}`,
+              );
+            }
+            this.#pendingMsg.set(target.id, {
+              channelId: replyTargetChannel,
+              messageId: ev.messageId,
+              stage: 'sent',
+              watching: false,
+            });
+            this.#setCurrentPrompt(target.id, promptRef);
+            this.liveProgress.beginTurn(target.id, {
+              active: target.notifyMode === 'verbose',
+              prompt: promptRef,
+            });
+            if (target.notifyMode === 'verbose') {
+              await this.liveProgress.flush(target, this.#liveIo());
+            }
+            this.registry.patch(target.id, { lastActiveAt: new Date().toISOString() });
+          } else {
+            errors.push(`**${target.alias}**：${res.error}`);
+            if (res.code !== 'send_failed' && res.code !== 'node_offline') {
+              await this.dismissMember(target.id, `💤 ${res.error}，自动回收`);
+            }
+          }
+        }
+
+        if (localFormatted.failedNames.length) {
+          errors.push(`部分附件下载失败：${localFormatted.failedNames.join('、')}`);
+        }
+
+        if (anyOk && !errors.length) {
+          await this.#transport.react(replyTargetChannel, ev.messageId, '📨');
+        } else if (errors.length) {
+          await this.#transport.replyNotice(
+            replyTargetChannel,
+            ev.messageId,
+            `⚠️ 投递异常：\n${errors.join('\n')}`,
+          );
+        }
+      }
+    }
+  }
+
+  async #onMirroredEntries(member: Member, entries: ChatEntry[]): Promise<void> {
+    // 终端输入回显与最终正式答复各自独立卡片；
+    // 中间思考 / 工具调用 / 工具返回结果 / 过渡发言全部汇聚到单张实时进展卡片原地滚动刷新，不刷屏。
+    const userEchoPackets: { style: 'user_echo'; text: string }[] = [];
+    const replyPackets: { style: 'reply'; text: string; replyTo?: OutboundReplyRef }[] = [];
+    const defaultActive = member.notifyMode === 'verbose' || this.#isLiveWatching(member.id);
+
+    let sawFinalReply = false;
+    let liveTouched = false;
+    let sawTerminalResolution = false;
+    let pendingQuestionEntry: { introText: string; questions: PromptQuestion[] } | null = null;
+
+    for (const entry of entries) {
+      if (entry.role === 'user') {
+        sawTerminalResolution = true;
+        pendingQuestionEntry = null;
+        if (this.echoGuard.consumeIfEcho(paneStorageKey(member.paneId, member.nodeId), entry.text)) {
+          await this.#markPendingSeen(member.id);
+          const existing = this.#currentPrompt.get(member.id) ?? this.registry.get(member.id)?.lastPrompt;
+          const promptRef =
+            existing ?? ({ text: entry.text, source: 'discord' } satisfies OutboundReplyRef);
+          this.#setCurrentPrompt(member.id, promptRef);
+          this.liveProgress.markThinking(member.id, defaultActive, promptRef);
+          liveTouched = true;
+          continue;
+        }
+        // 终端直接输入开启新一轮：优先复用刚由 user_prompt hook 建立的空实况卡，避免重复发卡
+        const termPrompt: OutboundReplyRef = { text: entry.text, source: 'terminal' };
+        this.#setCurrentPrompt(member.id, termPrompt);
+        const existingTurn = this.liveProgress.get(member.id);
+        if (existingTurn && existingTurn.items.length === 0 && !existingTurn.prompt) {
+          this.liveProgress.setPrompt(member.id, termPrompt);
+        } else {
+          this.liveProgress.beginTurn(member.id, {
+            active: member.notifyMode === 'verbose',
+            prompt: termPrompt,
+          });
+        }
+        liveTouched = true;
+        const clipped = entry.text.length > 500 ? `${entry.text.slice(0, 499)}…` : entry.text;
+        userEchoPackets.push({ style: 'user_echo', text: clipped });
+        continue;
+      }
+
+      if (entry.role === 'question' && entry.questions?.length) {
+        pendingQuestionEntry = { introText: entry.text.trim(), questions: entry.questions };
+        continue;
+      }
+
+      if (
+        entry.role === 'thinking' ||
+        entry.role === 'tool' ||
+        entry.role === 'tool_result' ||
+        (entry.role === 'assistant' && entry.isFinal === false)
+      ) {
+        if (entry.role === 'tool_result') {
+          sawTerminalResolution = true;
+          // 同一批次里如果紧跟着 tool_result，说明终端已经把刚出现的提问答完了
+          pendingQuestionEntry = null;
+        }
+        const promptRef = await this.#ensurePrompt(member);
+        this.liveProgress.recordEntries(member.id, [entry], defaultActive, promptRef);
+        liveTouched = true;
+        continue;
+      }
+
+      // assistant 最终答复
+      sawFinalReply = true;
+      sawTerminalResolution = true;
+      pendingQuestionEntry = null;
+      const replyTo = await this.#ensurePrompt(member);
+      const prev = replyPackets[replyPackets.length - 1];
+      if (prev) {
+        prev.text = `${prev.text}\n\n${entry.text}`;
+      } else {
+        replyPackets.push({ style: 'reply', text: entry.text, replyTo });
+      }
+    }
+
+    if (sawTerminalResolution) {
+      await this.#resolvePendingQuestionsFromTerminal(member);
+    }
+
+    let postedAny = false;
+    for (const pkt of userEchoPackets) {
+      const ids = await this.#transport.postAs(member, { style: pkt.style, text: pkt.text });
+      this.registry.recordMessages(member.id, ids);
+      postedAny = true;
+    }
+
+    if (pendingQuestionEntry) {
+      const opened = await this.#openQuestionCard(
+        member,
+        pendingQuestionEntry.introText,
+        pendingQuestionEntry.questions,
+      );
+      if (opened) postedAny = true;
+    }
+
+    if (sawFinalReply) {
+      // 先把本轮实况卡片原地定格为「已完成」，再在下方发出带原消息引用的最终答复卡片
+      await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
+      for (const pkt of replyPackets) {
+        const ids = await this.#transport.postAs(member, {
+          style: pkt.style,
+          text: pkt.text,
+          replyTo: pkt.replyTo,
+        });
+        this.registry.recordMessages(member.id, ids);
+        postedAny = true;
+      }
+      await this.#markPendingDone(member.id, '✅');
+    } else if (liveTouched) {
+      await this.liveProgress.flush(member, this.#liveIo());
+    }
+
+    if (postedAny || liveTouched) {
+      this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
+    }
+  }
+
+  #setCurrentPrompt(memberId: string, prompt: OutboundReplyRef): void {
+    this.#currentPrompt.set(memberId, prompt);
+    this.registry.patch(memberId, { lastPrompt: prompt });
+  }
+
+  /**
+   * 三级兜底获取本轮触发消息引用：
+   *  1) 内存 #currentPrompt（最快，含 Discord 跳转链接）
+   *  2) 持久化在 state.json 的 member.lastPrompt（防守护进程热重启丢失）
+   *  3) 从原生 transcript 回捞最近一条用户提问（防半路入群或外部注入缺失）
+   */
+  async #ensurePrompt(member: Member): Promise<OutboundReplyRef | undefined> {
+    const inMem = this.#currentPrompt.get(member.id);
+    if (inMem) return inMem;
+
+    const persisted = this.registry.get(member.id)?.lastPrompt ?? member.lastPrompt;
+    if (persisted) {
+      this.#currentPrompt.set(member.id, persisted);
+      return persisted;
+    }
+
+    try {
+      const { entries } = await this.#fetchHistoryForMember(member, 16);
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const e = entries[i]!;
+        if (e.role === 'user' && e.text.trim()) {
+          const recovered: OutboundReplyRef = { text: e.text.trim(), source: 'terminal' };
+          this.#setCurrentPrompt(member.id, recovered);
+          return recovered;
+        }
+      }
+    } catch {
+      /* 忽略历史回捞异常 */
+    }
+    return undefined;
+  }
+
+  #formatDiscordPromptSummary(text: string, attachments: InboundAttachment[]): string {
+    const clean = text.trim();
+    if (!attachments.length) return clean;
+    if (clean) return `${clean} [📎 ${attachments.length}个附件]`;
+    const names = attachments
+      .slice(0, 3)
+      .map((a) => a.name)
+      .join('、');
+    return `[📎 附件：${names}${attachments.length > 3 ? ' 等' : ''}]`;
+  }
+
+  #liveIo() {
+    return {
+      postAs: (m: Member, msg: OutboundMessage) => this.#transport.postAs(m, msg),
+      editAs: this.#transport.editAs
+        ? (m: Member, id: string, msg: OutboundMessage) => this.#transport.editAs!(m, id, msg)
+        : undefined,
+      recordMessages: (memberId: string, ids: string[]) =>
+        this.registry.recordMessages(memberId, ids),
+    };
+  }
+
+  #isLiveWatching(memberId: string): boolean {
+    return Boolean(this.#pendingMsg.get(memberId)?.watching);
+  }
+
+  async #markPendingSeen(memberId: string): Promise<void> {
+    const p = this.#pendingMsg.get(memberId);
+    if (!p || p.stage !== 'sent') return;
+    p.stage = 'seen';
+    await this.#transport.react(p.channelId, p.messageId, '👀');
+    await this.#transport.unreact?.(p.channelId, p.messageId, '📨');
+  }
+
+  async #markPendingDone(memberId: string, emoji: '✅' | '❌'): Promise<void> {
+    const p = this.#pendingMsg.get(memberId);
+    if (!p) return;
+    const wasWatching = p.watching;
+    this.#pendingMsg.delete(memberId);
+    if (wasWatching) {
+      const m = this.registry.get(memberId);
+      if (m?.nodeId) this.#syncNodeMembers(m.nodeId);
+    }
+    await this.#transport.react(p.channelId, p.messageId, emoji);
+    await this.#transport.unreact?.(p.channelId, p.messageId, '📨');
+    await this.#transport.unreact?.(p.channelId, p.messageId, '👀');
+  }
+}

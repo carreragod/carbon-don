@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build & test output
+dist/
+coverage/
+*.tsbuildinfo
+*.tgz
+
+# Logs
+*.log
+npm-debug.log*
+
+# Local environment files (keep only sanitized *.example templates)
+.env
+.env.*
+!.env.example
+!.env.node.example
+!.env.local.example
+
+# Internal dispatch docs
+docs/tmux-channel/
+
+# Editor & OS files
+.idea/
+.vscode/
+.DS_Store

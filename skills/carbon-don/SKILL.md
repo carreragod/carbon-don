@@ -1,0 +1,75 @@
+---
+name: carbon-don
+description: |
+  Join, rename, send images/files to, or leave the user's Discord warroom (`carbon-don`) from a running tmux coding agent (Claude Code, agy, ...). Use whenever the user says "join don", "加入 don", "进 don", "单聊加入 don", "don 改名叫...", "退出 don", "leave don", "发到 don", "把这张图发到 don", "加入作战室", "退出作战室", "发到作战室", "加入 warroom", "加入 discord", "退出 discord", or "send image to don/discord". Joining attaches this tmux pane to the Discord warroom so final replies sync automatically via hooks/native transcript and the user can reply or send images from Discord straight into this pane.
+---
+
+# carbon-don
+
+Connect this tmux pane to the user's Discord warroom (`carbon-don`, primary trigger word: **`don`**) or a dedicated solo thread, rename your persona, send local images/files when requested, and leave cleanly when done.
+
+## Naming rule before joining (IMPORTANT)
+
+Every agent entering the warroom needs a clear, recognizable name:
+
+1. **If the user already gave a name** (e.g. "叫阿强加入 don", "join don as auth"): pass `--name "<name>"` directly and join immediately.
+2. **If the user did NOT give a name** (e.g. only said "join don" or "加入 don"): **ask the user in one short line first** before running `join` (e.g.「老大，我进作战室叫什么名字好？」). Do NOT silently auto-join with a generic directory name.
+3. **If the user replies "随便" / "你自己起"**: pick a short, distinctive nickname matching your current task or role (2–8 chars), then run `join --name "<name>"`.
+
+## Join (`don`)
+
+- **Group chat (default — shared `#warroom` with your own name/avatar and `@alias` role):**
+  ```bash
+  carbon-don join --name "<alias>" [--task "<one-line summary>"]
+  ```
+- **Solo chat (dedicated Discord channel — or Thread fallback — where the user types directly without `@`):**
+  ```bash
+  carbon-don join --solo --name "<alias>" [--task "<one-line summary>"]
+  ```
+
+After `join` succeeds, confirm in one short sentence. **Do NOT manually call `carbon-don say` for normal text replies** — your final replies sync to Discord automatically through hooks and your native transcript.
+
+## Receiving images/files from Discord
+
+When the user sends an image or file from Discord, it is downloaded locally and injected into your pane as:
+
+```text
+图片在: ~/.config/carbon-don/media/inbox/.../xxx.png
+文件在: ~/.config/carbon-don/media/inbox/.../xxx.log
+```
+
+Read that local absolute path directly using your file-reading tool (`read_file` / `Read`) to inspect the image or file.
+
+## Sending images/files (`发到 don`)
+
+Whenever the user explicitly asks you to send an image, screenshot, diagram, or file to `don` / warroom / Discord (e.g. "把这张图发到 don", "发到 don 给我看看"):
+
+```bash
+carbon-don send "/abs/path/to/image.png" [--text "<optional caption>"]
+# Multiple files (up to 10 files per call, each <= 20MB):
+carbon-don send "/abs/path/a.png" "/abs/path/b.png" --text "前后对比图"
+```
+
+- Always pass absolute file paths (or verified existing paths in cwd).
+- Only send files when the user asks you to send them (or when sharing a generated visual result explicitly meant for Discord).
+
+## Rename (`don 改名叫...`)
+
+Whenever the user asks to rename you (e.g. "don 改名叫阿强", "群里改名叫修登录", "discord 改名叫后端"):
+
+```bash
+carbon-don rename "<new_alias>"
+```
+
+This updates your display name, `@Role` (group mode), and Thread title (solo mode) in place without leaving.
+
+## Leave (`退出 don` / `leave don`)
+
+When the user says to exit (or says "finish X then leave don"):
+
+```bash
+carbon-don leave [--note "<brief closing summary>"]
+```
+
+- Leaving detaches this pane from the warroom, deletes its temporary `@Role` (or archives its solo Thread), and stops syncing future turns. It never kills your session.
+- If the user dismisses you directly from Discord (`/leave`, replying `退下`, or clicking the button), you do not need to run `leave` again.

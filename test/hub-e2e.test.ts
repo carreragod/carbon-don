@@ -1,0 +1,698 @@
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { CarbonDonHub } from '../src/core/hub.ts';
+import { startHubHttpServer } from '../src/core/hub-http.ts';
+import { MemberRegistry } from '../src/core/registry.ts';
+import { agyProvider } from '../src/providers/agy/index.ts';
+import { claudeProvider } from '../src/providers/claude/index.ts';
+import { clearProviders, registerProvider } from '../src/providers/registry.ts';
+import type { ChatTransport, Member, OutboundMessage } from '../src/transports/types.ts';
+
+class MockTransport implements ChatTransport {
+  readonly id = 'mock';
+  seq = 0;
+  spawned: Member[] = [];
+  renamed: { member: Member; oldAlias: string }[] = [];
+  dismissed: { member: Member; reason: string }[] = [];
+  posted: { member: Member; msg: OutboundMessage; messageId: string }[] = [];
+  edited: { member: Member; messageId: string; msg: OutboundMessage }[] = [];
+  reactions: { channelId: string; messageId: string; emoji: string }[] = [];
+  unreactions: { channelId: string; messageId: string; emoji: string }[] = [];
+  notices: { channelId: string; messageId: string; text: string }[] = [];
+
+  async start() {}
+  async stop() {}
+
+  async spawnPersona(member: Member) {
+    this.spawned.push(member);
+    const id = `msg_${++this.seq}`;
+    return member.scope === 'solo'
+      ? { threadId: `thread_${this.seq}`, joinMessageId: id }
+      : { roleId: `role_${this.seq}`, joinMessageId: id };
+  }
+
+  async renamePersona(member: Member, oldAlias: string) {
+    this.renamed.push({ member, oldAlias });
+    return [`msg_${++this.seq}`];
+  }
+
+  async dismissPersona(member: Member, reasonText: string) {
+    this.dismissed.push({ member, reason: reasonText });
+    return { roleDeleted: true };
+  }
+
+  async postAs(member: Member, msg: OutboundMessage) {
+    const id = `msg_${++this.seq}`;
+    this.posted.push({ member, msg, messageId: id });
+    return [id];
+  }
+
+  async editAs(member: Member, messageId: string, msg: OutboundMessage) {
+    this.edited.push({ member, messageId, msg });
+    return true;
+  }
+
+  async react(channelId: string, messageId: string, emoji: string) {
+    this.reactions.push({ channelId, messageId, emoji });
+  }
+
+  async unreact(channelId: string, messageId: string, emoji: string) {
+    this.unreactions.push({ channelId, messageId, emoji });
+  }
+
+  async replyNotice(channelId: string, messageId: string, text: string) {
+    this.notices.push({ channelId, messageId, text });
+  }
+
+  async cleanupOrphanRoles() {
+    return [];
+  }
+}
+
+describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
+  afterEach(() => {
+    clearProviders();
+  });
+
+  it('isolates unjoined panes, mirrors agy replies after join, deduplicates echoes, and dismisses cleanly', async () => {
+    registerProvider(agyProvider);
+    registerProvider(claudeProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-e2e-'));
+    const transcript = join(dir, 'transcript.jsonl');
+    writeFileSync(
+      transcript,
+      JSON.stringify({
+        step_index: 0,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        content: '入群前的陈年历史不应推送',
+      }) + '\n',
+    );
+
+    const transport = new MockTransport();
+    const registry = new MemberRegistry(join(dir, 'state.json'));
+    const injected: { paneId: string; text: string }[] = [];
+    const sentRawKeys: { paneId: string; keys: string[] }[] = [];
+
+    const hub = new CarbonDonHub({
+      config: {
+        allowedUsers: ['boss_1'],
+        sessionAllowlist: [],
+        reaperIntervalMs: 0,
+        watcherIntervalMs: 0,
+        cursorFile: join(dir, 'cursors.json'),
+      },
+      registry,
+      transport,
+      verifyPresence: async () => 'ok',
+      sendKeysFn: async (paneId, text) => {
+        injected.push({ paneId, text });
+      },
+      sendRawKeysFn: async (paneId, keys) => {
+        sentRawKeys.push({ paneId, keys: [...keys] });
+      },
+      capturePaneFn: async () => 'Gemini 4 Neon (XHigh) │ ctx ▒░░░░░░░ 2% (24k/1M)',
+      questionDismissDelayMs: 0,
+      modelSwitchWaitMs: 0,
+    });
+
+    const secret = 'test-secret';
+    const http = await startHubHttpServer({ host: '127.0.0.1', port: 0, secret, hub });
+
+    try {
+      const sendHook = async (payload: Record<string, unknown>) => {
+        const body = JSON.stringify(payload);
+        const sig = `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`;
+        const res = await fetch(`http://127.0.0.1:${http.port}/ingress`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Carbon-Don-Signature': sig,
+            'X-Carbon-Don-Provider': 'agy',
+          },
+          body,
+        });
+        assert.equal(res.status, 200);
+      };
+
+      // 1. 未入群时收到 hook：只更新 SessionIndex，绝不往 Discord 发消息
+      await sendHook({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-1',
+        transcriptPath: transcript,
+        cwd: dir,
+        paneId: '%99',
+      });
+      await hub.watcher.tick();
+      assert.equal(transport.posted.length, 0);
+      assert.equal(hub.sessionIndex.get('%99')?.transcriptPath, transcript);
+
+      // 2. 手动插入已入群小弟（模拟 joinMember 后的状态 + 游标锚定在当前 EOF）
+      const m: Member = {
+        id: 'm_test',
+        alias: 'agy-e2e',
+        providerId: 'agy',
+        displayName: 'agy',
+        emoji: '🔵',
+        roleColor: 0x58a6ff,
+        scope: 'group',
+        notifyMode: 'reply',
+        paneId: '%99',
+        panePid: 1234,
+        paneTty: '/dev/pts/9',
+        paneDisplay: 'main:0.0',
+        cwd: dir,
+        sessionId: 'conv-1',
+        transcriptPath: transcript,
+        roleId: 'role_99',
+        joinedAt: new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+      };
+      registry.upsert(m);
+      await hub.watcher.anchorNow(m);
+      assert.equal(transport.posted.length, 0); // 旧历史不回放
+
+      // 3. 老大从 Discord 发话 → 注入 tmux 并记住回声
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'boss_msg_1',
+        mentionedRoleIds: ['role_99'],
+        text: '<@&role_99> 跑一下单测',
+        attachments: [],
+      });
+      assert.equal(injected.length, 1);
+      assert.equal(injected[0]?.text, '跑一下单测');
+      assert.equal(transport.reactions[0]?.emoji, '📨');
+
+      // 4. agy 把老大刚才那句话 + 工具调用 + 最终答复写进 transcript.jsonl
+      appendFileSync(
+        transcript,
+        [
+          JSON.stringify({
+            step_index: 1,
+            source: 'USER_EXPLICIT',
+            type: 'USER_INPUT',
+            content: '<USER_REQUEST>\n跑一下单测\n</USER_REQUEST>',
+          }),
+          JSON.stringify({
+            step_index: 2,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }],
+          }),
+          JSON.stringify({
+            step_index: 3,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            content: '老大，单测全部通过了！',
+          }),
+        ].join('\n') + '\n',
+      );
+      await hub.watcher.tick();
+
+      // reply 模式下：回声被去重、tool_calls 被跳过，只推送最终答复，且带上老大发出的原消息引用！
+      assert.equal(transport.posted.length, 1);
+      assert.equal(transport.posted[0]?.msg.text, '老大，单测全部通过了！');
+      assert.deepEqual(transport.posted[0]?.msg.replyTo, {
+        text: '跑一下单测',
+        source: 'discord',
+        channelId: 'ch_warroom',
+        messageId: 'boss_msg_1',
+      });
+      // 完整三段状态反应流转：📨(已投递) → 👀(已收到处理中) → ✅(已回复完成)
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'boss_msg_1').map((r) => r.emoji),
+        ['📨', '👀', '✅'],
+      );
+
+      // 4b. 点 👀 弹出单张实时进展卡片原地滚动刷新（含中途点 👀 补全已走步骤 + 取消 👀 停更 + 完成定格）
+      const beforeWatchPost = transport.posted.length;
+      const beforeWatchEdit = transport.edited.length;
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'boss_watch_1',
+        mentionedRoleIds: ['role_99'],
+        text: '<@&role_99> 帮我排查构建',
+        attachments: [],
+      });
+      // 先写盘一步思考 + 工具调用（此时老大还没点 👀，默认 reply 不发任何卡片，但内存已静默缓冲）
+      appendFileSync(
+        transcript,
+        JSON.stringify({
+          step_index: 4,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          thinking: 'Inspecting package.json scripts',
+          content: '我先看下 package.json',
+          tool_calls: [{ name: 'read_file', args: { Path: '/tmp/package.json' } }],
+        }) + '\n',
+      );
+      await hub.watcher.tick();
+      assert.equal(transport.posted.length, beforeWatchPost);
+
+      // 老大中途点 👀 → 立刻发出唯一一张实况卡片，并包含前面已经缓冲好的思考与正在执行的 read_file！
+      await hub.handleReaction({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'boss_watch_1',
+        emoji: '👀',
+        added: true,
+      });
+      assert.equal(transport.posted.length, beforeWatchPost + 1);
+      const liveCard = transport.posted[beforeWatchPost]!;
+      assert.equal(liveCard.msg.style, 'tool');
+      assert.equal(liveCard.msg.accentColor, m.roleColor);
+      assert.equal(liveCard.msg.quickActions, 'live_controls');
+      assert.deepEqual(liveCard.msg.replyTo, {
+        text: '帮我排查构建',
+        source: 'discord',
+        channelId: 'ch_warroom',
+        messageId: 'boss_watch_1',
+      });
+      assert.match(liveCard.msg.title ?? '', /执行工具中/);
+      assert.match(liveCard.msg.text ?? '', /Inspecting package\.json/);
+      assert.match(liveCard.msg.text ?? '', /⏳ `read_file/);
+
+      // 正在执行中尝试切思考强度 → 命中运行中防误触保护，不注入命令
+      const busySwitch = await hub.switchMemberEffort('%99', 'medium');
+      assert.equal(busySwitch.ok, false);
+      assert.match(busySwitch.error, /正在思考或执行工具中/);
+
+      // 工具返回结果 + 下一步思考/命令 → 原地 editAs 刷新同一张卡片（不新增 postAs 消息！）
+      appendFileSync(
+        transcript,
+        [
+          JSON.stringify({
+            step_index: 5,
+            source: 'MODEL',
+            type: 'GENERIC',
+            content: 'Created At: 2026-12-02\nShowing lines 1-30 of 30',
+          }),
+          JSON.stringify({
+            step_index: 6,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm run build' } }],
+          }),
+        ].join('\n') + '\n',
+      );
+      await hub.watcher.tick();
+      assert.equal(transport.posted.length, beforeWatchPost + 1);
+      assert.ok(transport.edited.length > beforeWatchEdit);
+      const latestLiveEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(latestLiveEdit.messageId, liveCard.messageId);
+      assert.match(latestLiveEdit.msg.text ?? '', /✅ `read_file/);
+      assert.match(latestLiveEdit.msg.text ?? '', /Showing lines 1-30/);
+      assert.match(latestLiveEdit.msg.text ?? '', /⏳ `run_command\(npm run build\)/);
+
+      // 老大取消 👀 → 同一张卡片原地标为「已暂停跟踪」，后续中间步骤不再 edit
+      await hub.handleReaction({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'boss_watch_1',
+        emoji: '👀',
+        added: false,
+      });
+      const pausedEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(pausedEdit.messageId, liveCard.messageId);
+      assert.match(pausedEdit.msg.title ?? '', /已暂停跟踪/);
+
+      const editsAfterPause = transport.edited.length;
+      appendFileSync(
+        transcript,
+        JSON.stringify({
+          step_index: 7,
+          source: 'MODEL',
+          type: 'GENERIC',
+          content: 'Created At: 2026-12-02\nCommand exited with code 0',
+        }) + '\n',
+      );
+      await hub.watcher.tick();
+      assert.equal(transport.edited.length, editsAfterPause);
+
+      // 最终答复到来 → 先把同一张实况卡定格为「已完成」，再发出干干净净的最终答复卡片
+      const postsBeforeFinal = transport.posted.length;
+      appendFileSync(
+        transcript,
+        JSON.stringify({
+          step_index: 8,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          content: '排查完成，构建绿了！',
+        }) + '\n',
+      );
+      await hub.watcher.tick();
+      const doneEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(doneEdit.messageId, liveCard.messageId);
+      assert.equal(doneEdit.msg.accentColor, m.roleColor);
+      assert.equal(doneEdit.msg.quickActions, 'clear');
+      assert.match(doneEdit.msg.title ?? '', /已完成/);
+      assert.equal(transport.posted.length, postsBeforeFinal + 1);
+      assert.equal(transport.posted[postsBeforeFinal]?.msg.text, '排查完成，构建绿了！');
+      assert.deepEqual(transport.posted[postsBeforeFinal]?.msg.replyTo, {
+        text: '帮我排查构建',
+        source: 'discord',
+        channelId: 'ch_warroom',
+        messageId: 'boss_watch_1',
+      });
+      assert.equal(registry.findByPane('%99')?.notifyMode, 'reply');
+
+      // 本轮结束后即可热切换思考强度，注入 `/effort medium` 并返回刷新后的遥控视图
+      const injectedBeforeEffort = injected.length;
+      const effortRes = await hub.switchMemberEffort('%99', 'medium');
+      assert.equal(effortRes.ok, true);
+      assert.equal(injected.length, injectedBeforeEffort + 1);
+      assert.equal(injected[injectedBeforeEffort]?.text, '/effort medium');
+
+      // 4b2. 终端直接输入新问题 → 不串用上一轮 Discord 引用，过程与回复带上 terminal 引用
+      const postsBeforeTerm = transport.posted.length;
+      appendFileSync(
+        transcript,
+        [
+          JSON.stringify({
+            step_index: 81,
+            source: 'USER_EXPLICIT',
+            type: 'USER_INPUT',
+            content: '<USER_REQUEST>\n看下本地 git status\n</USER_REQUEST>',
+          }),
+          JSON.stringify({
+            step_index: 82,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            content: '工作区很干净。',
+          }),
+        ].join('\n') + '\n',
+      );
+      await hub.watcher.tick();
+      const termPosts = transport.posted.slice(postsBeforeTerm);
+      assert.equal(termPosts.length, 2);
+      assert.equal(termPosts[0]?.msg.style, 'user_echo');
+      assert.equal(termPosts[1]?.msg.style, 'reply');
+      assert.deepEqual(termPosts[1]?.msg.replyTo, {
+        text: '看下本地 git status',
+        source: 'terminal',
+      });
+
+      // 4b3. 后台任务/子代理二次唤醒（PreInvocation 无新 USER_INPUT）+ 进程热重启后，仍能从持久化 lastPrompt 恢复原消息引用！
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'boss_persist_1',
+        mentionedRoleIds: ['role_99'],
+        text: '<@&role_99> 帮我盯住后台构建',
+        attachments: [],
+      });
+      await sendHook({
+        hookEventName: 'Stop',
+        conversationId: 'conv-1',
+        transcriptPath: transcript,
+        cwd: dir,
+        paneId: '%99',
+      });
+      await sendHook({
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-1',
+        transcriptPath: transcript,
+        cwd: dir,
+        paneId: '%99',
+      });
+      // 模拟守护进程在中途热重启：新起一个 Hub 实例加载同一份 state.json 与 cursors.json
+      const restartedTransport = new MockTransport();
+      const restartedRegistry = new MemberRegistry(join(dir, 'state.json'));
+      const restartedHub = new CarbonDonHub({
+        config: {
+          allowedUsers: ['boss_1'],
+          sessionAllowlist: [],
+          reaperIntervalMs: 0,
+          watcherIntervalMs: 0,
+          cursorFile: join(dir, 'cursors.json'),
+        },
+        registry: restartedRegistry,
+        transport: restartedTransport,
+        verifyPresence: async () => 'ok',
+        modelSwitchWaitMs: 0,
+      });
+      appendFileSync(
+        transcript,
+        JSON.stringify({
+          step_index: 83,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          content: '后台构建已绿，重启后也带着原问题！',
+        }) + '\n',
+      );
+      await restartedHub.watcher.tick();
+      assert.equal(restartedTransport.posted.length, 1);
+      assert.deepEqual(restartedTransport.posted[0]?.msg.replyTo, {
+        text: '帮我盯住后台构建',
+        source: 'discord',
+        channelId: 'ch_warroom',
+        messageId: 'boss_persist_1',
+      });
+
+      // 若连持久化 lastPrompt 都没有（如半路入群），自动从 transcript 回捞最近一条 USER_INPUT
+      restartedRegistry.patch('m_test', { lastPrompt: undefined });
+      const fallbackTransport = new MockTransport();
+      const fallbackHub = new CarbonDonHub({
+        config: {
+          allowedUsers: ['boss_1'],
+          sessionAllowlist: [],
+          reaperIntervalMs: 0,
+          watcherIntervalMs: 0,
+          cursorFile: join(dir, 'cursors.json'),
+        },
+        registry: restartedRegistry,
+        transport: fallbackTransport,
+        verifyPresence: async () => 'ok',
+        modelSwitchWaitMs: 0,
+      });
+      appendFileSync(
+        transcript,
+        JSON.stringify({
+          step_index: 84,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          content: '半路入群兜底回捞回复',
+        }) + '\n',
+      );
+      await fallbackHub.watcher.tick();
+      assert.equal(fallbackTransport.posted.length, 1);
+      assert.deepEqual(fallbackTransport.posted[0]?.msg.replyTo, {
+        text: '看下本地 git status',
+        source: 'terminal',
+      });
+      // 让原 hub 游标与运行态收口，避免影响后续模型切换与 ask_question 断言
+      hub.liveProgress.clear('m_test');
+      await hub.watcher.anchorNow(registry.findByPane('%99')!);
+
+      // 4c. 聊天口令 !alt-m 直接向 agy 发送 M-m 并贴 ⌨️ 反应，非法按键返回提示
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'boss_key_1',
+        mentionedRoleIds: ['role_99'],
+        text: '<@&role_99> !alt-m',
+        attachments: [],
+      });
+      assert.deepEqual(sentRawKeys[sentRawKeys.length - 1], { paneId: '%99', keys: ['M-m'] });
+      assert.ok(transport.reactions.some((r) => r.messageId === 'boss_key_1' && r.emoji === '⌨️'));
+
+      const keyView = await hub.getMemberKeysView('%99');
+      assert.match(keyView?.screenTail ?? '', /Gemini 4 Neon \(XHigh\)/);
+      assert.equal(keyView?.modelState?.currentModelLabel, 'Gemini 4 Neon');
+      assert.equal(keyView?.modelState?.currentEffort, 'xhigh');
+      assert.ok((keyView?.modelState?.models.length ?? 0) > 0, 'should parse real agy models catalog');
+      assert.ok(keyView?.shortcuts.some((s) => s.id === 'alt_m'));
+
+      // 切模型（切到 Carbon，保留或降级到支持的档位）
+      const carbonFam = keyView?.modelState?.models.find((f) => /carbon/i.test(f.label));
+      assert.ok(carbonFam, 'should find Carbon model family in agy catalog');
+      const injectedBeforeModel = injected.length;
+      const modelRes = await hub.switchMemberModel('%99', carbonFam!.id);
+      assert.equal(modelRes.ok, true);
+      assert.equal(injected.length, injectedBeforeModel + 1);
+      assert.match(injected[injectedBeforeModel]?.text ?? '', /^\/model gemini-4-carbon-/);
+
+      // 4d. agy 调用 ask_question → 渲染交互选择题卡片 → 老大在 Discord 选择并提交 → Esc + 注入结构化答案 + 定格卡片
+      const postsBeforeAsk = transport.posted.length;
+      const injectedBeforeAsk = injected.length;
+      appendFileSync(
+        transcript,
+        JSON.stringify({
+          step_index: 9,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          content: '请老大拍板下面两个问题：',
+          tool_calls: [
+            {
+              name: 'ask_question',
+              args: {
+                questions: [
+                  { question: '画风？', is_multi_select: false, options: ['暗黑风', '极简风'] },
+                  { question: '入口？', is_multi_select: true, options: ['面板', '口令'] },
+                ],
+              },
+            },
+          ],
+        }) + '\n',
+      );
+      await hub.watcher.tick();
+      const askPosts = transport.posted.slice(postsBeforeAsk);
+      assert.equal(askPosts.length, 2); // 先发说明正文，再发交互选择题卡片
+      assert.equal(askPosts[0]?.msg.text, '请老大拍板下面两个问题：');
+      const askCard = askPosts[1]!;
+      const askId = askCard.msg.questionPrompt?.askId;
+      assert.ok(askId);
+
+      // 同步查询待回答提问（用于零延迟弹出 Modal 表单）
+      assert.equal(hub.getPendingQuestion(askId!)?.questions.length, 2);
+
+      // 只传第 1 题就提交 → 提示先选第 2 题
+      const partialSubmit = await hub.handleQuestionSubmit({
+        askId: askId!,
+        selections: { 0: [0] },
+      });
+      assert.equal(partialSubmit.ok, false);
+
+      // Modal 表单一次性提交全部题目（含多选 + 补充说明）→ agy 两道题发送 2 次 Escape + 注入单行精确答案 + 原地定格卡片为 submitted
+      const rawKeysBeforeSubmit = sentRawKeys.length;
+      const fullSubmit = await hub.handleQuestionSubmit({
+        askId: askId!,
+        selections: { 0: [0], 1: [0, 1] },
+        note: '顺便跑一下测试',
+      });
+      assert.equal(fullSubmit.ok, true);
+      assert.deepEqual(sentRawKeys.slice(rawKeysBeforeSubmit), [
+        { paneId: '%99', keys: ['Escape'] },
+        { paneId: '%99', keys: ['Escape'] },
+      ]);
+      assert.equal(injected.length, injectedBeforeAsk + 1);
+      const answerInjected = injected[injected.length - 1]!.text;
+      assert.ok(!answerInjected.includes('\n'), 'answer should be single-line for reliable TUI queue');
+      assert.match(answerInjected, /暗黑风/);
+      assert.match(answerInjected, /面板、口令/);
+      assert.match(answerInjected, /顺便跑一下测试/);
+      const frozenAskEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(frozenAskEdit.messageId, askCard.messageId);
+      assert.equal(frozenAskEdit.msg.questionPrompt?.status, 'submitted');
+
+      // 4e. Claude Code PreToolUse(AskUserQuestion) 实时弹出提问卡片并抑制伴随的 permission_prompt 通知
+      const claudeMember: Member = {
+        id: 'm_claude',
+        alias: '小助手',
+        providerId: 'claude',
+        displayName: 'Claude Code',
+        emoji: '🟠',
+        roleColor: 0xfb6f5f,
+        scope: 'group',
+        notifyMode: 'verbose',
+        paneId: '%71',
+        panePid: 2345,
+        paneTty: '/dev/pts/10',
+        paneDisplay: 'work · claude · %71',
+        cwd: dir,
+        sessionId: 'claude-s1',
+        roleId: 'role_71',
+        joinedAt: new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+      };
+      registry.upsert(claudeMember);
+      const postsBeforeClaudeAsk = transport.posted.length;
+      await hub.handleHookIngress('claude', {
+        hook_event_name: 'PreToolUse',
+        session_id: 'claude-s1',
+        cwd: dir,
+        paneId: '%71',
+        tool_name: 'AskUserQuestion',
+        tool_input: {
+          questions: [
+            {
+              header: '测试问题',
+              question: '先做哪件事？',
+              multiSelect: false,
+              options: [{ label: '写代码' }, { label: '写测试' }],
+            },
+          ],
+        },
+      });
+      // 伴随发出的 permission_prompt 通知应被抑制，不再重复刷「需要授权」
+      await hub.handleHookIngress('claude', {
+        hook_event_name: 'Notification',
+        session_id: 'claude-s1',
+        cwd: dir,
+        paneId: '%71',
+        notification_type: 'permission_prompt',
+        message: 'Claude needs your permission to use AskUserQuestion',
+      });
+      const claudeAskPosts = transport.posted.slice(postsBeforeClaudeAsk);
+      assert.equal(claudeAskPosts.length, 1);
+      assert.ok(claudeAskPosts[0]?.msg.questionPrompt?.askId);
+      assert.equal(claudeAskPosts[0]?.msg.questionPrompt?.questions[0]?.question, '先做哪件事？');
+      // 终端答完后 PostToolUse(AskUserQuestion) 立刻定格卡片为 resolved_terminal
+      await hub.handleHookIngress('claude', {
+        hook_event_name: 'PostToolUse',
+        session_id: 'claude-s1',
+        cwd: dir,
+        paneId: '%71',
+        tool_name: 'AskUserQuestion',
+      });
+      const resolvedClaudeEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(resolvedClaudeEdit.messageId, claudeAskPosts[0]!.messageId);
+      assert.equal(resolvedClaudeEdit.msg.questionPrompt?.status, 'resolved_terminal');
+      registry.remove(claudeMember.id);
+
+      // 5. 通过本地 HTTP API 发送图片附件（carbon-don send）
+      const sampleImg = join(dir, 'preview.png');
+      writeFileSync(sampleImg, Buffer.from('fake-png-bytes'));
+      const sendRes = await fetch(`http://127.0.0.1:${http.port}/v1/members/say`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ target: '%99', text: '看下预览图', files: [sampleImg] }),
+      });
+      assert.equal(sendRes.status, 200);
+      const lastPosted = transport.posted[transport.posted.length - 1]!;
+      assert.equal(lastPosted.msg.text, '看下预览图');
+      assert.equal(lastPosted.msg.files?.[0]?.path, sampleImg);
+
+      // 6. 通过本地 HTTP API 改名（终端说「discord 改名叫 阿强」）
+      const rnRes = await fetch(`http://127.0.0.1:${http.port}/v1/members/rename`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ target: '%99', name: '阿强' }),
+      });
+      assert.equal(rnRes.status, 200);
+      assert.equal(registry.findByPane('%99')?.alias, '阿强');
+      assert.equal(transport.renamed.length, 1);
+      assert.equal(transport.renamed[0]?.oldAlias, 'agy-e2e');
+
+      // 6. 老大 Reply 这条消息发「退下」→ 自动退场并删 Role
+      const replyId = transport.posted[0]!.messageId;
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'boss_msg_2',
+        replyToMessageId: replyId,
+        mentionedRoleIds: [],
+        text: '退下',
+        attachments: [],
+      });
+      assert.equal(transport.dismissed.length, 1);
+      assert.equal(registry.list().length, 0);
+    } finally {
+      await http.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

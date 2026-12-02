@@ -1,0 +1,2399 @@
+/**
+ * Guild 级 Slash Commands 注册与交互处理（秒级生效，带实时 Autocomplete）。
+ */
+import { homedir } from 'node:os';
+import { basename } from 'node:path';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ContainerBuilder,
+  EmbedBuilder,
+  LabelBuilder,
+  MessageFlags,
+  ModalBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  SlashCommandBuilder,
+  StringSelectMenuBuilder,
+  TextDisplayBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  type AutocompleteInteraction,
+  type ChatInputCommandInteraction,
+  type Guild,
+  type MessageActionRowComponentBuilder,
+} from 'discord.js';
+import { encodePaneRef, parsePaneRef } from '../../cluster/protocol.ts';
+import type { ProviderShortcut } from '../../providers/types.ts';
+import type {
+  ClusterNodeSummary,
+  DiscoveredPane,
+  Member,
+  MemberKeysView,
+  MemberScope,
+  NotifyMode,
+  PaneContextPreview,
+  QuestionPromptPayload,
+  TmuxPaneView,
+  TransportHandlers,
+} from '../types.ts';
+import type { ProviderIconMap } from './avatars.ts';
+import { cleanDiscordMarkdown } from './format.ts';
+
+export const DISMISS_BTN_PREFIX = 'cd:dismiss:';
+export const AGENTS_FILTER_ID = 'cd:agents:filter';
+export const AGENTS_NODE_BTN_PREFIX = 'cd:agents:node:';
+export const AGENTS_NODE_SELECT_ID = 'cd:agents:nodesel';
+export const AGENTS_NAV_PREFIX = 'cd:agents:nav:';
+export const AGENTS_ROW_PEEK_PREFIX = 'cd:agents:peek:';
+export const AGENTS_ROW_JOIN_PREFIX = 'cd:agents:join:';
+export const AGENTS_ROW_LEAVE_PREFIX = 'cd:agents:leave:';
+export const AGENTS_SELECT_PEEK_ID = 'cd:agents:select:peek';
+export const AGENTS_MODAL_PREFIX = 'cd:agents:modal:';
+export const PEEK_JOIN_PREFIX = 'cd:peek:join:';
+export const PEEK_REFRESH_PREFIX = 'cd:peek:refresh:';
+export const PEEK_VIEW_PREFIX = 'cd:peek:view:';
+export const PEEK_PAGE_PREFIX = 'cd:peek:page:';
+export const PEEK_CLOSE_ID = 'cd:peek:close';
+export const MODE_SET_PREFIX = 'cd:mode:set:';
+export const KEYS_SEND_PREFIX = 'cd:keys:send:';
+export const KEYS_CUSTOM_PREFIX = 'cd:keys:custom:';
+export const KEYS_MODAL_PREFIX = 'cd:keys:modal:';
+export const KEYS_REFRESH_PREFIX = 'cd:keys:refresh:';
+export const KEYS_SWITCH_ID = 'cd:keys:switch';
+export const KEYS_MODEL_PREFIX = 'cd:keys:model:';
+export const KEYS_EFFORT_PREFIX = 'cd:keys:effort:';
+export const LIVE_ESC_PREFIX = 'cd:live:esc:';
+export const LIVE_KEYS_PREFIX = 'cd:live:keys:';
+export const ASK_FORM_PREFIX = 'cd:ask:form:';
+export const ASK_FORM_MODAL_PREFIX = 'cd:ask:fmodal:';
+export const ASK_SELECT_PREFIX = 'cd:ask:sel:';
+export const ASK_SUBMIT_PREFIX = 'cd:ask:submit:';
+export const ASK_CUSTOM_PREFIX = 'cd:ask:custom:';
+export const ASK_CANCEL_PREFIX = 'cd:ask:cancel:';
+export const ASK_MODAL_PREFIX = 'cd:ask:modal:';
+export const TMUX_NODE_BTN_PREFIX = 'cd:tmux:node:';
+export const TMUX_NODE_SELECT_ID = 'cd:tmux:nodesel';
+export const TMUX_FILTER_ID = 'cd:tmux:filter';
+export const TMUX_NAV_PREFIX = 'cd:tmux:nav:';
+export const TMUX_SCREEN_PREFIX = 'cd:tmux:scr:';
+export const TMUX_SCREEN_REFRESH_PREFIX = 'cd:tmux:sref:';
+export const TMUX_SCREEN_CTRLC_PREFIX = 'cd:tmux:ctrlc:';
+export const TMUX_RUN_BTN_PREFIX = 'cd:tmux:run:';
+export const TMUX_RUN_MODAL_PREFIX = 'cd:tmux:runm:';
+export const TMUX_NEWSESS_BTN_PREFIX = 'cd:tmux:nsess:';
+export const TMUX_NEWSESS_MODAL_PREFIX = 'cd:tmux:nsessm:';
+export const TMUX_NEWWIN_BTN_PREFIX = 'cd:tmux:nwin:';
+export const TMUX_NEWWIN_MODAL_PREFIX = 'cd:tmux:nwinm:';
+
+const MODE_LABELS: Record<NotifyMode, string> = {
+  reply: '💬 仅答复 (reply)',
+  verbose: '🔍 实时过程 (verbose)',
+  quiet: '🔇 静音 (quiet)',
+};
+
+const MODE_SHORT: Record<NotifyMode, string> = {
+  reply: '仅答复',
+  verbose: '实时过程',
+  quiet: '静音',
+};
+
+const AGENTS_PAGE_SIZE = 4;
+const PEEK_PAGE_SIZE = 6;
+
+const HOME_DIR = homedir();
+
+function shortDir(cwd: string): string {
+  const clean = cwd.replace(/\/+$/, '');
+  if (!clean) return '/';
+  if (clean === HOME_DIR) return '~';
+  return basename(clean) || '/';
+}
+
+function tildePath(cwd: string): string {
+  if (!cwd) return '/';
+  if (cwd === HOME_DIR) return '~';
+  if (cwd.startsWith(`${HOME_DIR}/`)) return `~${cwd.slice(HOME_DIR.length)}`;
+  return cwd;
+}
+
+/** 按「(节点名 ·) session名 · window名 · paneId」顺序格式化。 */
+export function formatPaneCoord(
+  p: Pick<DiscoveredPane, 'nodeId' | 'session' | 'windowName' | 'paneId'>,
+): string {
+  const base = `${p.session} · ${p.windowName} · ${p.paneId}`;
+  return p.nodeId ? `${p.nodeId} · ${base}` : base;
+}
+
+function providerMention(
+  providerId: string,
+  fallbackEmoji: string,
+  icons?: ProviderIconMap,
+): string {
+  return icons?.get(providerId.toLowerCase())?.mention ?? fallbackEmoji;
+}
+
+function providerSelectEmoji(
+  providerId: string,
+  fallbackEmoji: string,
+  icons?: ProviderIconMap,
+): string | { id: string } {
+  const icon = icons?.get(providerId.toLowerCase());
+  return icon ? { id: icon.id } : fallbackEmoji;
+}
+
+function encodeAgentsFilter(filter: string): string {
+  return filter.slice(0, 50);
+}
+
+function parseAgentsFilter(raw?: string): { node: string; session: string } {
+  const clean = raw?.trim();
+  if (!clean || clean === 'all') return { node: 'all', session: 'all' };
+  const bar = clean.indexOf('|');
+  if (bar >= 0) {
+    return {
+      node: clean.slice(0, bar) || 'all',
+      session: clean.slice(bar + 1) || 'all',
+    };
+  }
+  if (clean === 'joined') return { node: 'all', session: 'joined' };
+  if (clean === 'n:local') return { node: 'local', session: 'all' };
+  if (clean.startsWith('n:')) return { node: clean.slice(2) || 'all', session: 'all' };
+  if (clean.startsWith('s:')) return { node: 'all', session: clean };
+  return { node: 'all', session: 'all' };
+}
+
+function formatAgentsFilterToken(node: string, session: string): string {
+  if (!node || node === 'all') return encodeAgentsFilter(session || 'all');
+  return encodeAgentsFilter(`${node}|${session || 'all'}`);
+}
+
+/**
+ * 使用 Discord Components V2 渲染 `/agents` 交互面板（兼顾手机窄屏与桌面端）：
+ *  - 多机集群时：第 1 行独立的机器切换栏（≤3 台直接快捷按钮一键切，≥4 台自动用下拉框），第 2 行永远保留独立的 tmux session 筛选下拉框（联动当前所选机器）
+ *  - 每条卡片带品牌图标 + 副标题目录 + 单行紧凑按钮（[👁️ 查看] [+ 群聊] [+ 单聊] 或 [👁️ 查看] [🚪 退下]），条间细线分隔
+ *  - 每页 4 条，最坏总组件数 ≤ 40 上限，且 customId 全域唯一
+ */
+export function buildAgentsPanel(
+  panes: DiscoveredPane[],
+  opts: { filter?: string; page?: number; providerIcons?: ProviderIconMap } = {},
+): {
+  components: ContainerBuilder[];
+  flags: MessageFlags.IsComponentsV2;
+} {
+  const joinedCount = panes.filter((p) => p.alreadyJoined).length;
+  const hasRemoteNodes = panes.some((p) => Boolean(p.nodeId));
+  const localNodeLabel = panes.find((p) => !p.nodeId)?.nodeLabel || '本机';
+
+  // 1. 统计各机器数量（集群模式下展示独立机器切换栏）
+  const nodeCounts = new Map<string, number>();
+  for (const p of panes) {
+    const nKey = p.nodeId ?? 'local';
+    nodeCounts.set(nKey, (nodeCounts.get(nKey) ?? 0) + 1);
+  }
+  const nodeEntries = hasRemoteNodes
+    ? [...nodeCounts.entries()].sort((a, b) => {
+        if (a[0] === 'local') return -1;
+        if (b[0] === 'local') return 1;
+        return a[0].localeCompare(b[0], undefined, { numeric: true });
+      })
+    : [];
+
+  const parsedFilter = parseAgentsFilter(opts.filter);
+  const validNodes = new Set<string>(['all', ...nodeEntries.map(([k]) => k)]);
+  const activeNode =
+    hasRemoteNodes && validNodes.has(parsedFilter.node) ? parsedFilter.node : 'all';
+
+  // 先按机器过滤出当前机器下的 panes，再统计该机器的 session 下拉项
+  const nodeScopedPanes =
+    activeNode === 'all'
+      ? panes
+      : activeNode === 'local'
+        ? panes.filter((p) => !p.nodeId)
+        : panes.filter((p) => p.nodeId === activeNode);
+
+  const scopedJoinedCount = nodeScopedPanes.filter((p) => p.alreadyJoined).length;
+  const qualifySessionWithNode = hasRemoteNodes && activeNode === 'all';
+
+  const sessionCounts = new Map<string, { nodeId?: string; session: string; count: number }>();
+  for (const p of nodeScopedPanes) {
+    const nKey = p.nodeId ?? 'local';
+    const sKey = qualifySessionWithNode ? `${nKey}/${p.session}` : p.session;
+    const prev = sessionCounts.get(sKey);
+    if (prev) prev.count++;
+    else sessionCounts.set(sKey, { nodeId: p.nodeId, session: p.session, count: 1 });
+  }
+
+  const maxSessionSlots = Math.max(1, 25 - 1 - (scopedJoinedCount > 0 ? 1 : 0));
+  const sessions = [...sessionCounts.entries()]
+    .sort((a, b) => {
+      const aRemote = a[1].nodeId ? 1 : 0;
+      const bRemote = b[1].nodeId ? 1 : 0;
+      if (aRemote !== bRemote) return aRemote - bRemote;
+      return a[0].localeCompare(b[0], undefined, { numeric: true });
+    })
+    .slice(0, maxSessionSlots);
+
+  // 校验并规范化 session 筛选值
+  const validSessions = new Set<string>(['all', ...(scopedJoinedCount ? ['joined'] : [])]);
+  for (const [sKey] of sessions) validSessions.add(encodeAgentsFilter(`s:${sKey}`));
+  const activeSession = validSessions.has(parsedFilter.session) ? parsedFilter.session : 'all';
+  const filterToken = formatAgentsFilterToken(activeNode, activeSession);
+
+  const filtered = nodeScopedPanes.filter((p) => {
+    if (activeSession === 'joined') return p.alreadyJoined;
+    if (activeSession.startsWith('s:')) {
+      const expected = qualifySessionWithNode
+        ? encodeAgentsFilter(`s:${p.nodeId ?? 'local'}/${p.session}`)
+        : encodeAgentsFilter(`s:${p.session}`);
+      return expected === activeSession;
+    }
+    return true;
+  });
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / AGENTS_PAGE_SIZE));
+  const page = Math.max(1, Math.min(totalPages, opts.page ?? 1));
+  const start = (page - 1) * AGENTS_PAGE_SIZE;
+  const slice = filtered.slice(start, start + AGENTS_PAGE_SIZE);
+
+  const container = new ContainerBuilder().setAccentColor(0x5865f2);
+
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(
+      hasRemoteNodes
+        ? `### 🌐 集群 Agent · ${panes.length} 个（在场 ${joinedCount}）`
+        : `### 🖥️ 本机 Agent · ${panes.length} 个（在场 ${joinedCount}）`,
+    ),
+  );
+
+  // 多机集群第 1 行：独立机器切换（≤3 台直接快捷按钮一键切，≥4 台下拉框，确保组件数 ≤ 40）
+  if (hasRemoteNodes && nodeEntries.length > 0) {
+    if (nodeEntries.length <= 3) {
+      const nodeRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${AGENTS_NODE_BTN_PREFIX}all`)
+          .setLabel(`全部 (${panes.length})`)
+          .setEmoji('🌐')
+          .setStyle(activeNode === 'all' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+          .setDisabled(activeNode === 'all'),
+      );
+      for (const [nKey, count] of nodeEntries) {
+        const isLocal = nKey === 'local';
+        const isCur = activeNode === nKey;
+        const label = isLocal ? `${localNodeLabel} (${count})` : `${nKey} (${count})`;
+        nodeRow.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${AGENTS_NODE_BTN_PREFIX}${nKey}`)
+            .setLabel(label.slice(0, 80))
+            .setEmoji(isLocal ? '🖥️' : '💻')
+            .setStyle(isCur ? ButtonStyle.Primary : ButtonStyle.Secondary)
+            .setDisabled(isCur),
+        );
+      }
+      container.addActionRowComponents(nodeRow);
+    } else {
+      const nodeOptions = [
+        {
+          label: `全部机器（${panes.length}）`,
+          value: 'all',
+          emoji: '🌐',
+          default: activeNode === 'all',
+        },
+        ...nodeEntries.slice(0, 24).map(([nKey, count]) => {
+          const isLocal = nKey === 'local';
+          return {
+            label: `${isLocal ? `${localNodeLabel}（本机）` : nKey}（${count}）`.slice(0, 100),
+            value: nKey,
+            emoji: isLocal ? '🖥️' : '💻',
+            default: activeNode === nKey,
+          };
+        }),
+      ];
+      container.addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(AGENTS_NODE_SELECT_ID)
+            .setPlaceholder('🌐 选择机器节点…')
+            .addOptions(nodeOptions),
+        ),
+      );
+    }
+  }
+
+  // 第 2 行（单机时为第 1 行）：永远保留独立的 tmux session 筛选下拉框（联动当前所选机器）
+  if (nodeScopedPanes.length) {
+    const scopeName =
+      activeNode === 'all'
+        ? '全部 Agent'
+        : activeNode === 'local'
+          ? `${localNodeLabel} 全部 Session`
+          : `${activeNode} 全部 Session`;
+    const filterOptions: {
+      label: string;
+      value: string;
+      emoji: string;
+      default?: boolean;
+    }[] = [
+      {
+        label: `${scopeName}（${nodeScopedPanes.length}）`.slice(0, 100),
+        value: formatAgentsFilterToken(activeNode, 'all'),
+        emoji: '📋',
+        default: activeSession === 'all',
+      },
+    ];
+    if (scopedJoinedCount > 0) {
+      filterOptions.push({
+        label: `已在作战室（${scopedJoinedCount}）`,
+        value: formatAgentsFilterToken(activeNode, 'joined'),
+        emoji: '🟢',
+        default: activeSession === 'joined',
+      });
+    }
+    for (const [sKey, meta] of sessions) {
+      const sessionCode = encodeAgentsFilter(`s:${sKey}`);
+      const sessLabel = qualifySessionWithNode
+        ? `${meta.nodeId ?? localNodeLabel} · ${meta.session}（${meta.count}）`
+        : `${meta.session}（${meta.count}）`;
+      filterOptions.push({
+        label: sessLabel.slice(0, 100),
+        value: formatAgentsFilterToken(activeNode, sessionCode),
+        emoji: '📂',
+        default: activeSession === sessionCode,
+      });
+    }
+
+    container.addActionRowComponents(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(AGENTS_FILTER_ID)
+          .setPlaceholder('📂 按 tmux session 筛选…')
+          .addOptions(filterOptions.slice(0, 25)),
+      ),
+    );
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+
+  if (!slice.length) {
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        hasRemoteNodes || activeSession !== 'all'
+          ? '当前筛选条件下没有检测到运行中的 Agent。'
+          : '本机 tmux 里当前没有检测到运行中的 Agent。',
+      ),
+    );
+  } else {
+    for (let i = 0; i < slice.length; i++) {
+      const p = slice[i]!;
+      if (i > 0) {
+        container.addSeparatorComponents(
+          new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+        );
+      }
+
+      const icon = providerMention(p.providerId, p.emoji, opts.providerIcons);
+      const paneRef = encodePaneRef(p.paneId, p.nodeId);
+      const nodePrefix =
+        hasRemoteNodes && activeNode === 'all' && !activeSession.startsWith('s:')
+          ? p.nodeId
+            ? `💻 \`${p.nodeId}\` `
+            : `🖥️ \`${p.nodeLabel || localNodeLabel}\` `
+          : '';
+      const coord = activeSession.startsWith('s:')
+        ? `${nodePrefix}**${p.windowName}** \`${p.paneId}\``
+        : `${nodePrefix}**${p.session} · ${p.windowName}** \`${p.paneId}\``;
+      const metaLine = p.alreadyJoined
+        ? `-# 🟢 **${p.memberAlias}**（${p.memberScope === 'solo' ? '单聊' : '群聊'}） · 📁 ${shortDir(p.cwd)}`
+        : `-# 📁 ${shortDir(p.cwd)}`;
+
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(`${icon} ${coord}\n${metaLine}`),
+      );
+
+      const btnRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${AGENTS_ROW_PEEK_PREFIX}${paneRef}`)
+          .setLabel('查看')
+          .setEmoji('👁️')
+          .setStyle(ButtonStyle.Secondary),
+      );
+
+      if (p.alreadyJoined && p.memberId) {
+        btnRow.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${AGENTS_ROW_LEAVE_PREFIX}${p.memberId}:${page}:${filterToken}`)
+            .setLabel('退下')
+            .setEmoji('🚪')
+            .setStyle(ButtonStyle.Danger),
+        );
+      } else {
+        btnRow.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${AGENTS_ROW_JOIN_PREFIX}group:${paneRef}`)
+            .setLabel('+ 群聊')
+            .setStyle(ButtonStyle.Primary),
+          new ButtonBuilder()
+            .setCustomId(`${AGENTS_ROW_JOIN_PREFIX}solo:${paneRef}`)
+            .setLabel('+ 单聊')
+            .setStyle(ButtonStyle.Secondary),
+        );
+      }
+
+      container.addActionRowComponents(btnRow);
+    }
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+
+  const navRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+  if (totalPages > 1) {
+    navRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${AGENTS_NAV_PREFIX}prev:${Math.max(1, page - 1)}:${filterToken}`)
+        .setEmoji('◀️')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page <= 1),
+      new ButtonBuilder()
+        .setCustomId(`${AGENTS_NAV_PREFIX}cur:${page}:${filterToken}`)
+        .setLabel(`${page}/${totalPages}`)
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(true),
+      new ButtonBuilder()
+        .setCustomId(`${AGENTS_NAV_PREFIX}next:${Math.min(totalPages, page + 1)}:${filterToken}`)
+        .setEmoji('▶️')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page >= totalPages),
+    );
+  }
+  const refBtn = new ButtonBuilder()
+    .setCustomId(`${AGENTS_NAV_PREFIX}ref:${page}:${filterToken}`)
+    .setEmoji('🔄')
+    .setStyle(ButtonStyle.Secondary);
+  if (totalPages <= 1) refBtn.setLabel('刷新');
+  navRow.addComponents(
+    refBtn,
+    new ButtonBuilder()
+      .setCustomId(PEEK_CLOSE_ID)
+      .setLabel('关闭')
+      .setEmoji('✖️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+  container.addActionRowComponents(navRow);
+
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+  };
+}
+
+const TMUX_PAGE_SIZE = 4;
+
+/**
+ * 渲染 `/tmux list` 多机 tmux 控制台（Components V2，最坏 ≤ 38 组件）：
+ *  - 第 1 行（多机时）：机器切换按钮（`ffl` / `mbp` / ...），当前机器一目了然
+ *  - 第 2 行：当前机器的 session 筛选下拉框
+ *  - 主体：每页 4 个 pane（含普通 zsh / node / Agent），每行配 [👁️ 看屏] [⌨️ 执行]
+ *  - 底部：一键 [➕ 新建 Session] [🪟 新建 Window] + 翻页 / 刷新 / 关闭
+ */
+export function buildTmuxPanel(
+  allPanes: TmuxPaneView[],
+  opts: {
+    nodes?: ClusterNodeSummary[];
+    filter?: string;
+    page?: number;
+  } = {},
+): {
+  components: ContainerBuilder[];
+  flags: MessageFlags.IsComponentsV2;
+  activeNodeKey: string;
+  filterToken: string;
+} {
+  const localLabel =
+    opts.nodes?.find((n) => n.local)?.nodeId ??
+    allPanes.find((p) => !p.nodeId)?.nodeLabel ??
+    'local';
+
+  // 统计各在线机器的 pane 数（即使某台机器当前 0 个 session 也保留切换入口，方便新建首个 session）
+  const nodeMap = new Map<string, { label: string; isLocal: boolean; count: number }>();
+  nodeMap.set('local', { label: localLabel, isLocal: true, count: 0 });
+  for (const n of opts.nodes ?? []) {
+    if (n.local) {
+      nodeMap.set('local', { label: n.nodeId, isLocal: true, count: 0 });
+    } else if (n.online) {
+      nodeMap.set(n.nodeId, { label: n.nodeId, isLocal: false, count: 0 });
+    }
+  }
+  for (const p of allPanes) {
+    const key = p.nodeId ?? 'local';
+    const prev = nodeMap.get(key);
+    if (prev) prev.count++;
+    else nodeMap.set(key, { label: p.nodeLabel, isLocal: !p.nodeId, count: 1 });
+  }
+
+  const nodeEntries = [...nodeMap.entries()].sort((a, b) => {
+    if (a[0] === 'local') return -1;
+    if (b[0] === 'local') return 1;
+    return a[0].localeCompare(b[0], undefined, { numeric: true });
+  });
+  const hasMultipleNodes = nodeEntries.length > 1;
+
+  const parsed = parseAgentsFilter(opts.filter);
+  const activeNodeKey =
+    parsed.node !== 'all' && nodeMap.has(parsed.node) ? parsed.node : 'local';
+  const activeNodeMeta = nodeMap.get(activeNodeKey)!;
+
+  const nodePanes = allPanes.filter((p) => (p.nodeId ?? 'local') === activeNodeKey);
+  const sessionCounts = new Map<string, number>();
+  for (const p of nodePanes) {
+    sessionCounts.set(p.session, (sessionCounts.get(p.session) ?? 0) + 1);
+  }
+  const sessions = [...sessionCounts.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+    .slice(0, 24);
+
+  const validSessions = new Set<string>(['all', ...sessions.map(([s]) => encodeAgentsFilter(`s:${s}`))]);
+  const activeSession = validSessions.has(parsed.session) ? parsed.session : 'all';
+  const filterToken = formatAgentsFilterToken(activeNodeKey, activeSession);
+  const activeSessionName = activeSession.startsWith('s:') ? activeSession.slice(2) : '';
+
+  const filtered = activeSession.startsWith('s:')
+    ? nodePanes.filter((p) => encodeAgentsFilter(`s:${p.session}`) === activeSession)
+    : nodePanes;
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / TMUX_PAGE_SIZE));
+  const page = Math.max(1, Math.min(totalPages, opts.page ?? 1));
+  const start = (page - 1) * TMUX_PAGE_SIZE;
+  const slice = filtered.slice(start, start + TMUX_PAGE_SIZE);
+
+  const container = new ContainerBuilder().setAccentColor(0x2da44e);
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(
+      `### 🛠️ tmux 控制台 · ${activeNodeMeta.isLocal ? '🖥️' : '💻'} **${activeNodeMeta.label}**（${sessions.length} session · ${nodePanes.length} pane）`,
+    ),
+  );
+
+  // 第 1 行（多机时）：机器切换
+  if (hasMultipleNodes) {
+    if (nodeEntries.length <= 3) {
+      const nodeRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+      for (const [nKey, meta] of nodeEntries) {
+        const isCur = nKey === activeNodeKey;
+        nodeRow.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${TMUX_NODE_BTN_PREFIX}${nKey}`)
+            .setLabel(`${meta.label} (${meta.count})`.slice(0, 80))
+            .setEmoji(meta.isLocal ? '🖥️' : '💻')
+            .setStyle(isCur ? ButtonStyle.Primary : ButtonStyle.Secondary)
+            .setDisabled(isCur),
+        );
+      }
+      container.addActionRowComponents(nodeRow);
+    } else {
+      container.addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(TMUX_NODE_SELECT_ID)
+            .setPlaceholder('🌐 选择机器节点…')
+            .addOptions(
+              nodeEntries.slice(0, 25).map(([nKey, meta]) => ({
+                label: `${meta.isLocal ? `${meta.label}（本机）` : meta.label}（${meta.count}）`.slice(
+                  0,
+                  100,
+                ),
+                value: nKey,
+                emoji: meta.isLocal ? '🖥️' : '💻',
+                default: nKey === activeNodeKey,
+              })),
+            ),
+        ),
+      );
+    }
+  }
+
+  // 第 2 行：当前机器的 session 筛选下拉框
+  if (sessions.length) {
+    const sessOpts = [
+      {
+        label: `${activeNodeMeta.label} 全部 Session（${nodePanes.length}）`.slice(0, 100),
+        value: formatAgentsFilterToken(activeNodeKey, 'all'),
+        emoji: '📋',
+        default: activeSession === 'all',
+      },
+      ...sessions.map(([s, count]) => {
+        const code = encodeAgentsFilter(`s:${s}`);
+        return {
+          label: `${s}（${count}）`.slice(0, 100),
+          value: formatAgentsFilterToken(activeNodeKey, code),
+          emoji: '📂',
+          default: activeSession === code,
+        };
+      }),
+    ];
+    container.addActionRowComponents(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(TMUX_FILTER_ID)
+          .setPlaceholder('📂 按 tmux session 筛选…')
+          .addOptions(sessOpts.slice(0, 25)),
+      ),
+    );
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+
+  if (!slice.length) {
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `**${activeNodeMeta.label}** 当前没有运行中的 tmux pane，点下方「➕ 新建 Session」即可开一个。`,
+      ),
+    );
+  } else {
+    for (let i = 0; i < slice.length; i++) {
+      const p = slice[i]!;
+      if (i > 0) {
+        container.addSeparatorComponents(
+          new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+        );
+      }
+      const paneRef = encodePaneRef(p.paneId, p.nodeId);
+      const coord = activeSession.startsWith('s:')
+        ? `**${p.windowName}** \`${p.paneId}\``
+        : `**${p.session} · ${p.windowName}** \`${p.paneId}\``;
+      const joinedTag = p.alreadyJoined ? ` · 🟢 ${p.memberAlias}` : '';
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `${coord} · \`${p.fg || 'sh'}\`${joinedTag}\n-# 📁 ${shortDir(p.cwd)}`,
+        ),
+      );
+      container.addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${TMUX_SCREEN_PREFIX}${paneRef}`)
+            .setLabel('看屏')
+            .setEmoji('👁️')
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`${TMUX_RUN_BTN_PREFIX}${paneRef}`)
+            .setLabel('执行命令')
+            .setEmoji('⌨️')
+            .setStyle(ButtonStyle.Primary),
+        ),
+      );
+    }
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+
+  // 新建操作栏：在当前所选机器上快速建 Session / Window
+  const defaultSessForModal = activeSessionName || sessions[0]?.[0] || '';
+  const createRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${TMUX_NEWSESS_BTN_PREFIX}${activeNodeKey}`)
+      .setLabel('新建 Session')
+      .setEmoji('➕')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`${TMUX_NEWWIN_BTN_PREFIX}${activeNodeKey}:${defaultSessForModal.slice(0, 40)}`)
+      .setLabel('新建 Window')
+      .setEmoji('🪟')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(sessions.length === 0),
+  );
+  container.addActionRowComponents(createRow);
+
+  const navRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+  if (totalPages > 1) {
+    navRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${TMUX_NAV_PREFIX}prev:${Math.max(1, page - 1)}:${filterToken}`)
+        .setEmoji('◀️')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page <= 1),
+      new ButtonBuilder()
+        .setCustomId(`${TMUX_NAV_PREFIX}cur:${page}:${filterToken}`)
+        .setLabel(`${page}/${totalPages}`)
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(true),
+      new ButtonBuilder()
+        .setCustomId(`${TMUX_NAV_PREFIX}next:${Math.min(totalPages, page + 1)}:${filterToken}`)
+        .setEmoji('▶️')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page >= totalPages),
+    );
+  }
+  const refBtn = new ButtonBuilder()
+    .setCustomId(`${TMUX_NAV_PREFIX}ref:${page}:${filterToken}`)
+    .setEmoji('🔄')
+    .setStyle(ButtonStyle.Secondary);
+  if (totalPages <= 1) refBtn.setLabel('刷新');
+  navRow.addComponents(
+    refBtn,
+    new ButtonBuilder()
+      .setCustomId(PEEK_CLOSE_ID)
+      .setLabel('关闭')
+      .setEmoji('✖️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+  container.addActionRowComponents(navRow);
+
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+    activeNodeKey,
+    filterToken,
+  };
+}
+
+/** 渲染单个 tmux pane 实时截屏 + 快捷执行/中断/一键拉进作战室按钮。 */
+export function buildTmuxScreenPanel(
+  pane: TmuxPaneView,
+  screenTail: string | undefined,
+  opts: { statusNote?: string } = {},
+): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+} {
+  const paneRef = encodePaneRef(pane.paneId, pane.nodeId);
+  const safeScreen = (screenTail || '(终端屏幕为空)').replace(/```/g, "'''").slice(-3200);
+  const lines = [
+    ...(opts.statusNote ? [opts.statusNote] : []),
+    `📁 \`${pane.cwd}\` · 前台进程：\`${pane.fg || 'sh'}\`${
+      pane.alreadyJoined ? ` · 🟢 已入群（**${pane.memberAlias}**）` : ''
+    }`,
+    `\`\`\`text\n${safeScreen}\n\`\`\``,
+  ];
+
+  const embed = new EmbedBuilder()
+    .setColor(0x2da44e)
+    .setAuthor({
+      name: `${pane.nodeId ? '💻' : '🖥️'} ${pane.nodeLabel} · ${pane.session} · ${pane.windowName} · ${pane.paneId}`,
+    })
+    .setDescription(lines.join('\n').slice(0, 4090));
+
+  const row1 = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${TMUX_SCREEN_REFRESH_PREFIX}${paneRef}`)
+      .setLabel('刷新')
+      .setEmoji('🔄')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`${TMUX_RUN_BTN_PREFIX}${paneRef}`)
+      .setLabel('执行命令')
+      .setEmoji('⌨️')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`${TMUX_SCREEN_CTRLC_PREFIX}${paneRef}`)
+      .setLabel('Ctrl+C')
+      .setEmoji('⏹️')
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId(PEEK_CLOSE_ID)
+      .setLabel('关闭')
+      .setEmoji('✖️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+
+  const components: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [row1];
+  if (!pane.alreadyJoined) {
+    components.push(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${AGENTS_ROW_JOIN_PREFIX}group:${paneRef}`)
+          .setLabel('+ 拉入群聊')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`${AGENTS_ROW_JOIN_PREFIX}solo:${paneRef}`)
+          .setLabel('+ 开单聊频道')
+          .setStyle(ButtonStyle.Success),
+      ),
+    );
+  }
+  return { embeds: [embed], components };
+}
+
+export function buildTmuxNewSessionModal(nodeKey: string, nodeLabel: string): ModalBuilder {
+  const modal = new ModalBuilder()
+    .setCustomId(`${TMUX_NEWSESS_MODAL_PREFIX}${nodeKey}`)
+    .setTitle(`新建 tmux Session (${nodeLabel})`.slice(0, 45));
+
+  modal.addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(
+      new TextInputBuilder()
+        .setCustomId('name')
+        .setLabel('Session 名称')
+        .setPlaceholder('例如：dev、work、ios')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setMaxLength(64),
+    ),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(
+      new TextInputBuilder()
+        .setCustomId('window')
+        .setLabel('首个 Window 名称（可选）')
+        .setPlaceholder('例如：agy、main、shell')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(false)
+        .setMaxLength(64),
+    ),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(
+      new TextInputBuilder()
+        .setCustomId('cwd')
+        .setLabel('工作目录（可选，支持 ~）')
+        .setPlaceholder('例如：~/code/mycode/project（留空默认 ~）')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(false)
+        .setMaxLength(200),
+    ),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(
+      new TextInputBuilder()
+        .setCustomId('command')
+        .setLabel('启动命令（可选）')
+        .setPlaceholder('例如：agy、cl、npm run dev')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(false)
+        .setMaxLength(300),
+    ),
+  );
+  return modal;
+}
+
+export function buildTmuxNewWindowModal(
+  nodeKey: string,
+  nodeLabel: string,
+  defaultSession?: string,
+): ModalBuilder {
+  const modal = new ModalBuilder()
+    .setCustomId(`${TMUX_NEWWIN_MODAL_PREFIX}${nodeKey}`)
+    .setTitle(`新建 tmux Window (${nodeLabel})`.slice(0, 45));
+
+  const sessInput = new TextInputBuilder()
+    .setCustomId('session')
+    .setLabel('目标 Session 名称')
+    .setPlaceholder('例如：work、dev、agents')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(64);
+  if (defaultSession?.trim()) sessInput.setValue(defaultSession.trim().slice(0, 64));
+
+  modal.addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(sessInput),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(
+      new TextInputBuilder()
+        .setCustomId('window')
+        .setLabel('新 Window 名称（可选）')
+        .setPlaceholder('例如：agy、claude、logs')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(false)
+        .setMaxLength(64),
+    ),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(
+      new TextInputBuilder()
+        .setCustomId('cwd')
+        .setLabel('工作目录（可选，留空继承该 Session 目录）')
+        .setPlaceholder('例如：~/code/mycode/project')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(false)
+        .setMaxLength(200),
+    ),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(
+      new TextInputBuilder()
+        .setCustomId('command')
+        .setLabel('启动命令（可选）')
+        .setPlaceholder('例如：agy、cl、git status')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(false)
+        .setMaxLength(300),
+    ),
+  );
+  return modal;
+}
+
+export function buildTmuxRunModal(paneRef: string): ModalBuilder {
+  const modal = new ModalBuilder()
+    .setCustomId(`${TMUX_RUN_MODAL_PREFIX}${paneRef}`)
+    .setTitle(`在 ${paneRef} 执行命令`.slice(0, 45));
+
+  modal.addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(
+      new TextInputBuilder()
+        .setCustomId('command')
+        .setLabel('要发送到终端执行的命令')
+        .setPlaceholder('例如：git status、agy、cl、npm test')
+        .setStyle(TextInputStyle.Paragraph)
+        .setRequired(true)
+        .setMaxLength(1000),
+    ),
+  );
+  return modal;
+}
+
+export function buildPeekPanel(
+  preview: PaneContextPreview,
+  opts: {
+    view?: 'turns' | 'screen';
+    page?: number;
+    allPanes?: DiscoveredPane[];
+    providerIcons?: ProviderIconMap;
+  } = {},
+): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+} {
+  const { pane, recentTurns, screenTail } = preview;
+  const view = opts.view ?? 'turns';
+  const statusLine = pane.alreadyJoined
+    ? `🟢 已在作战室：**${pane.memberAlias}**（${pane.memberScope === 'solo' ? '单聊' : '群聊'}）`
+    : '⚪ 尚未加入作战室';
+
+  const totalTurns = recentTurns.length;
+  const hasTurns = totalTurns > 0;
+  const showTurns = view === 'turns' && hasTurns;
+  const totalPages = Math.max(1, Math.ceil(totalTurns / PEEK_PAGE_SIZE));
+  // 默认落到最新一页（末页）
+  const rawPage = opts.page ?? totalPages;
+  const page = Math.max(1, Math.min(totalPages, rawPage));
+  const startIdx = (page - 1) * PEEK_PAGE_SIZE;
+  const pageTurns = recentTurns.slice(startIdx, startIdx + PEEK_PAGE_SIZE);
+
+  const agentColor = pane.providerId === 'claude' ? 0xfb6f5f : 0x58a6ff;
+  const providerIcon = opts.providerIcons?.get(pane.providerId.toLowerCase());
+  const iconMention = providerMention(pane.providerId, pane.emoji, opts.providerIcons);
+  const agentName = pane.memberAlias ?? pane.providerLabel;
+
+  const headerEmbed = new EmbedBuilder()
+    .setAuthor({
+      name: `${pane.providerLabel} · ${formatPaneCoord(pane)}`,
+      ...(providerIcon?.url ? { iconURL: providerIcon.url } : {}),
+    })
+    .setColor(pane.alreadyJoined ? 0x3fb950 : 0x5865f2)
+    .setDescription(
+      [
+        `📁 \`${pane.cwd}\``,
+        `状态：${statusLine}`,
+        showTurns
+          ? `📜 原生对话 第 **${page}/${totalPages}** 页（共 ${totalTurns} 条 · 绿色缩进 = 我，彩条左对齐 = ${iconMention} ${agentName}）`
+          : hasTurns
+            ? '🖥️ 当前显示实时终端屏幕尾部'
+            : '⚠️ 暂未定位到原生会话文件，回退显示实时终端屏幕尾部',
+      ].join('\n'),
+    );
+
+  const embeds: EmbedBuilder[] = [headerEmbed];
+
+  if (showTurns) {
+    const perCardMax = Math.min(720, Math.floor(4600 / Math.max(1, pageTurns.length)));
+    for (let i = 0; i < pageTurns.length; i++) {
+      const turn = pageTurns[i]!;
+      const seq = startIdx + i + 1;
+      const isUser = turn.role === 'user';
+      const cleanedTurn = cleanDiscordMarkdown(turn.text);
+      const rawBody =
+        cleanedTurn.length > perCardMax
+          ? `${cleanedTurn.slice(0, perCardMax - 1).trimEnd()}…`
+          : cleanedTurn;
+      // Discord 客户端不支持气泡右对齐；用「绿条 + 引用缩进」vs「彩条 + 顶格左对齐」拉开视觉层级
+      const body = isUser
+        ? (rawBody || '(空消息)')
+            .split('\n')
+            .map((l) => `> ${l}`)
+            .join('\n')
+        : rawBody || '(空消息)';
+
+      embeds.push(
+        new EmbedBuilder()
+          .setColor(isUser ? 0x3fb950 : agentColor)
+          .setAuthor({
+            name: isUser ? `👤 我  ·  #${seq}` : `${agentName}  ·  #${seq}`,
+            ...(!isUser && providerIcon?.url ? { iconURL: providerIcon.url } : {}),
+          })
+          .setDescription(body),
+      );
+    }
+  } else {
+    const safeScreen = (screenTail || '(屏幕为空)').replace(/```/g, "'''").slice(-2600);
+    embeds.push(
+      new EmbedBuilder()
+        .setColor(0x4e5058)
+        .setAuthor({ name: '🖥️ 终端当前屏幕（尾部）' })
+        .setDescription(`\`\`\`text\n${safeScreen}\n\`\`\``),
+    );
+  }
+
+  const components: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [];
+  const paneRef = encodePaneRef(pane.paneId, pane.nodeId);
+
+  // Row 1：分页栏（仅对话视图显示，支持 ⏮ ◀ 🔄页码 ▶ ⏭）
+  if (showTurns) {
+    const isFirst = page <= 1;
+    const isLast = page >= totalPages;
+    components.push(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${PEEK_PAGE_PREFIX}first:1:${paneRef}`)
+          .setEmoji('⏮️')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(isFirst),
+        new ButtonBuilder()
+          .setCustomId(`${PEEK_PAGE_PREFIX}prev:${Math.max(1, page - 1)}:${paneRef}`)
+          .setEmoji('◀️')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(isFirst),
+        new ButtonBuilder()
+          .setCustomId(`${PEEK_REFRESH_PREFIX}turns:${page}:${paneRef}`)
+          .setLabel(`${page}/${totalPages}`)
+          .setEmoji('🔄')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(`${PEEK_PAGE_PREFIX}next:${Math.min(totalPages, page + 1)}:${paneRef}`)
+          .setEmoji('▶️')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(isLast),
+        new ButtonBuilder()
+          .setCustomId(`${PEEK_PAGE_PREFIX}last:last:${paneRef}`)
+          .setEmoji('⏭️')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(isLast),
+      ),
+    );
+  }
+
+  // Row 2：动作栏（拉入主群 / 开单聊 / 退下 / 切视图）
+  const actionRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+  if (!pane.alreadyJoined) {
+    actionRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${PEEK_JOIN_PREFIX}group:${paneRef}`)
+        .setLabel('拉入主群')
+        .setEmoji('➕')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`${PEEK_JOIN_PREFIX}solo:${paneRef}`)
+        .setLabel('开单聊频道')
+        .setEmoji('💬')
+        .setStyle(ButtonStyle.Success),
+    );
+  } else if (pane.memberId) {
+    actionRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${DISMISS_BTN_PREFIX}${pane.memberId}`)
+        .setLabel(`让 ${pane.memberAlias} 退下`)
+        .setEmoji('🚪')
+        .setStyle(ButtonStyle.Danger),
+    );
+  }
+
+  if (hasTurns) {
+    actionRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${PEEK_VIEW_PREFIX}${showTurns ? 'screen' : 'turns'}:${paneRef}`)
+        .setLabel(showTurns ? '看实时终端' : '看对话记录')
+        .setEmoji(showTurns ? '🖥️' : '📜')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+
+  if (!showTurns) {
+    actionRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${PEEK_REFRESH_PREFIX}screen:1:${paneRef}`)
+        .setLabel('刷新')
+        .setEmoji('🔄')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+
+  actionRow.addComponents(
+    new ButtonBuilder()
+      .setCustomId(PEEK_CLOSE_ID)
+      .setLabel('关闭预览')
+      .setEmoji('✖️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+
+  components.push(actionRow);
+
+  // Row 3：快速切换看另一个 Agent，原地覆盖当前卡片，不产生多余消息
+  if (opts.allPanes?.length) {
+    const switchOptions = opts.allPanes.slice(0, 25).map((p) => {
+      const optRef = encodePaneRef(p.paneId, p.nodeId);
+      const isCur = optRef === paneRef;
+      const tag = isCur
+        ? ' [当前]'
+        : p.alreadyJoined
+          ? ` [${p.memberAlias}]`
+          : '';
+      return {
+        label: `${formatPaneCoord(p)}${tag}`.slice(0, 100),
+        description: `${p.providerLabel} · ${tildePath(p.cwd)}`.slice(0, 100),
+        value: optRef,
+        emoji: providerSelectEmoji(p.providerId, p.emoji, opts.providerIcons),
+        default: isCur,
+      };
+    });
+    components.push(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(AGENTS_SELECT_PEEK_ID)
+          .setPlaceholder('👁️ 切换查看其他 Agent 上下文（原地覆盖）')
+          .addOptions(switchOptions),
+      ),
+    );
+  }
+
+  return { embeds, components };
+}
+
+export function buildJoinModal(scope: MemberScope, paneRef: string): ModalBuilder {
+  const { nodeId, paneId } = parsePaneRef(paneRef);
+  const label = nodeId ? `${nodeId}@${paneId}` : paneId;
+  const modal = new ModalBuilder()
+    .setCustomId(`${AGENTS_MODAL_PREFIX}${scope}:${paneRef}`)
+    .setTitle(
+      (scope === 'solo' ? `💬 给单聊小弟赐名 (${label})` : `🎩 给进群小弟赐名 (${label})`).slice(
+        0,
+        45,
+      ),
+    );
+
+  const nameInput = new TextInputBuilder()
+    .setCustomId('alias')
+    .setLabel('小弟名字（群里 @ 和展示用的名字）')
+    .setPlaceholder('例如：阿强、前端、修登录、小助手')
+    .setStyle(TextInputStyle.Short)
+    .setMaxLength(32)
+    .setRequired(true);
+
+  const taskInput = new TextInputBuilder()
+    .setCustomId('task')
+    .setLabel('任务备注（可选）')
+    .setPlaceholder('例如：修 auth token 过期问题')
+    .setStyle(TextInputStyle.Short)
+    .setMaxLength(120)
+    .setRequired(false);
+
+  modal.addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(nameInput),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(taskInput),
+  );
+  return modal;
+}
+
+export function buildDismissRow(member: Member): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${DISMISS_BTN_PREFIX}${member.id}`)
+      .setLabel(`让 ${member.alias} 退下`)
+      .setEmoji('🚪')
+      .setStyle(ButtonStyle.Secondary),
+  );
+}
+
+/**
+ * 使用 Discord Components V2 渲染 `/mode` 交互面板：
+ * 展示所有在场小弟当前推送级别，并支持一键在 [💬 答复] [🔍 过程] [🔇 静音] 间原地切换。
+ */
+export function buildModePanel(
+  members: Member[],
+  opts: { providerIcons?: ProviderIconMap; filterTarget?: string } = {},
+): {
+  components: ContainerBuilder[];
+  flags: MessageFlags.IsComponentsV2;
+} {
+  const container = new ContainerBuilder().setAccentColor(0x5865f2);
+  const filtered = opts.filterTarget
+    ? members.filter(
+        (m) =>
+          m.alias.toLowerCase() === opts.filterTarget!.toLowerCase() ||
+          m.paneId === opts.filterTarget ||
+          encodePaneRef(m.paneId, m.nodeId) === opts.filterTarget ||
+          m.id === opts.filterTarget,
+      )
+    : members;
+  const list = filtered.length ? filtered : members;
+  const visible = list.slice(0, 5);
+
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(
+      `### 🎛️ 推送级别管理（${members.length} 位在场）\n` +
+        '-# 🔍 过程(verbose，默认)：实时单卡刷新思考与工具｜💬 答复(reply)：仅推最终答复｜🔇 静音(quiet)：仅报错\n' +
+        '-# 💡 切到答复模式后，如某轮想临时监工，点你消息下的 👀 即可追看，取消 👀 停看',
+    ),
+  );
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+
+  if (!visible.length) {
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        '作战室目前空着。先敲 `/agents` 或在终端说「join don」拉一位小弟进来吧。',
+      ),
+    );
+  } else {
+    for (let i = 0; i < visible.length; i++) {
+      const m = visible[i]!;
+      if (i > 0) {
+        container.addSeparatorComponents(
+          new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+        );
+      }
+
+      const icon = providerMention(m.providerId, m.emoji, opts.providerIcons);
+      const scopeTag = m.scope === 'solo' ? '单聊' : '群聊';
+      const coord = encodePaneRef(m.paneId, m.nodeId);
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `${icon} **${m.alias}** \`${coord}\`\n-# ${scopeTag} · 当前：**${MODE_LABELS[m.notifyMode]}**`,
+        ),
+      );
+
+      container.addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${MODE_SET_PREFIX}${m.id}:reply`)
+            .setLabel('答复')
+            .setEmoji('💬')
+            .setStyle(m.notifyMode === 'reply' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+            .setDisabled(m.notifyMode === 'reply'),
+          new ButtonBuilder()
+            .setCustomId(`${MODE_SET_PREFIX}${m.id}:verbose`)
+            .setLabel('过程')
+            .setEmoji('🔍')
+            .setStyle(m.notifyMode === 'verbose' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+            .setDisabled(m.notifyMode === 'verbose'),
+          new ButtonBuilder()
+            .setCustomId(`${MODE_SET_PREFIX}${m.id}:quiet`)
+            .setLabel('静音')
+            .setEmoji('🔇')
+            .setStyle(m.notifyMode === 'quiet' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+            .setDisabled(m.notifyMode === 'quiet'),
+        ),
+      );
+    }
+
+    if (list.length > visible.length) {
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `-# 仅展示前 ${visible.length} 位（共 ${list.length} 位），其余可用 \`/mode target:<小弟>\` 指定查看`,
+        ),
+      );
+    }
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+  container.addActionRowComponents(
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(PEEK_CLOSE_ID)
+        .setLabel('关闭')
+        .setEmoji('✖️')
+        .setStyle(ButtonStyle.Secondary),
+    ),
+  );
+
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+  };
+}
+
+function normalizeOptionLabel(raw: string): { isRecommended: boolean; body: string } {
+  const m = /^\s*\(Recommended\)\s*/i.exec(raw);
+  if (m) return { isRecommended: true, body: raw.slice(m[0].length).trim() };
+  return { isRecommended: false, body: raw.trim() };
+}
+
+function formatQuestionSelectOption(
+  idx: number,
+  opt: { label: string; description?: string },
+  isDefault: boolean,
+): { label: string; description?: string; value: string; default: boolean } {
+  const { isRecommended, body } = normalizeOptionLabel(opt.label);
+  const prefix = `${isRecommended ? '⭐ ' : ''}${idx + 1}. `;
+
+  if (opt.description?.trim()) {
+    return {
+      label: `${prefix}${body}`.slice(0, 100),
+      description: opt.description.trim().slice(0, 100),
+      value: String(idx),
+      default: isDefault,
+    };
+  }
+
+  // 手机端 Discord SelectMenu 的 label 单行约 18 字即被截断，拆出 description 可自然多行展示完整内容
+  const splitLimit = 18;
+  if (body.length <= splitLimit) {
+    return {
+      label: `${prefix}${body}`.slice(0, 100),
+      value: String(idx),
+      default: isDefault,
+    };
+  }
+
+  let splitAt = splitLimit;
+  const breakRe = /[（(，,、：:+—\-·\s]/g;
+  let match: RegExpExecArray | null;
+  while ((match = breakRe.exec(body)) !== null) {
+    if (match.index >= 7 && match.index <= 20) {
+      splitAt = match.index;
+      break;
+    }
+  }
+
+  const head = body.slice(0, splitAt).trim();
+  const tail = body.slice(splitAt).replace(/^[，,、：:\s]+/, '').trim();
+
+  return {
+    label: `${prefix}${head}`.slice(0, 100),
+    ...(tail ? { description: tail.slice(0, 100) } : {}),
+    value: String(idx),
+    default: isDefault,
+  };
+}
+
+export function buildQuestionCustomModal(askId: string): ModalBuilder {
+  const modal = new ModalBuilder()
+    .setCustomId(`${ASK_MODAL_PREFIX}${askId}`)
+    .setTitle('自定义回答');
+
+  const input = new TextInputBuilder()
+    .setCustomId('answer')
+    .setLabel('直接输入你的选择或补充说明')
+    .setPlaceholder('例如：1 选 A 和 B，2 按推荐来，顺便加上测试')
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(true)
+    .setMaxLength(1000);
+
+  modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
+  return modal;
+}
+
+/**
+ * 构建原生 Discord Modal 表单（Label + StringSelectMenu）：
+ * 所有题目的单选/多选与可选补充说明都在手机/桌面客户端本地零延迟选完，点提交一次性传回服务端。
+ * Discord Modal 顶层最多 5 个组件：支持最多 5 题（≤ 4 题时额外附带一个可选「补充说明」输入框）。
+ */
+export function buildQuestionFormModal(prompt: QuestionPromptPayload): ModalBuilder {
+  const qs = prompt.questions.slice(0, 5);
+  const modal = new ModalBuilder()
+    .setCustomId(`${ASK_FORM_MODAL_PREFIX}${prompt.askId}`)
+    .setTitle(`选择回答（共 ${qs.length} 题）`.slice(0, 45));
+
+  const labels: LabelBuilder[] = [];
+  for (let i = 0; i < qs.length; i++) {
+    const q = qs[i]!;
+    const picked = new Set(prompt.selections[i] ?? []);
+    const opts = q.options
+      .slice(0, 25)
+      .map((opt, idx) => formatQuestionSelectOption(idx, opt, picked.has(idx)));
+
+    const select = new StringSelectMenuBuilder()
+      .setCustomId(`q_${i}`)
+      .setPlaceholder(q.multiSelect ? '可多选，选完点右上角提交…' : '请选择一项…')
+      .setMinValues(1)
+      .setMaxValues(q.multiSelect ? opts.length : 1)
+      .setRequired(true)
+      .addOptions(opts);
+
+    const header = q.header?.trim();
+    const rawTitle = header ? `${i + 1}. ${header}` : `${i + 1}. ${q.question}`;
+    const labelText = rawTitle.length > 45 ? `${rawTitle.slice(0, 44)}…` : rawTitle;
+    const label = new LabelBuilder().setLabel(labelText).setStringSelectMenuComponent(select);
+
+    // 标题截断或使用了短 header 时，把完整题干放进 description（最多 100 字）
+    if (header || rawTitle.length > 45) {
+      const desc = q.question.length > 100 ? `${q.question.slice(0, 99)}…` : q.question;
+      if (desc) label.setDescription(desc);
+    }
+    labels.push(label);
+  }
+
+  if (qs.length <= 4) {
+    labels.push(
+      new LabelBuilder()
+        .setLabel('补充说明（可选）')
+        .setTextInputComponent(
+          new TextInputBuilder()
+            .setCustomId('note')
+            .setStyle(TextInputStyle.Short)
+            .setPlaceholder('可选：补充要求或备注，留空则仅提交上方选择')
+            .setRequired(false)
+            .setMaxLength(500),
+        ),
+    );
+  }
+
+  modal.addLabelComponents(...labels);
+  return modal;
+}
+
+/**
+ * 将 `ask_question` / `AskUserQuestion` 渲染为清晰可读的提问卡片 + 1 行动作按钮：
+ * 点「📝 选择并提交」弹出原生 Modal 表单在本地一次性选完提交（零逐项网络等待）。
+ */
+export function buildQuestionPromptView(
+  member: Member,
+  prompt: QuestionPromptPayload,
+  providerIcons?: ProviderIconMap,
+): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+} {
+  const providerIconUrl = providerIcons?.get(member.providerId.toLowerCase())?.url;
+  const qs = prompt.questions.slice(0, 5);
+
+  if (prompt.status !== 'pending') {
+    const color = prompt.status === 'cancelled' ? 0x6e7681 : 0x3fb950;
+    const title =
+      prompt.status === 'submitted'
+        ? '✅ 已提交回答'
+        : prompt.status === 'resolved_terminal'
+          ? '✅ 已在终端完成回答'
+          : '⏹️ 已跳过本次提问';
+    const fallbackDesc = qs.map((q, i) => `**${i + 1}. ${q.question}**`).join('\n');
+    const embed = new EmbedBuilder()
+      .setColor(color)
+      .setAuthor({
+        name: title,
+        ...(providerIconUrl ? { iconURL: providerIconUrl } : {}),
+      })
+      .setDescription((prompt.summaryText || fallbackDesc).slice(0, 3900))
+      .setFooter({
+        text: `${member.alias} (${member.displayName}) · ${member.paneDisplay}`,
+        ...(providerIconUrl ? { iconURL: providerIconUrl } : {}),
+      });
+    return { embeds: [embed], components: [] };
+  }
+
+  const blocks: string[] = [];
+  for (let i = 0; i < qs.length; i++) {
+    const q = qs[i]!;
+    const tag = q.multiSelect ? '可多选' : '单选';
+    const optLines = q.options.slice(0, 25).map((opt, idx) => {
+      const { isRecommended, body } = normalizeOptionLabel(opt.label);
+      const star = isRecommended ? '⭐ ' : '';
+      const descPart = opt.description ? ` — ${opt.description}` : '';
+      return `\`${idx + 1}\` ${star}${body}${descPart}`;
+    });
+    blocks.push(`**${i + 1}. ${q.question}**（${tag}）\n${optLines.join('\n')}`);
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(0xf0b132)
+    .setAuthor({
+      name: `❓ 需要老大做选择（共 ${qs.length} 题）`,
+      ...(providerIconUrl ? { iconURL: providerIconUrl } : {}),
+    })
+    .setDescription(blocks.join('\n\n').slice(0, 3900))
+    .setFooter({
+      text: '点「📝 选择并提交」在本地一次性选完提交，也可「✏️ 自定义」直接打字',
+      ...(providerIconUrl ? { iconURL: providerIconUrl } : {}),
+    });
+
+  const components: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${ASK_FORM_PREFIX}${prompt.askId}`)
+        .setLabel('选择并提交')
+        .setEmoji('📝')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`${ASK_CUSTOM_PREFIX}${prompt.askId}`)
+        .setLabel('自定义')
+        .setEmoji('✏️')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`${ASK_CANCEL_PREFIX}${prompt.askId}`)
+        .setLabel('跳过')
+        .setEmoji('⏹️')
+        .setStyle(ButtonStyle.Danger),
+    ),
+  ];
+
+  return { embeds: [embed], components };
+}
+
+export function buildLiveControlsRow(memberId: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${LIVE_ESC_PREFIX}${memberId}`)
+      .setLabel('Esc 中断')
+      .setEmoji('⏹️')
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId(`${LIVE_KEYS_PREFIX}${memberId}`)
+      .setLabel('遥控')
+      .setEmoji('🎮')
+      .setStyle(ButtonStyle.Secondary),
+  );
+}
+
+export function buildCustomKeyModal(memberId: string, alias: string): ModalBuilder {
+  const modal = new ModalBuilder()
+    .setCustomId(`${KEYS_MODAL_PREFIX}${memberId}`)
+    .setTitle(`发送自定义按键 → ${alias}`.slice(0, 45));
+
+  const keyInput = new TextInputBuilder()
+    .setCustomId('keys')
+    .setLabel('按键或组合键（空格分隔多键，最多 6 个）')
+    .setPlaceholder('例如：alt-m、ctrl-l、tab、1、y、up enter')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(40);
+
+  modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(keyInput));
+  return modal;
+}
+
+function shortcutButtonStyle(tone?: ProviderShortcut['tone']): ButtonStyle {
+  if (tone === 'danger') return ButtonStyle.Danger;
+  if (tone === 'primary') return ButtonStyle.Primary;
+  return ButtonStyle.Secondary;
+}
+
+function formatEffortLabel(effort: string): string {
+  switch (effort.toLowerCase()) {
+    case 'low':
+      return 'Low';
+    case 'medium':
+      return 'Med';
+    case 'high':
+      return 'High';
+    case 'xhigh':
+      return 'XHigh';
+    case 'max':
+      return 'Max';
+    case 'auto':
+      return 'Auto';
+    default:
+      return effort;
+  }
+}
+
+/**
+ * 使用 Discord Components V2 渲染 `/keys` 遥控器面板（纯结构化布局，适配手机窄屏）：
+ *  - 顶部展示当前小弟、实时模型与思考强度及最近操作反馈（不贴易折行凌乱的终端原始截屏）；
+ *  - 中段集成模型切换下拉框 + 动态思考强度按钮行（按当前模型实际支持档位渲染）；
+ *  - 下方保留 Provider 专属快捷键、方向/确认键、自定义按键、刷新状态与关闭。
+ */
+export function buildKeysPanel(
+  view: MemberKeysView,
+  opts: {
+    allMembers: Member[];
+    providerIcons?: ProviderIconMap;
+    statusNote?: string;
+  },
+): {
+  components: ContainerBuilder[];
+  flags: MessageFlags.IsComponentsV2;
+} {
+  const { member, shortcuts, modelState } = view;
+  const icon = providerMention(member.providerId, member.emoji, opts.providerIcons);
+  const container = new ContainerBuilder().setAccentColor(member.roleColor || 0x5865f2);
+
+  const primaryShortcuts = shortcuts.filter((s) => (s.group ?? 'primary') === 'primary').slice(0, 4);
+  const navShortcuts = shortcuts.filter((s) => s.group === 'nav').slice(0, 3);
+  const legend = primaryShortcuts.map((s) => `${s.label} ${s.description}`).join(' · ');
+
+  const memberCoord = encodePaneRef(member.paneId, member.nodeId);
+  const headerLines = [`### 🎮 遥控 · ${icon} **${member.alias}** \`${memberCoord}\``];
+  if (modelState) {
+    if (modelState.currentModelLabel) {
+      if (!modelState.supportsEffortSwitch || !modelState.availableEfforts.length) {
+        headerLines.push(`-# 🧠 模型：**${modelState.currentModelLabel}**（固定推理预算）`);
+      } else if (modelState.currentEffort) {
+        headerLines.push(
+          `-# 🧠 模型：**${modelState.currentModelLabel}** · 思考强度：**${formatEffortLabel(modelState.currentEffort)}**`,
+        );
+      } else {
+        headerLines.push(`-# 🧠 模型：**${modelState.currentModelLabel}**`);
+      }
+    } else if (modelState.currentEffort) {
+      headerLines.push(`-# ⚡ 思考强度：**${formatEffortLabel(modelState.currentEffort)}**`);
+    }
+  }
+  if (opts.statusNote) {
+    headerLines.push(`-# ${opts.statusNote}`);
+  }
+  headerLines.push(`-# ${legend ? `${legend} · ` : ''}聊天发 !esc / !alt-m 也生效`);
+
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerLines.join('\n')));
+
+  if (opts.allMembers.length > 1) {
+    const memberOptions = opts.allMembers.slice(0, 25).map((m) => ({
+      label: `${m.alias} (${m.displayName} · ${encodePaneRef(m.paneId, m.nodeId)})`.slice(0, 100),
+      description: `${m.scope === 'solo' ? '单聊' : '群聊'} · ${m.paneDisplay}`.slice(0, 100),
+      value: m.id,
+      emoji: providerSelectEmoji(m.providerId, m.emoji, opts.providerIcons),
+      default: m.id === member.id,
+    }));
+    container.addActionRowComponents(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(KEYS_SWITCH_ID)
+          .setPlaceholder('切换要遥控的小弟…')
+          .addOptions(memberOptions),
+      ),
+    );
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+
+  let renderedModelSection = false;
+  if (modelState?.supportsModelSwitch && modelState.models.length > 0) {
+    const modelOptions = modelState.models.slice(0, 25).map((f) => {
+      const isCurrent = Boolean(modelState.currentFamilyId && f.id === modelState.currentFamilyId);
+      return {
+        label: `${f.label}${isCurrent ? ' [当前]' : ''}`.slice(0, 100),
+        ...(f.description ? { description: f.description.slice(0, 100) } : {}),
+        value: f.id,
+        default: isCurrent,
+      };
+    });
+    container.addActionRowComponents(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`${KEYS_MODEL_PREFIX}${member.id}`)
+          .setPlaceholder(
+            `🧠 切换模型（当前：${modelState.currentModelLabel ?? '未识别'}）`.slice(0, 150),
+          )
+          .addOptions(modelOptions),
+      ),
+    );
+    renderedModelSection = true;
+  }
+
+  if (modelState?.supportsEffortSwitch && modelState.availableEfforts.length > 0) {
+    const effortRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+    for (const eff of modelState.availableEfforts.slice(0, 5)) {
+      const isCurrent = Boolean(
+        modelState.currentEffort && modelState.currentEffort.toLowerCase() === eff.toLowerCase(),
+      );
+      effortRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${KEYS_EFFORT_PREFIX}${member.id}:${eff}`)
+          .setLabel(formatEffortLabel(eff))
+          .setStyle(isCurrent ? ButtonStyle.Primary : ButtonStyle.Secondary)
+          .setDisabled(isCurrent),
+      );
+    }
+    container.addActionRowComponents(effortRow);
+    renderedModelSection = true;
+  }
+
+  if (renderedModelSection) {
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+    );
+  }
+
+  if (primaryShortcuts.length) {
+    const row1 = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+    for (const sc of primaryShortcuts) {
+      const btn = new ButtonBuilder()
+        .setCustomId(`${KEYS_SEND_PREFIX}${member.id}:${sc.id}`)
+        .setStyle(shortcutButtonStyle(sc.tone));
+      if (sc.label) btn.setLabel(sc.label);
+      if (sc.emoji) btn.setEmoji(sc.emoji);
+      row1.addComponents(btn);
+    }
+    container.addActionRowComponents(row1);
+  }
+
+  if (navShortcuts.length) {
+    const row2 = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+    for (const sc of navShortcuts) {
+      const btn = new ButtonBuilder()
+        .setCustomId(`${KEYS_SEND_PREFIX}${member.id}:${sc.id}`)
+        .setStyle(shortcutButtonStyle(sc.tone));
+      if (sc.label) btn.setLabel(sc.label);
+      if (sc.emoji) btn.setEmoji(sc.emoji);
+      row2.addComponents(btn);
+    }
+    container.addActionRowComponents(row2);
+  }
+
+  const row3 = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${KEYS_CUSTOM_PREFIX}${member.id}`)
+      .setLabel('自定义')
+      .setEmoji('⌨️')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`${KEYS_REFRESH_PREFIX}${member.id}`)
+      .setLabel('刷新')
+      .setEmoji('🔄')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(PEEK_CLOSE_ID)
+      .setLabel('关闭')
+      .setEmoji('✖️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+  container.addActionRowComponents(row3);
+
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+  };
+}
+
+export function buildSlashCommands() {
+  return [
+    new SlashCommandBuilder()
+      .setName('agents')
+      .setDescription('列出本机与在线节点所有运行中的 tmux Agent，支持预览上下文、一键拉入或退下'),
+
+    new SlashCommandBuilder()
+      .setName('leave')
+      .setDescription('让指定小弟或全员退出作战室（不杀终端进程）')
+      .addStringOption((opt) =>
+        opt
+          .setName('target')
+          .setDescription('要退下的小弟（输入 all 清场）')
+          .setAutocomplete(true),
+      )
+      .addBooleanOption((opt) => opt.setName('all').setDescription('一键让所有在场小弟退下')),
+
+    new SlashCommandBuilder()
+      .setName('rename')
+      .setDescription('给在场的小弟改名（同步更新 @Role 和子区名）')
+      .addStringOption((opt) =>
+        opt.setName('target').setDescription('目标小弟').setRequired(true).setAutocomplete(true),
+      )
+      .addStringOption((opt) =>
+        opt.setName('name').setDescription('新名字（例如 阿强、修登录）').setRequired(true),
+      ),
+
+    new SlashCommandBuilder().setName('crew').setDescription('查看当前在场的小弟花名册'),
+
+    new SlashCommandBuilder()
+      .setName('mode')
+      .setDescription('查看或切换在场小弟的推送级别（不填参数直接打开可视化切换面板）')
+      .addStringOption((opt) =>
+        opt
+          .setName('target')
+          .setDescription('可选：指定小弟（不填则列出全部在场小弟与当前级别）')
+          .setAutocomplete(true),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('level')
+          .setDescription('可选：直接切换为指定级别')
+          .addChoices(
+            { name: 'verbose（默认：实时单卡刷新执行过程）', value: 'verbose' },
+            { name: 'reply（仅推最终答复，按需点 👀 追看）', value: 'reply' },
+            { name: 'quiet（静音：仅报错）', value: 'quiet' },
+          ),
+      ),
+
+    new SlashCommandBuilder()
+      .setName('keys')
+      .setDescription('打开遥控面板：切换模型与思考强度、发送快捷键')
+      .addStringOption((opt) =>
+        opt
+          .setName('target')
+          .setDescription('可选：指定小弟（不填则自动选当前单聊或首位在场小弟）')
+          .setAutocomplete(true),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('key')
+          .setDescription('可选：直接发送按键（如 esc、alt-m、shift-tab、ctrl-c、up enter）'),
+      ),
+
+    new SlashCommandBuilder()
+      .setName('history')
+      .setDescription('拉取某小弟入群前的最近 N 条原生对话历史')
+      .addStringOption((opt) =>
+        opt.setName('target').setDescription('目标小弟').setRequired(true).setAutocomplete(true),
+      )
+      .addIntegerOption((opt) =>
+        opt
+          .setName('limit')
+          .setDescription('条数（默认 6，最多 20）')
+          .setMinValue(1)
+          .setMaxValue(20),
+      ),
+
+    new SlashCommandBuilder()
+      .setName('all')
+      .setDescription('向主群所有在场小弟同时广播一句话')
+      .addStringOption((opt) =>
+        opt.setName('text').setDescription('要广播的指令').setRequired(true),
+      ),
+
+    new SlashCommandBuilder()
+      .setName('clear')
+      .setDescription('一键清空当前频道/子区全部消息（可选传 count 只清最近 N 条，不影响在场小弟）')
+      .addIntegerOption((opt) =>
+        opt
+          .setName('count')
+          .setDescription('可选：只清空最近多少条消息（不填则清空全部）')
+          .setMinValue(1)
+          .setMaxValue(500),
+      ),
+
+    new SlashCommandBuilder()
+      .setName('tmux')
+      .setDescription('远程操控集群任意机器的 tmux（建 session / 建 window / 执行命令 / 看屏 / 关闭）')
+      .addSubcommand((sub) =>
+        sub
+          .setName('list')
+          .setDescription('打开可视化 tmux 控制台，浏览所有 session/window 并一键新建或执行命令')
+          .addStringOption((opt) =>
+            opt.setName('node').setDescription('可选：指定机器节点').setAutocomplete(true),
+          ),
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('new-session')
+          .setDescription('在指定机器新建一个 tmux session')
+          .addStringOption((opt) =>
+            opt.setName('name').setDescription('新 session 名称（如 dev、work）').setRequired(true),
+          )
+          .addStringOption((opt) =>
+            opt.setName('node').setDescription('可选：目标机器（默认本机）').setAutocomplete(true),
+          )
+          .addStringOption((opt) =>
+            opt.setName('cwd').setDescription('可选：工作目录（支持 ~，默认 ~）'),
+          )
+          .addStringOption((opt) =>
+            opt.setName('window').setDescription('可选：首个 window 名称'),
+          )
+          .addStringOption((opt) =>
+            opt.setName('command').setDescription('可选：创建后执行的启动命令（如 agy、cl）'),
+          ),
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('new-window')
+          .setDescription('在指定机器的已有 session 下新建 window')
+          .addStringOption((opt) =>
+            opt
+              .setName('session')
+              .setDescription('目标 session 名称')
+              .setRequired(true)
+              .setAutocomplete(true),
+          )
+          .addStringOption((opt) =>
+            opt.setName('node').setDescription('可选：目标机器（默认本机）').setAutocomplete(true),
+          )
+          .addStringOption((opt) => opt.setName('name').setDescription('可选：新 window 名称'))
+          .addStringOption((opt) =>
+            opt.setName('cwd').setDescription('可选：工作目录（留空继承该 session 目录）'),
+          )
+          .addStringOption((opt) =>
+            opt.setName('command').setDescription('可选：创建后执行的命令（如 agy、cl、git status）'),
+          ),
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('run')
+          .setDescription('向指定 tmux pane 发送命令并返回执行后的屏幕输出')
+          .addStringOption((opt) =>
+            opt
+              .setName('target')
+              .setDescription('目标 pane（支持自动补全）')
+              .setRequired(true)
+              .setAutocomplete(true),
+          )
+          .addStringOption((opt) =>
+            opt.setName('command').setDescription('要执行的命令').setRequired(true),
+          )
+          .addStringOption((opt) =>
+            opt.setName('node').setDescription('可选：目标机器（默认本机）').setAutocomplete(true),
+          )
+          .addIntegerOption((opt) =>
+            opt
+              .setName('wait')
+              .setDescription('可选：等待几秒后截屏回显（默认 1 秒，0~10）')
+              .setMinValue(0)
+              .setMaxValue(10),
+          ),
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('kill')
+          .setDescription('关闭指定机器的某个 pane 或整个 session')
+          .addStringOption((opt) =>
+            opt
+              .setName('kind')
+              .setDescription('关闭对象类型')
+              .setRequired(true)
+              .addChoices(
+                { name: 'pane / window（仅关闭该窗格）', value: 'pane' },
+                { name: 'session（关闭整个 session）', value: 'session' },
+              ),
+          )
+          .addStringOption((opt) =>
+            opt
+              .setName('target')
+              .setDescription('要关闭的 pane 或 session')
+              .setRequired(true)
+              .setAutocomplete(true),
+          )
+          .addStringOption((opt) =>
+            opt.setName('node').setDescription('可选：目标机器（默认本机）').setAutocomplete(true),
+          ),
+      ),
+
+    new SlashCommandBuilder().setName('ping').setDescription('检查本机 carbon-don 服务与 tmux 状态'),
+  ].map((c) => c.toJSON());
+}
+
+export async function registerGuildCommands(guild: Guild): Promise<void> {
+  await guild.commands.set(buildSlashCommands());
+}
+
+export async function handleAutocomplete(
+  interaction: AutocompleteInteraction,
+  handlers: TransportHandlers,
+): Promise<void> {
+  const focused = interaction.options.getFocused(true);
+  const query = focused.value.toLowerCase();
+
+  if (interaction.commandName === 'tmux') {
+    if (focused.name === 'node') {
+      const nodes = handlers.listClusterNodes?.() ?? [];
+      const choices = nodes
+        .filter((n) => n.online && (!query || n.nodeId.toLowerCase().includes(query)))
+        .slice(0, 25)
+        .map((n) => ({
+          name: `${n.local ? '🖥️' : '💻'} ${n.nodeId}${n.local ? '（本机）' : '（在线）'}`.slice(0, 100),
+          value: n.local ? 'local' : n.nodeId,
+        }));
+      await interaction.respond(choices);
+      return;
+    }
+
+    const selectedNode = interaction.options.getString('node') ?? undefined;
+    const panes = (await handlers.listTmuxPanes?.(selectedNode ?? 'local')) ?? [];
+
+    if (focused.name === 'session') {
+      const counts = new Map<string, number>();
+      for (const p of panes) counts.set(p.session, (counts.get(p.session) ?? 0) + 1);
+      const choices = [...counts.entries()]
+        .filter(([s]) => !query || s.toLowerCase().includes(query))
+        .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+        .slice(0, 25)
+        .map(([s, c]) => ({
+          name: `📂 ${s}（${c} panes）`.slice(0, 100),
+          value: s,
+        }));
+      await interaction.respond(choices);
+      return;
+    }
+
+    if (focused.name === 'target') {
+      const kind = interaction.options.getString('kind');
+      if (kind === 'session') {
+        const counts = new Map<string, number>();
+        for (const p of panes) counts.set(p.session, (counts.get(p.session) ?? 0) + 1);
+        const choices = [...counts.entries()]
+          .filter(([s]) => !query || s.toLowerCase().includes(query))
+          .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+          .slice(0, 25)
+          .map(([s, c]) => ({
+            name: `📂 ${s}（${c} panes）`.slice(0, 100),
+            value: s,
+          }));
+        await interaction.respond(choices);
+        return;
+      }
+
+      const choices = panes
+        .filter((p) => {
+          if (!query) return true;
+          const hay = `${p.nodeLabel} ${p.session} ${p.windowName} ${p.paneId} ${p.fg} ${p.cwd}`.toLowerCase();
+          return hay.includes(query);
+        })
+        .slice(0, 25)
+        .map((p) => {
+          const ref = encodePaneRef(p.paneId, p.nodeId);
+          return {
+            name: `${p.session} · ${p.windowName} · ${p.paneId} (${p.fg} · ${shortDir(p.cwd)})`.slice(
+              0,
+              100,
+            ),
+            value: ref,
+          };
+        });
+      await interaction.respond(choices);
+      return;
+    }
+    return;
+  }
+
+  if (focused.name === 'target') {
+    const members = handlers.listActiveMembers();
+    const choices = members
+      .filter((m) => {
+        if (!query) return true;
+        const coord = encodePaneRef(m.paneId, m.nodeId).toLowerCase();
+        return (
+          m.alias.toLowerCase().includes(query) ||
+          m.paneId.toLowerCase().includes(query) ||
+          coord.includes(query) ||
+          Boolean(m.nodeId?.toLowerCase().includes(query))
+        );
+      })
+      .slice(0, 24)
+      .map((m) => {
+        const modeHint =
+          interaction.commandName === 'mode' ? ` [当前: ${MODE_SHORT[m.notifyMode]}]` : '';
+        const coord = encodePaneRef(m.paneId, m.nodeId);
+        return {
+          name: `${m.emoji} ${m.alias}${modeHint} (${m.scope === 'solo' ? '单聊' : '群聊'} · ${coord})`.slice(
+            0,
+            100,
+          ),
+          value: m.alias,
+        };
+      });
+    if (interaction.commandName === 'leave' && (!query || 'all'.includes(query))) {
+      choices.push({ name: '🚪 all（全员退下）', value: 'all' });
+    }
+    await interaction.respond(choices.slice(0, 25));
+  }
+}
+
+export function buildClosedV2Panel(): {
+  components: TextDisplayBuilder[];
+  flags: MessageFlags.IsComponentsV2;
+} {
+  return {
+    components: [new TextDisplayBuilder().setContent('-# ✖️ 面板已关闭')],
+    flags: MessageFlags.IsComponentsV2,
+  };
+}
+
+export async function handleSlashCommand(
+  interaction: ChatInputCommandInteraction,
+  handlers: TransportHandlers,
+  extras?: {
+    clearMessages?(args: {
+      channelId: string;
+      count: number;
+      all: boolean;
+    }): Promise<string>;
+    providerIcons?: ProviderIconMap;
+    onPanelSent?(messageId: string, isV2: boolean): void;
+  },
+): Promise<void> {
+  try {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  } catch (err) {
+    // 超过 Discord 3 秒 ACK 窗口时记录并跳过，不崩 daemon
+    console.warn('[discord:commands] deferReply failed:', String(err));
+    return;
+  }
+
+  switch (interaction.commandName) {
+    case 'agents': {
+      const panes = await handlers.listDiscoverablePanes();
+      const panel = buildAgentsPanel(panes, { providerIcons: extras?.providerIcons });
+      const sent = await interaction.editReply(panel);
+      extras?.onPanelSent?.(sent.id, true);
+      return;
+    }
+
+    case 'leave': {
+      const target = interaction.options.getString('target') ?? undefined;
+      const all = interaction.options.getBoolean('all') ?? false;
+      const msg = await handlers.onLeaveCommand({ target, all });
+      await interaction.editReply(msg);
+      return;
+    }
+
+    case 'rename': {
+      const target = interaction.options.getString('target', true);
+      const newName = interaction.options.getString('name', true);
+      const msg = await handlers.onRenameCommand({ target, newName });
+      await interaction.editReply(msg);
+      return;
+    }
+
+    case 'crew': {
+      const members = handlers.listActiveMembers();
+      if (!members.length) {
+        await interaction.editReply(
+          '作战室目前空着。在终端跟 Claude / agy 说「join don / 加入 don」或直接用 `/agents` 拉人进来。',
+        );
+        return;
+      }
+      const embed = new EmbedBuilder()
+        .setTitle(`🎩 作战室花名册（${members.length} 位在场）`)
+        .setColor(0x5865f2)
+        .setDescription(
+          members
+            .map((m) => {
+              const icon = providerMention(m.providerId, m.emoji, extras?.providerIcons);
+              const modeTag = m.scope === 'solo' ? `单聊 <#${m.threadId}>` : `群聊 ${m.roleId ? `<@&${m.roleId}>` : `@${m.alias}`}`;
+              const coord = encodePaneRef(m.paneId, m.nodeId);
+              const taskPart = m.task ? ` — ${m.task}` : '';
+              return `${icon} **${m.alias}** · ${modeTag} · \`${coord}\` (\`${m.notifyMode}\`)${taskPart}`;
+            })
+            .join('\n'),
+        );
+
+      const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+      for (let i = 0; i < Math.min(members.length, 20); i += 5) {
+        const row = new ActionRowBuilder<ButtonBuilder>();
+        for (const m of members.slice(i, i + 5)) {
+          row.addComponents(
+            new ButtonBuilder()
+              .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
+              .setLabel(`退下: ${m.alias}`.slice(0, 80))
+              .setEmoji('🚪')
+              .setStyle(ButtonStyle.Secondary),
+          );
+        }
+        rows.push(row);
+      }
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(PEEK_CLOSE_ID)
+            .setLabel('关闭')
+            .setEmoji('✖️')
+            .setStyle(ButtonStyle.Secondary),
+        ),
+      );
+      const sent = await interaction.editReply({ embeds: [embed], components: rows });
+      extras?.onPanelSent?.(sent.id, false);
+      return;
+    }
+
+    case 'mode': {
+      const target = interaction.options.getString('target') ?? undefined;
+      const mode = (interaction.options.getString('level') as NotifyMode | null) ?? undefined;
+      if (target && mode) {
+        const msg = await handlers.onModeCommand({ target, mode });
+        await interaction.editReply(msg);
+        return;
+      }
+      const members = handlers.listActiveMembers();
+      const sent = await interaction.editReply(
+        buildModePanel(members, {
+          providerIcons: extras?.providerIcons,
+          filterTarget: target,
+        }),
+      );
+      extras?.onPanelSent?.(sent.id, true);
+      return;
+    }
+
+    case 'keys': {
+      const members = handlers.listActiveMembers();
+      if (!members.length) {
+        await interaction.editReply('作战室目前没有在场的小弟，先敲 `/agents` 拉一个进来吧。');
+        return;
+      }
+      const explicitTarget = interaction.options.getString('target') ?? undefined;
+      const directKey = interaction.options.getString('key')?.trim() || undefined;
+      const roomSolo = members.find((m) => m.scope === 'solo' && m.threadId === interaction.channelId);
+      const resolvedTarget = explicitTarget ?? roomSolo?.id ?? members[0]!.id;
+
+      if (directKey) {
+        const res = await handlers.onSendKeyAction({
+          target: resolvedTarget,
+          keySpec: directKey,
+          waitCaptureMs: 0,
+        });
+        if (!res.ok) {
+          await interaction.editReply(`❌ ${res.error}`);
+          return;
+        }
+        const desc = res.description ? `（${res.description}）` : '';
+        await interaction.editReply(`⌨️ 已向 **${res.member.alias}** 发送 \`${res.display}\`${desc}。`);
+        return;
+      }
+
+      const view = await handlers.getMemberKeysView(resolvedTarget);
+      if (!view) {
+        await interaction.editReply(`❌ 找不到在场的小弟 \`${resolvedTarget}\`。`);
+        return;
+      }
+      const sent = await interaction.editReply(
+        buildKeysPanel(view, {
+          allMembers: members,
+          providerIcons: extras?.providerIcons,
+        }),
+      );
+      extras?.onPanelSent?.(sent.id, true);
+      return;
+    }
+
+    case 'history': {
+      const target = interaction.options.getString('target', true);
+      const limit = interaction.options.getInteger('limit') ?? 6;
+      const msg = await handlers.onHistoryCommand({ target, limit });
+      await interaction.editReply(msg);
+      return;
+    }
+
+    case 'all': {
+      const text = interaction.options.getString('text', true);
+      const msg = await handlers.onAllCommand({ userId: interaction.user.id, text });
+      await interaction.editReply(msg);
+      return;
+    }
+
+    case 'clear': {
+      const explicitCount = interaction.options.getInteger('count');
+      const all = explicitCount === null;
+      const count = explicitCount ?? 1000;
+      if (!extras?.clearMessages) {
+        await interaction.editReply('❌ 当前传输层不支持清空消息。');
+        return;
+      }
+      const msg = await extras.clearMessages({
+        channelId: interaction.channelId,
+        count,
+        all,
+      });
+      await interaction.editReply(msg);
+      return;
+    }
+
+    case 'tmux': {
+      const sub = interaction.options.getSubcommand(true);
+      const nodeOpt = interaction.options.getString('node') ?? undefined;
+
+      if (sub === 'list') {
+        const nodes = handlers.listClusterNodes?.() ?? [];
+        const panes = (await handlers.listTmuxPanes?.('all')) ?? [];
+        const initFilter = nodeOpt && nodeOpt !== 'all' ? `${nodeOpt}|all` : 'local|all';
+        const panel = buildTmuxPanel(panes, { nodes, filter: initFilter, page: 1 });
+        const sent = await interaction.editReply({
+          components: panel.components,
+          flags: panel.flags,
+        });
+        extras?.onPanelSent?.(sent.id, true);
+        return;
+      }
+
+      if (sub === 'new-session') {
+        const name = interaction.options.getString('name', true);
+        const cwd = interaction.options.getString('cwd') ?? undefined;
+        const windowName = interaction.options.getString('window') ?? undefined;
+        const command = interaction.options.getString('command') ?? undefined;
+        const res = await handlers.tmuxNewSession?.({
+          nodeId: nodeOpt,
+          name,
+          windowName,
+          cwd,
+          command,
+        });
+        if (!res || !res.ok) {
+          await interaction.editReply(`❌ 新建 session 失败：${res ? res.error : '未启用 tmux 控制'}`);
+          return;
+        }
+        const screen = buildTmuxScreenPanel(res.pane, res.screenTail, {
+          statusNote: `✅ 已在 **${res.pane.nodeLabel}** 新建 session \`${res.pane.session}\`${
+            command ? ` 并执行 \`${command}\`` : ''
+          }`,
+        });
+        const sent = await interaction.editReply(screen);
+        extras?.onPanelSent?.(sent.id, false);
+        return;
+      }
+
+      if (sub === 'new-window') {
+        const session = interaction.options.getString('session', true);
+        const windowName = interaction.options.getString('name') ?? undefined;
+        const cwd = interaction.options.getString('cwd') ?? undefined;
+        const command = interaction.options.getString('command') ?? undefined;
+        const res = await handlers.tmuxNewWindow?.({
+          nodeId: nodeOpt,
+          session,
+          windowName,
+          cwd,
+          command,
+        });
+        if (!res || !res.ok) {
+          await interaction.editReply(`❌ 新建 window 失败：${res ? res.error : '未启用 tmux 控制'}`);
+          return;
+        }
+        const screen = buildTmuxScreenPanel(res.pane, res.screenTail, {
+          statusNote: `✅ 已在 **${res.pane.nodeLabel}** 的 \`${res.pane.session}\` 新建 window \`${res.pane.windowName}\`${
+            command ? ` 并执行 \`${command}\`` : ''
+          }`,
+        });
+        const sent = await interaction.editReply(screen);
+        extras?.onPanelSent?.(sent.id, false);
+        return;
+      }
+
+      if (sub === 'run') {
+        const target = interaction.options.getString('target', true);
+        const command = interaction.options.getString('command', true);
+        const waitSec = interaction.options.getInteger('wait') ?? 1;
+        const res = await handlers.tmuxRunCommand?.({
+          paneId: target,
+          nodeId: nodeOpt,
+          command,
+          waitMs: waitSec * 1000,
+        });
+        if (!res || !res.ok) {
+          await interaction.editReply(`❌ 执行命令失败：${res ? res.error : '未启用 tmux 控制'}`);
+          return;
+        }
+        const screen = buildTmuxScreenPanel(res.pane, res.screenTail, {
+          statusNote: `⚡ 已发送命令：\`${command.slice(0, 120)}\``,
+        });
+        const sent = await interaction.editReply(screen);
+        extras?.onPanelSent?.(sent.id, false);
+        return;
+      }
+
+      if (sub === 'kill') {
+        const kind = interaction.options.getString('kind', true) === 'session' ? 'session' : 'pane';
+        const target = interaction.options.getString('target', true);
+        const res = await handlers.tmuxKill?.({ nodeId: nodeOpt, kind, target });
+        if (!res || !res.ok) {
+          await interaction.editReply(`❌ 关闭失败：${res ? res.error : '未启用 tmux 控制'}`);
+          return;
+        }
+        await interaction.editReply(res.summary);
+        return;
+      }
+      return;
+    }
+
+    case 'ping': {
+      const s = await handlers.getHealthSummary();
+      if (s.nodes && s.nodes.length > 1) {
+        const nodeSummary = s.nodes
+          .map(
+            (n) =>
+              `${n.local ? '🖥️' : n.online ? '💻' : '💤'} ${n.nodeId}(${n.local ? '本机' : n.online ? '在线' : '离线'})`,
+          )
+          .join(' · ');
+        await interaction.editReply(
+          `🟢 **carbon-don 集群在线** · 在场小弟：${s.members} · 可发现 Agent：${s.panes} · 已运行 ${s.uptimeSec}s\n节点：${nodeSummary}`,
+        );
+      } else {
+        await interaction.editReply(
+          `🟢 **carbon-don 在线** · 在场小弟：${s.members} · 本机可发现 Agent：${s.panes} · 已运行 ${s.uptimeSec}s`,
+        );
+      }
+      return;
+    }
+  }
+}

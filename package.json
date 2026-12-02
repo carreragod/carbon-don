@@ -1,0 +1,60 @@
+{
+  "name": "carbon-don",
+  "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fingergohappy/carbon-don.git"
+  },
+  "homepage": "https://github.com/fingergohappy/carbon-don#readme",
+  "bugs": {
+    "url": "https://github.com/fingergohappy/carbon-don/issues"
+  },
+  "type": "module",
+  "description": "One carbon boss, a crew of silicon agents — multi-machine Discord warroom for tmux coding agents (Claude Code, agy)",
+  "keywords": [
+    "discord",
+    "tmux",
+    "claude-code",
+    "ai-agents",
+    "cli",
+    "warroom"
+  ],
+  "engines": {
+    "node": ">=20.12.0"
+  },
+  "bin": {
+    "carbon-don": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "hooks",
+    "skills",
+    "assets/avatars",
+    "assets/providers",
+    ".env.example",
+    ".env.node.example",
+    ".env.local.example",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "daemon": "node src/main.ts",
+    "cli": "node src/cli.ts",
+    "build": "tsc -p tsconfig.build.json && node -e \"import('node:fs').then(fs=>{fs.chmodSync('dist/cli.js',0o755);fs.chmodSync('dist/main.js',0o755);})\"",
+    "prepare": "npm run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test 'test/**/*.test.ts'",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "discord.js": "^14.18.0",
+    "undici": "^6.21.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.14",
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,0 +1,185 @@
+/**
+ * 单聊专属房间生命周期：
+ *  - 优先在「💬 单聊」分组下创建独立文字频道（侧栏一键直达，退场直接删除）
+ *  - 若 Bot 尚未开启「管理频道（Manage Channels）」权限，自动无感降级为 #warroom 下的公开子区（Thread）
+ */
+import {
+  ChannelType,
+  PermissionFlagsBits,
+  ThreadAutoArchiveDuration,
+  type CategoryChannel,
+  type Guild,
+  type TextChannel,
+} from 'discord.js';
+import { logger } from '../../infra/logger.ts';
+import type { Member } from '../types.ts';
+
+const log = logger('discord:threads');
+
+export const SOLO_CATEGORY_NAME = '💬 单聊';
+
+/** 构造符合 Discord 频道命名规范的独立单聊频道名（如 `🔵-laptop-ios`、`🟠-claude`）。 */
+export function formatSoloChannelName(
+  member: Pick<Member, 'emoji' | 'alias' | 'nodeId'>,
+): string {
+  const cleanAlias = member.alias
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^\p{L}\p{N}_-]/gu, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  const nodeLower = member.nodeId?.trim().toLowerCase();
+  const nodePrefix =
+    nodeLower && !cleanAlias.startsWith(`${nodeLower}-`) && cleanAlias !== nodeLower
+      ? `${nodeLower}-`
+      : '';
+  return `${member.emoji}-${nodePrefix}${cleanAlias || 'agent'}`.slice(0, 96);
+}
+
+export function formatSoloChannelTopic(
+  member: Pick<Member, 'displayName' | 'paneDisplay' | 'cwd' | 'task'>,
+): string {
+  const parts = [`${member.displayName} · ${member.paneDisplay}`, `📁 ${member.cwd}`];
+  if (member.task) parts.push(`🎯 ${member.task}`);
+  return parts.join(' | ').slice(0, 1024);
+}
+
+async function hasManageChannelsPerm(guild: Guild): Promise<boolean> {
+  const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
+  return Boolean(me?.permissions.has(PermissionFlagsBits.ManageChannels));
+}
+
+async function ensureSoloCategory(guild: Guild): Promise<CategoryChannel | null> {
+  const cached = guild.channels.cache.find(
+    (c) => c.type === ChannelType.GuildCategory && c.name === SOLO_CATEGORY_NAME,
+  );
+  if (cached && cached.type === ChannelType.GuildCategory) return cached;
+
+  const all = await guild.channels.fetch().catch(() => null);
+  const fetched = all?.find(
+    (c) => c?.type === ChannelType.GuildCategory && c.name === SOLO_CATEGORY_NAME,
+  );
+  if (fetched && fetched.type === ChannelType.GuildCategory) return fetched;
+
+  try {
+    return await guild.channels.create({
+      name: SOLO_CATEGORY_NAME,
+      type: ChannelType.GuildCategory,
+      reason: 'carbon-don solo agent channels category',
+    });
+  } catch (err) {
+    log.warn('创建「💬 单聊」分组失败，将在顶层尝试建频道', String(err));
+    return null;
+  }
+}
+
+/**
+ * 尝试在「💬 单聊」分组下创建独立单聊文字频道；
+ * 若缺少 ManageChannels 权限则返回 null，由调用方自动降级为子区。
+ */
+export async function createSoloChannel(
+  guild: Guild,
+  member: Member,
+): Promise<TextChannel | null> {
+  if (!(await hasManageChannelsPerm(guild))) {
+    log.info('Bot 暂未拥有 ManageChannels 权限，单聊自动降级为子区（开启管理频道权限后自动升级为独立频道）', {
+      alias: member.alias,
+    });
+    return null;
+  }
+
+  const category = await ensureSoloCategory(guild);
+  try {
+    const ch = await guild.channels.create({
+      name: formatSoloChannelName(member),
+      type: ChannelType.GuildText,
+      parent: category?.id,
+      topic: formatSoloChannelTopic(member),
+      reason: `carbon-don solo channel for ${member.alias} (${member.paneDisplay})`,
+    });
+    return ch;
+  } catch (err) {
+    log.warn('创建独立单聊频道失败，回退为子区', { alias: member.alias, err: String(err) });
+    return null;
+  }
+}
+
+export async function renameSoloChannel(
+  guild: Guild,
+  channelId: string | undefined,
+  member: Member,
+): Promise<void> {
+  if (!channelId) return;
+  try {
+    const ch = await guild.channels.fetch(channelId);
+    if (ch && ch.type === ChannelType.GuildText) {
+      await ch.edit({
+        name: formatSoloChannelName(member),
+        topic: formatSoloChannelTopic(member),
+        reason: 'carbon-don member renamed',
+      });
+    }
+  } catch (err) {
+    log.warn('更新单聊独立频道名称失败', { channelId, alias: member.alias, err: String(err) });
+  }
+}
+
+export async function deleteSoloChannel(
+  guild: Guild,
+  channelId: string | undefined,
+  reason = 'carbon-don solo member dismissed',
+): Promise<void> {
+  if (!channelId) return;
+  try {
+    const ch = await guild.channels.fetch(channelId).catch(() => null);
+    if (ch && ch.type === ChannelType.GuildText) {
+      await ch.delete(reason);
+    }
+  } catch (err) {
+    log.warn('删除单聊独立频道失败', { channelId, err: String(err) });
+  }
+}
+
+export async function createSoloThread(channel: TextChannel, member: Member): Promise<string> {
+  const name = `${member.emoji} ${member.alias}`.slice(0, 100);
+  const thread = await channel.threads.create({
+    name,
+    type: ChannelType.PublicThread,
+    autoArchiveDuration: ThreadAutoArchiveDuration.OneDay,
+    reason: `carbon-don solo room for ${member.alias} (${member.paneId})`,
+  });
+  return thread.id;
+}
+
+export async function renameSoloThread(
+  guild: Guild,
+  threadId: string | undefined,
+  member: Member,
+): Promise<void> {
+  if (!threadId) return;
+  try {
+    const ch = await guild.channels.fetch(threadId);
+    if (ch && ch.isThread()) {
+      await ch.setName(`${member.emoji} ${member.alias}`.slice(0, 100), 'carbon-don member renamed');
+    }
+  } catch (err) {
+    log.warn('更新单聊子区名称失败', { threadId, alias: member.alias, err: String(err) });
+  }
+}
+
+export async function archiveSoloThread(guild: Guild, threadId: string | undefined): Promise<void> {
+  if (!threadId) return;
+  try {
+    const ch = await guild.channels.fetch(threadId);
+    if (ch && ch.isThread()) {
+      await ch.edit({
+        archived: true,
+        locked: true,
+        reason: 'carbon-don solo member dismissed',
+      });
+    }
+  } catch (err) {
+    log.warn('归档单聊子区失败', { threadId, err: String(err) });
+  }
+}

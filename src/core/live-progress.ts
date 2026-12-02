@@ -1,0 +1,400 @@
+/**
+ * 单张实时进展卡片状态机（无平台 SDK 依赖）：
+ *  - 记录每轮对话的「思考中 / 思考摘要 / 工具调用（执行中→完成/报错）/ 返回结果摘要 / 过渡发言」；
+ *  - 即使当前处于默认 reply 模式，也在内存静默缓冲本轮轨迹，确保老大中途点 👀 时能立刻看到前面已经走过的步骤；
+ *  - 开启跟踪（verbose 模式或点 👀）后只发 1 张卡片并原地 editAs 滚动刷新，取消 👀 立即停更，本轮结束定格卡片。
+ */
+import type { ChatEntry } from '../providers/types.ts';
+import type { Member, OutboundMessage, OutboundReplyRef } from '../transports/types.ts';
+
+export type LivePhase = 'thinking' | 'running_tool' | 'paused' | 'done' | 'error';
+
+export type LiveStepItem =
+  | { kind: 'thinking'; text: string }
+  | { kind: 'say'; text: string }
+  | { kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; result?: string };
+
+export type LiveTurnState = {
+  memberId: string;
+  cardMessageId?: string;
+  phase: LivePhase;
+  items: LiveStepItem[];
+  totalSteps: number;
+  startedAt: number;
+  lastActivityAt: number;
+  active: boolean;
+  /** 区分是 verbose 常驻开启还是点 👀 临时追看，决定底部提示文案 */
+  viaReaction: boolean;
+  /** 触发本轮进展的老大原始消息引用 */
+  prompt?: OutboundReplyRef;
+  /** 用户刚发送 Esc / Ctrl+C 中断后标记，放行随后的切模型/思考强度操作 */
+  interrupted?: boolean;
+  dirty: boolean;
+};
+
+const MAX_VISIBLE_ITEMS = 12;
+const MAX_BODY_CHARS = 3400;
+
+function clip(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function escapeInlineCode(text: string): string {
+  return text.replace(/`/g, "'");
+}
+
+function formatElapsed(startedAt: number, now = Date.now()): string {
+  const sec = Math.max(0, Math.round((now - startedAt) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m${s}s`;
+}
+
+export function renderLiveCard(
+  state: LiveTurnState,
+  memberColor = 0x58a6ff,
+  now = Date.now(),
+): OutboundMessage {
+  const elapsed = formatElapsed(state.startedAt, now);
+
+  const visible = state.items.slice(-MAX_VISIBLE_ITEMS);
+  const hiddenCount = Math.max(0, state.totalSteps - visible.length);
+
+  const lines: string[] = [];
+  if (hiddenCount > 0) {
+    lines.push(`-# …前面已折叠 ${hiddenCount} 步`);
+  }
+
+  for (const item of visible) {
+    if (item.kind === 'thinking') {
+      lines.push(`💭 *${item.text}*`);
+    } else if (item.kind === 'say') {
+      lines.push(`💬 ${item.text}`);
+    } else {
+      const icon = item.status === 'running' ? '⏳' : item.status === 'error' ? '❌' : '✅';
+      lines.push(`${icon} \`${escapeInlineCode(item.label)}\``);
+      if (item.result) {
+        lines.push(`-# ↳ ${item.result}`);
+      }
+    }
+  }
+
+  if (!lines.length) {
+    if (state.phase === 'thinking') {
+      lines.push('🧠 已收到指令，正在思考中…');
+    } else if (state.phase === 'running_tool') {
+      lines.push('⚙️ 正在执行工具…');
+    } else if (state.phase === 'paused') {
+      lines.push('⏸️ 已停止实时跟踪。');
+    } else if (state.phase === 'error') {
+      lines.push('❌ 本轮执行出错。');
+    } else {
+      lines.push('✅ 本轮执行完成。');
+    }
+  }
+
+  let body = lines.join('\n');
+  if (body.length > MAX_BODY_CHARS) {
+    body = `-# …内容较长，仅保留最新步骤\n${body.slice(-(MAX_BODY_CHARS - 25))}`;
+  }
+
+  const toggleHint = state.viaReaction ? '取消 👀 停止跟踪' : '/mode 可切为仅答复';
+
+  let title: string;
+  let accentColor: number;
+  let footer: string;
+
+  switch (state.phase) {
+    case 'thinking':
+      title = '📡 实时进展 · 思考中…';
+      accentColor = memberColor;
+      footer = `🧠 思考中 · 已用 ${elapsed} · ${toggleHint}`;
+      break;
+    case 'running_tool':
+      title = '📡 实时进展 · 执行工具中…';
+      accentColor = memberColor;
+      footer = `⚙️ 工具执行中 · 已用 ${elapsed} · ${toggleHint}`;
+      break;
+    case 'paused':
+      title = '📡 实时进展 · 已暂停跟踪';
+      accentColor = 0x6e7681;
+      footer = '⏸️ 已取消跟踪 · 点回 👀 可恢复，本轮结束仍会推送最终答复';
+      break;
+    case 'error':
+      title = '📡 执行过程 · 出错';
+      accentColor = 0xf85149;
+      footer = `❌ 执行异常 · 共 ${state.totalSteps} 步 · 用时 ${elapsed}`;
+      break;
+    case 'done':
+    default:
+      title = '📡 执行过程 · 已完成';
+      accentColor = memberColor;
+      footer = `✅ 已完成 · 共 ${state.totalSteps} 步 · 用时 ${elapsed}`;
+      break;
+  }
+
+  const isRunningPhase = state.phase === 'thinking' || state.phase === 'running_tool';
+
+  return {
+    style: 'tool',
+    title,
+    accentColor,
+    text: body,
+    footer,
+    replyTo: state.prompt,
+    quickActions: isRunningPhase ? 'live_controls' : 'clear',
+  };
+}
+
+const RUNNING_STALE_MS = 120_000;
+
+export class LiveProgressTracker {
+  #turns = new Map<string, LiveTurnState>();
+  #flushing = new Set<string>();
+
+  get(memberId: string): LiveTurnState | undefined {
+    return this.#turns.get(memberId);
+  }
+
+  hasActiveCard(memberId: string): boolean {
+    return Boolean(this.#turns.get(memberId)?.cardMessageId);
+  }
+
+  isRunning(memberId: string, now = Date.now()): boolean {
+    const state = this.#turns.get(memberId);
+    if (!state || state.interrupted) return false;
+    if (state.phase !== 'thinking' && state.phase !== 'running_tool') return false;
+    return now - state.lastActivityAt < RUNNING_STALE_MS;
+  }
+
+  markInterrupted(memberId: string): void {
+    const state = this.#turns.get(memberId);
+    if (state) {
+      state.interrupted = true;
+    }
+  }
+
+  beginTurn(
+    memberId: string,
+    opts: { active: boolean; viaReaction?: boolean; prompt?: OutboundReplyRef },
+  ): LiveTurnState {
+    const now = Date.now();
+    const state: LiveTurnState = {
+      memberId,
+      phase: 'thinking',
+      items: [],
+      totalSteps: 0,
+      startedAt: now,
+      lastActivityAt: now,
+      active: opts.active,
+      viaReaction: opts.viaReaction ?? false,
+      prompt: opts.prompt,
+      dirty: opts.active,
+    };
+    this.#turns.set(memberId, state);
+    return state;
+  }
+
+  ensureTurn(
+    memberId: string,
+    opts: { active: boolean; viaReaction?: boolean; prompt?: OutboundReplyRef },
+  ): LiveTurnState {
+    const existing = this.#turns.get(memberId);
+    if (existing) {
+      if (opts.prompt && !existing.prompt) {
+        existing.prompt = opts.prompt;
+        if (existing.active) existing.dirty = true;
+      }
+      return existing;
+    }
+    return this.beginTurn(memberId, opts);
+  }
+
+  setPrompt(memberId: string, prompt: OutboundReplyRef): void {
+    const state = this.#turns.get(memberId);
+    if (!state) return;
+    state.prompt = prompt;
+    if (state.active) state.dirty = true;
+  }
+
+  setWatching(memberId: string, watching: boolean): LiveTurnState | undefined {
+    if (watching) {
+      const state = this.ensureTurn(memberId, { active: true, viaReaction: true });
+      state.active = true;
+      state.viaReaction = true;
+      if (state.phase === 'paused') {
+        const hasRunning = state.items.some((i) => i.kind === 'tool' && i.status === 'running');
+        state.phase = hasRunning ? 'running_tool' : 'thinking';
+      }
+      state.dirty = true;
+      return state;
+    }
+
+    const state = this.#turns.get(memberId);
+    if (!state) return undefined;
+    state.active = false;
+    if (state.cardMessageId) {
+      state.phase = 'paused';
+      state.dirty = true;
+    }
+    return state;
+  }
+
+  markThinking(
+    memberId: string,
+    defaultActive: boolean,
+    prompt?: OutboundReplyRef,
+  ): LiveTurnState {
+    const state = this.ensureTurn(memberId, { active: defaultActive, prompt });
+    state.lastActivityAt = Date.now();
+    state.interrupted = false;
+    if (state.phase !== 'paused') {
+      state.phase = 'thinking';
+      if (state.active) state.dirty = true;
+    }
+    return state;
+  }
+
+  recordEntries(
+    memberId: string,
+    entries: ChatEntry[],
+    defaultActive: boolean,
+    prompt?: OutboundReplyRef,
+  ): LiveTurnState | undefined {
+    let touched = false;
+    let state = this.#turns.get(memberId);
+
+    for (const entry of entries) {
+      if (entry.role === 'thinking') {
+        state ??= this.beginTurn(memberId, { active: defaultActive, prompt });
+        const text = clip(entry.text, 140);
+        if (!text) continue;
+        const prev = state.items[state.items.length - 1];
+        if (prev?.kind === 'thinking' && prev.text === text) continue;
+        state.items.push({ kind: 'thinking', text });
+        state.totalSteps++;
+        if (state.phase !== 'paused') state.phase = 'thinking';
+        touched = true;
+      } else if (entry.role === 'assistant' && entry.isFinal === false) {
+        state ??= this.beginTurn(memberId, { active: defaultActive, prompt });
+        const text = clip(entry.text, 180);
+        if (!text) continue;
+        state.items.push({ kind: 'say', text });
+        state.totalSteps++;
+        touched = true;
+      } else if (entry.role === 'tool') {
+        state ??= this.beginTurn(memberId, { active: defaultActive, prompt });
+        const label = clip(entry.toolLabel || entry.text, 100);
+        if (!label) continue;
+        state.items.push({ kind: 'tool', label, status: 'running' });
+        state.totalSteps++;
+        if (state.phase !== 'paused') state.phase = 'running_tool';
+        touched = true;
+      } else if (entry.role === 'tool_result') {
+        if (!state) continue;
+        const pendingTool = state.items.find(
+          (i): i is Extract<LiveStepItem, { kind: 'tool' }> =>
+            i.kind === 'tool' && i.status === 'running',
+        );
+        if (pendingTool) {
+          pendingTool.status = entry.isError ? 'error' : 'ok';
+          pendingTool.result = clip(entry.text, 100);
+        }
+        const stillRunning = state.items.some((i) => i.kind === 'tool' && i.status === 'running');
+        if (!stillRunning && state.phase !== 'paused') {
+          state.phase = 'thinking';
+        }
+        touched = true;
+      }
+    }
+
+    if (state && touched) {
+      state.lastActivityAt = Date.now();
+      state.interrupted = false;
+      if (prompt && !state.prompt) state.prompt = prompt;
+      if (state.items.length > MAX_VISIBLE_ITEMS * 2) {
+        state.items = state.items.slice(-MAX_VISIBLE_ITEMS);
+      }
+      if (state.active) state.dirty = true;
+    }
+    return state;
+  }
+
+  /** 将当前实况卡片同步到 IM 平台（串行防重发，支持首次 postAs + 后续原地 editAs）。 */
+  async flush(
+    member: Member,
+    io: {
+      postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
+      editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;
+      recordMessages(memberId: string, ids: string[]): void;
+    },
+  ): Promise<void> {
+    const state = this.#turns.get(member.id);
+    if (!state || !state.dirty) return;
+    if (!state.active && !state.cardMessageId) {
+      state.dirty = false;
+      return;
+    }
+    if (this.#flushing.has(member.id)) return;
+
+    this.#flushing.add(member.id);
+    try {
+      while (true) {
+        const cur = this.#turns.get(member.id);
+        if (!cur || !cur.dirty) break;
+        if (!cur.active && !cur.cardMessageId) {
+          cur.dirty = false;
+          break;
+        }
+        cur.dirty = false;
+        const msg = renderLiveCard(cur, member.roleColor || 0x58a6ff);
+        if (cur.cardMessageId && io.editAs) {
+          const ok = await io.editAs(member, cur.cardMessageId, msg);
+          if (ok) continue;
+        }
+        if (!cur.cardMessageId) {
+          const ids = await io.postAs(member, msg);
+          if (ids[0]) {
+            cur.cardMessageId = ids[0];
+            io.recordMessages(member.id, ids);
+          }
+        }
+      }
+    } finally {
+      this.#flushing.delete(member.id);
+    }
+  }
+
+  /** 结束本轮：若曾展示过实况卡片，原地定格为「已完成/出错」，随后清理本轮状态。 */
+  async finishTurn(
+    member: Member,
+    outcome: 'done' | 'error',
+    io: {
+      postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
+      editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;
+      recordMessages(memberId: string, ids: string[]): void;
+    },
+  ): Promise<void> {
+    const state = this.#turns.get(member.id);
+    if (!state) return;
+
+    for (const item of state.items) {
+      if (item.kind === 'tool' && item.status === 'running') {
+        item.status = outcome === 'error' ? 'error' : 'ok';
+      }
+    }
+    state.phase = outcome;
+
+    if (state.cardMessageId) {
+      state.dirty = true;
+      await this.flush(member, io);
+    }
+    this.#turns.delete(member.id);
+  }
+
+  clear(memberId: string): void {
+    this.#turns.delete(memberId);
+  }
+}

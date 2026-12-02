@@ -1,0 +1,336 @@
+/**
+ * IM / 聊天平台传输适配器契约。
+ *
+ * 铁律：src/core/ 绝不 import discord.js 等具体平台 SDK，
+ * 未来切换或扩展 Slack / Mattermost 只需在 src/transports/<name>/ 实现本接口。
+ */
+
+import type {
+  ModelStateSnapshot,
+  PromptQuestion,
+  ProviderShortcut,
+} from '../providers/types.ts';
+
+export type MemberScope = 'group' | 'solo';
+export type NotifyMode = 'reply' | 'verbose' | 'quiet';
+
+export type Member = {
+  id: string;
+  alias: string;
+  providerId: string;
+  displayName: string;
+  emoji: string;
+  roleColor: number;
+  avatarUrl?: string;
+  scope: MemberScope;
+  notifyMode: NotifyMode;
+  task?: string;
+  /** 所属集群节点 ID：缺省表示主 Hub 本机，远端节点为节点名（如 'mbp'） */
+  nodeId?: string;
+  paneId: string;
+  panePid: number;
+  paneTty: string;
+  paneDisplay: string;
+  cwd: string;
+  sessionId?: string;
+  transcriptPath?: string;
+  /** 平台侧身份凭证：群聊为临时 Role ID，单聊为专属独立频道或子区 ID */
+  roleId?: string;
+  threadId?: string;
+  /** 单聊房间形态：'channel' 为独立文字频道（退场自动删除），'thread' 为子区（缺管理频道权限时自动降级） */
+  soloRoomKind?: 'channel' | 'thread';
+  joinMessageId?: string;
+  /** 最近一轮触发本小弟响应的老大原消息引用（持久化防重启或半路唤醒丢失） */
+  lastPrompt?: OutboundReplyRef;
+  joinedAt: string;
+  lastActiveAt: string;
+};
+
+export type OutboundFile = {
+  /** 二选一：本机磁盘文件路径，或内存内容 */
+  path?: string;
+  content?: string | Buffer;
+  name: string;
+};
+
+export type OutboundStyle = 'reply' | 'user_echo' | 'tool' | 'system' | 'error';
+
+export type QuestionPromptPayload = {
+  askId: string;
+  questions: PromptQuestion[];
+  /** 每题当前已选中的选项索引（0-based） */
+  selections: Record<number, number[]>;
+  status: 'pending' | 'submitted' | 'resolved_terminal' | 'cancelled';
+  /** 提交或自定义回复的摘要文案 */
+  summaryText?: string;
+};
+
+export type OutboundReplyRef = {
+  /** 触发本轮进展/答复的老大原始消息内容 */
+  text: string;
+  /** 消息来源：Discord 群/单聊、本地终端输入、或交互选择题回答 */
+  source: 'discord' | 'terminal' | 'question';
+  /** 仅来自 Discord 时存在：用于生成点击直达原消息的链接 */
+  channelId?: string;
+  messageId?: string;
+};
+
+export type OutboundMessage = {
+  text?: string;
+  /** 消息视觉样式：由传输层渲染成对应卡片配色与抬头，避免同群多条消息粘成一团 */
+  style?: OutboundStyle;
+  /** 可选卡片抬头（如「👤 我（终端输入）」「🟢 加入了作战室」） */
+  title?: string;
+  /** 可选卡片底部状态栏 */
+  footer?: string;
+  /** 可选覆盖卡片色条 */
+  accentColor?: number;
+  /** 可选：标记本条过程卡片或正式答复所响应的老大原消息 */
+  replyTo?: OutboundReplyRef;
+  /** 可选快捷按钮行为：live_controls = 实况卡片底部挂 [⏹️ Esc][🎮 遥控]；clear = 清空按钮 */
+  quickActions?: 'live_controls' | 'clear';
+  /** 可选：来自 ask_question / AskUserQuestion 的交互选择题卡片 */
+  questionPrompt?: QuestionPromptPayload;
+  /** 支持一次随消息发送最多 10 个图片/文件附件 */
+  files?: OutboundFile[];
+};
+
+export type InboundAttachment = {
+  name: string;
+  url: string;
+  contentType?: string;
+  isImage: boolean;
+  localPath?: string;
+};
+
+export type InboundMessage = {
+  userId: string;
+  channelId: string;
+  /** 若消息发在子区（Thread）中，这里为子区 ID；主群消息则 undefined */
+  threadId?: string;
+  messageId: string;
+  replyToMessageId?: string;
+  mentionedRoleIds: string[];
+  text: string;
+  attachments: InboundAttachment[];
+};
+
+export type InboundReaction = {
+  userId: string;
+  channelId: string;
+  messageId: string;
+  emoji: string;
+  added: boolean;
+};
+
+export type DiscoveredPane = {
+  /** 所属集群节点 ID（缺省为本机 Hub，远端如 'mbp'） */
+  nodeId?: string;
+  /** 节点展示名（如 'ffl' / 'mbp'） */
+  nodeLabel?: string;
+  paneId: string;
+  panePid: number;
+  paneTty: string;
+  session: string;
+  windowName: string;
+  display: string;
+  cwd: string;
+  providerId: string;
+  providerLabel: string;
+  emoji: string;
+  alreadyJoined: boolean;
+  memberId?: string;
+  memberAlias?: string;
+  memberScope?: MemberScope;
+};
+
+export type PaneContextPreview = {
+  pane: DiscoveredPane;
+  /** 若该 pane 已有明确绑定的原生会话，给出最近几轮对话摘要 */
+  recentTurns: { role: 'user' | 'assistant'; text: string }[];
+  /** 实时终端屏幕尾部内容（tmux capture-pane） */
+  screenTail: string;
+};
+
+export type MemberKeysView = {
+  member: Member;
+  shortcuts: readonly ProviderShortcut[];
+  screenTail: string;
+  modelState?: ModelStateSnapshot;
+};
+
+export type SendKeyResult =
+  | {
+      ok: true;
+      member: Member;
+      display: string;
+      description?: string;
+      shortcuts: readonly ProviderShortcut[];
+      screenTail: string;
+      modelState?: ModelStateSnapshot;
+    }
+  | { ok: false; error: string };
+
+export type SwitchModelResult =
+  | {
+      ok: true;
+      member: Member;
+      summary: string;
+      view: MemberKeysView;
+    }
+  | { ok: false; error: string };
+
+export type ClusterNodeSummary = {
+  nodeId: string;
+  online: boolean;
+  local?: boolean;
+};
+
+export type TmuxPaneView = {
+  paneId: string;
+  nodeId?: string;
+  nodeLabel: string;
+  session: string;
+  window: number;
+  windowName: string;
+  index: number;
+  fg: string;
+  cwd: string;
+  display: string;
+  alreadyJoined: boolean;
+  memberId?: string;
+  memberAlias?: string;
+};
+
+export type TmuxActionResult =
+  | { ok: true; pane: TmuxPaneView; screenTail?: string }
+  | { ok: false; error: string };
+
+export type TransportHandlers = {
+  onUserMessage(ev: InboundMessage): Promise<void>;
+  onReaction?(ev: InboundReaction): Promise<void>;
+  onJoinCommand(args: {
+    paneId: string;
+    nodeId?: string;
+    scope: MemberScope;
+    alias?: string;
+    task?: string;
+  }): Promise<string>;
+  onLeaveCommand(args: { target?: string; all?: boolean }): Promise<string>;
+  onRenameCommand(args: { target: string; newName: string }): Promise<string>;
+  onModeCommand(args: { target: string; mode: NotifyMode }): Promise<string>;
+  onHistoryCommand(args: { target: string; limit: number }): Promise<string>;
+  onAllCommand(args: { userId: string; text: string }): Promise<string>;
+  onDismissAction(memberId: string): Promise<string>;
+  getMemberKeysView(target: string): Promise<MemberKeysView | null>;
+  onSendKeyAction(args: {
+    target: string;
+    keySpec: string;
+    waitCaptureMs?: number;
+  }): Promise<SendKeyResult>;
+  onSwitchModelAction?(args: {
+    target: string;
+    familyId: string;
+  }): Promise<SwitchModelResult>;
+  onSwitchEffortAction?(args: {
+    target: string;
+    effort: string;
+  }): Promise<SwitchModelResult>;
+  getPendingQuestion?(askId: string): QuestionPromptPayload | null;
+  onQuestionSelect?(args: {
+    askId: string;
+    questionIndex: number;
+    optionIndices: number[];
+  }): Promise<
+    { ok: true; member: Member; prompt: QuestionPromptPayload } | { ok: false; error: string }
+  >;
+  onQuestionSubmit?(args: {
+    askId: string;
+    selections?: Record<number, number[]>;
+    note?: string;
+    customText?: string;
+    cancel?: boolean;
+  }): Promise<
+    { ok: true; member: Member; prompt: QuestionPromptPayload } | { ok: false; error: string }
+  >;
+  listDiscoverablePanes(): Promise<DiscoveredPane[]>;
+  peekPaneContext(paneId: string, nodeId?: string): Promise<PaneContextPreview | null>;
+  listActiveMembers(): Member[];
+  listClusterNodes?(): ClusterNodeSummary[];
+  listTmuxPanes?(nodeId?: string): Promise<TmuxPaneView[]>;
+  tmuxNewSession?(args: {
+    nodeId?: string;
+    name: string;
+    windowName?: string;
+    cwd?: string;
+    command?: string;
+    waitMs?: number;
+  }): Promise<TmuxActionResult>;
+  tmuxNewWindow?(args: {
+    nodeId?: string;
+    session: string;
+    windowName?: string;
+    cwd?: string;
+    command?: string;
+    waitMs?: number;
+  }): Promise<TmuxActionResult>;
+  tmuxRunCommand?(args: {
+    paneId: string;
+    nodeId?: string;
+    command: string;
+    waitMs?: number;
+  }): Promise<TmuxActionResult>;
+  tmuxCaptureScreen?(args: {
+    paneId: string;
+    nodeId?: string;
+    lines?: number;
+  }): Promise<TmuxActionResult>;
+  tmuxSendRawKey?(args: {
+    paneId: string;
+    nodeId?: string;
+    keys: string[];
+    waitMs?: number;
+  }): Promise<TmuxActionResult>;
+  tmuxKill?(args: {
+    nodeId?: string;
+    kind: 'pane' | 'session';
+    target: string;
+  }): Promise<{ ok: true; summary: string } | { ok: false; error: string }>;
+  getHealthSummary(): Promise<{
+    members: number;
+    panes: number;
+    uptimeSec: number;
+    nodes?: ClusterNodeSummary[];
+  }>;
+};
+
+export type AvatarAssetFile = {
+  /** 稳定标识（通常为不含扩展名的文件名，如 01-fedora-cyan） */
+  key: string;
+  /** 本机图片文件绝对路径 */
+  path: string;
+};
+
+export interface ChatTransport {
+  readonly id: string;
+  start(handlers: TransportHandlers): Promise<void>;
+  stop(): Promise<void>;
+  spawnPersona(member: Member): Promise<{
+    roleId?: string;
+    threadId?: string;
+    soloRoomKind?: 'channel' | 'thread';
+    joinMessageId?: string;
+  }>;
+  renamePersona(member: Member, oldAlias: string): Promise<string[]>;
+  dismissPersona(member: Member, reasonText: string): Promise<{ roleDeleted: boolean }>;
+  postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
+  /** 可选：原地编辑小弟发出的某条消息卡片（用于单张实时进展卡片滚动刷新） */
+  editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;
+  react(targetChannelOrThreadId: string, messageId: string, emoji: string): Promise<void>;
+  unreact?(targetChannelOrThreadId: string, messageId: string, emoji: string): Promise<void>;
+  replyNotice(targetChannelOrThreadId: string, messageId: string, text: string): Promise<void>;
+  /** 清理残留的孤儿临时 Role，返回已确认删除（或已不存在）的 roleId 列表 */
+  cleanupOrphanRoles(activeRoleIds: Set<string>, knownRoleIds: Set<string>): Promise<string[]>;
+  /** 可选：将本机头像库文件托管到平台 CDN，返回永久公网直链 */
+  syncAvatarAssets?(files: AvatarAssetFile[]): Promise<string[]>;
+}
