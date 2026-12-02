@@ -10,6 +10,13 @@ import { ancestorPids, snapshotProcesses } from './infra/process-tree.ts';
 import { isPaneId, listPanes } from './infra/tmux.ts';
 import { registerBuiltinProviders } from './providers/builtins.ts';
 import { listProviders } from './providers/registry.ts';
+import {
+  installService,
+  restartService,
+  statusService,
+  uninstallService,
+  type ServiceRole,
+} from './service.ts';
 import { runSetup } from './setup.ts';
 import type { Member, MemberScope, NotifyMode } from './transports/types.ts';
 
@@ -120,7 +127,8 @@ function usage(): void {
   carbon-don send <文件路径...> [--text <说明>] [--target <代号|%N>]   向 Discord 发送本地图片或文件
   carbon-don say [正文] [--file <路径>]... [--target <代号|%N>]        发文字或附带图片/文件
   carbon-don crew                          查看当前在场的小弟花名册
-  carbon-don setup [--node] [--provider <id>] [--uninstall]  安装/卸载 Hook、Skill 软链与 CLI 入口
+  carbon-don setup [--node] [--autostart] [--provider <id>] [--uninstall]  安装/卸载 Hook、Skill、CLI 与可选开机自启
+  carbon-don service <install|uninstall|status|restart> [--node|--hub]     管理 Linux systemd / macOS launchd 开机自启服务
   carbon-don doctor                        自检配置、本机 daemon/node 连通性与可发现的 tmux Agent
 `);
 }
@@ -152,6 +160,7 @@ async function main(): Promise<void> {
       uninstall: Boolean(flags.uninstall),
       providerId: strFlag(flags, 'provider'),
       node: Boolean(flags.node),
+      autostart: Boolean(flags.autostart || flags.service),
     });
     console.log(`env:    ${res.envAction} (${res.envPath})`);
     for (const h of res.hooks) {
@@ -161,6 +170,42 @@ async function main(): Promise<void> {
       console.log(`skill:  ${s.action} (${s.path})${s.note ? ` — ${s.note}` : ''}`);
     }
     console.log(`bin:    ${res.bin.action} (${res.bin.path})`);
+    if (res.service) {
+      const sv = res.service;
+      console.log(
+        `service: ${sv.action} (${sv.name} → ${sv.path})${sv.running ? ' [running]' : ''}${sv.note ? ` — ${sv.note}` : ''}`,
+      );
+    }
+    return;
+  }
+
+  if (cmd === 'service') {
+    const action = (positionals[0] || 'status').toLowerCase();
+    const explicitRole: ServiceRole | undefined = flags.node
+      ? 'node'
+      : flags.hub
+        ? 'hub'
+        : undefined;
+    let res;
+    if (action === 'install' || action === 'enable') {
+      res = installService({ role: explicitRole });
+    } else if (action === 'uninstall' || action === 'disable' || action === 'remove') {
+      res = uninstallService({ role: explicitRole });
+    } else if (action === 'restart') {
+      res = restartService({ role: explicitRole });
+    } else if (action === 'status') {
+      res = statusService({ role: explicitRole });
+    } else {
+      console.error(`❌ 未知 service 子命令：${action}（支持 install / uninstall / status / restart）`);
+      process.exit(1);
+    }
+    const state =
+      res.action === 'status'
+        ? `enabled=${res.enabled ? 'yes' : 'no'}, running=${res.running ? 'yes' : 'no'}`
+        : `${res.action}${res.running ? ' [running]' : ''}`;
+    console.log(
+      `service[${res.role}/${res.platform}]: ${res.name} — ${state}${res.path ? ` (${res.path})` : ''}${res.note ? ` — ${res.note}` : ''}`,
+    );
     return;
   }
 

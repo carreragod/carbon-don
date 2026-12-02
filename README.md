@@ -25,7 +25,7 @@
 
 ```bash
 # 方式 1：直接从 GitHub Release 一键全局安装（免登录 npm、免 git/SSH、开箱即用）
-npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.0/carbon-don-0.1.0.tgz
+npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.1/carbon-don-0.1.1.tgz
 
 # 方式 2：本地源码构建并打包安装
 git clone https://github.com/fingergohappy/carbon-don.git
@@ -41,12 +41,17 @@ npm pack && npm install -g ./carbon-don-*.tgz
 ### 1. 配置主控台（Hub 机器）
 
 ```bash
+# 基础初始化（生成 .env、安装 Hook 与 Skill）
 carbon-don setup
+
+# 同时配置开机自启（Linux systemd --user / macOS launchd）
+carbon-don setup --autostart
 ```
 
 `setup` 会自动完成：
 - 初始化 `~/.config/carbon-don/.env`（并自动生成随机 `HUB_SECRET`）
 - 将 Hook 脚本与 Skill 同步到 `~/.config/carbon-don/` 稳定路径，并幂等写入 Claude Code / `agy` 配置
+- 传 `--autostart` 时自动写入并启用系统开机自启服务（若 `.env` 尚未填写密钥，会先写入自启配置并提示填完后 `carbon-don service restart`）
 
 #### `.env` 与 `.env.local` 分层配置
 
@@ -69,7 +74,15 @@ carbon-don setup
 启动主控台并自检：
 
 ```bash
+# 前台调试运行
 carbon-don daemon
+
+# 或通过系统自启服务管理（Linux systemd --user / macOS launchd）
+carbon-don service install
+carbon-don service status
+carbon-don service restart
+carbon-don service uninstall
+
 # 另开终端检查状态
 carbon-don doctor
 ```
@@ -82,10 +95,10 @@ carbon-don doctor
    CLUSTER_HOST=100.64.0.10
    CLUSTER_PORT=7391
    ```
-2. 在第二台机器（如 macOS 笔记本 / Mac mini / 远端 Linux）上安装并初始化节点模式：
+2. 在第二台机器（如 macOS 笔记本 / Mac mini / 远端 Linux）上安装并初始化节点模式（可加 `--autostart` 一并配置开机自启）：
    ```bash
-   npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.0/carbon-don-0.1.0.tgz
-   carbon-don setup --node
+   npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.1/carbon-don-0.1.1.tgz
+   carbon-don setup --node --autostart
    ```
 3. 编辑 `~/.config/carbon-don/.env`（无需 Discord Token，只需填节点名、主 Hub WS 地址与共享密钥）：
    ```env
@@ -95,9 +108,14 @@ carbon-don doctor
    ```
 4. 启动工作节点：
    ```bash
+   # 若已通过 --autostart 配置开机自启，填完 .env 后直接加载/重启即可：
+   carbon-don service install --node
+   carbon-don service status --node
+
+   # 或前台调试运行：
    carbon-don node
    ```
-   （macOS 可配合 `launchd` LaunchAgent、Linux 可配合 `systemd --user` 实现开机自启与断网重连。）
+   （内置支持 macOS `launchd` LaunchAgent 与 Linux `systemd --user`，实现开机自启与断网重连。）
 
 ## Discord 常用指令
 

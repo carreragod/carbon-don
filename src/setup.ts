@@ -25,6 +25,12 @@ import { fileURLToPath } from 'node:url';
 import { resolveHomeDir } from './config.ts';
 import { listProviders } from './providers/registry.ts';
 import type { HookInstallReport } from './providers/types.ts';
+import {
+  installService,
+  uninstallService,
+  type ServiceExec,
+  type ServiceReport,
+} from './service.ts';
 
 export type SkillLinkReport = {
   path: string;
@@ -38,6 +44,7 @@ export type SetupResult = {
   hooks: HookInstallReport[];
   skills: SkillLinkReport[];
   bin: { path: string; action: 'installed' | 'removed' | 'unchanged' };
+  service?: ServiceReport;
 };
 
 export function repoRoot(): string {
@@ -225,7 +232,14 @@ export function manageSkillLinks(
 }
 
 export function runSetup(
-  opts: { uninstall?: boolean; providerId?: string; node?: boolean; env?: NodeJS.ProcessEnv } = {},
+  opts: {
+    uninstall?: boolean;
+    providerId?: string;
+    node?: boolean;
+    autostart?: boolean;
+    env?: NodeJS.ProcessEnv;
+    serviceExec?: ServiceExec;
+  } = {},
 ): SetupResult {
   const env = opts.env ?? process.env;
   const uninstall = Boolean(opts.uninstall);
@@ -252,6 +266,16 @@ export function runSetup(
   const skillDirs = providers.flatMap((p) => p.globalSkillDirs?.(env) ?? []);
   const skills = manageSkillLinks(skillSrc, skillDirs, uninstall);
   const bin = manageBinWrapper(root, env, uninstall);
+
+  let service: ServiceReport | undefined;
+  const role = opts.node ? 'node' : 'hub';
+  if (uninstall) {
+    const removed = uninstallService({ role, env, rootDir: root, exec: opts.serviceExec });
+    if (removed.action !== 'unchanged') service = removed;
+  } else if (opts.autostart) {
+    service = installService({ role, env, rootDir: root, exec: opts.serviceExec });
+  }
+
   staged.cleanup();
 
   return {
@@ -260,5 +284,6 @@ export function runSetup(
     hooks,
     skills,
     bin,
+    ...(service ? { service } : {}),
   };
 }
