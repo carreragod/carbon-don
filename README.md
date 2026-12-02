@@ -27,6 +27,9 @@
 # 方式 1：直接从 GitHub Release 一键全局安装（免登录 npm、免 git/SSH、开箱即用）
 npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.1/carbon-don-0.1.1.tgz
 
+# 或安装 main 分支最新自动构建包（每次 push main 由 GitHub Actions 自动测试并打包）：
+npm install -g https://github.com/fingergohappy/carbon-don/releases/download/nightly/carbon-don-nightly.tgz
+
 # 方式 2：本地源码构建并打包安装
 git clone https://github.com/fingergohappy/carbon-don.git
 cd carbon-don
