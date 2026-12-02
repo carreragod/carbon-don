@@ -42,7 +42,7 @@
     "daemon": "node src/main.ts",
     "cli": "node src/cli.ts",
     "build": "tsc -p tsconfig.build.json && node -e \"import('node:fs').then(fs=>{fs.chmodSync('dist/cli.js',0o755);fs.chmodSync('dist/main.js',0o755);})\"",
-    "prepare": "npm run build",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test 'test/**/*.test.ts'",
     "check": "npm run typecheck && npm test"

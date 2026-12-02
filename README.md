@@ -24,8 +24,8 @@
 ## 安装（支持 GitHub 一键安装，无需 npm 账号）
 
 ```bash
-# 方式 1：直接从 GitHub 一键全局安装（自动构建 dist/）
-npm install -g github:fingergohappy/carbon-don
+# 方式 1：直接从 GitHub Release 一键全局安装（免登录 npm、免 git/SSH、开箱即用）
+npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.0/carbon-don-0.1.0.tgz
 
 # 方式 2：本地源码构建并打包安装
 git clone https://github.com/fingergohappy/carbon-don.git
@@ -84,7 +84,7 @@ carbon-don doctor
    ```
 2. 在第二台机器（如 macOS 笔记本 / Mac mini / 远端 Linux）上安装并初始化节点模式：
    ```bash
-   npm install -g github:fingergohappy/carbon-don
+   npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.0/carbon-don-0.1.0.tgz
    carbon-don setup --node
    ```
 3. 编辑 `~/.config/carbon-don/.env`（无需 Discord Token，只需填节点名、主 Hub WS 地址与共享密钥）：
