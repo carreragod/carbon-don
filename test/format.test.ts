@@ -546,36 +546,36 @@ describe('Discord Format', () => {
     // 独立单聊频道命名与 topic 格式
     assert.equal(
       formatSoloChannelName({ emoji: '🔵', alias: 'iOS App', nodeId: 'mbp' }),
-      '🔵-mbp-ios-app',
+      'mbp-ios-app-🔵',
     );
     assert.equal(
       formatSoloChannelName({ emoji: '🔵', alias: 'mbp-ios', nodeId: 'mbp' }),
-      '🔵-mbp-ios',
+      'mbp-ios-🔵',
     );
-    assert.equal(formatSoloChannelName({ emoji: '🟠', alias: '小助手' }), '🟠-小助手');
+    assert.equal(formatSoloChannelName({ emoji: '🟠', alias: '小助手' }), '小助手-🟠');
     assert.equal(
       formatSoloChannelName({ emoji: '🟣', alias: 'sprint11' }, 'ffl'),
-      '🟣-ffl-sprint11',
+      'ffl-sprint11-🟣',
     );
     assert.equal(
       formatSoloChannelName({ emoji: '🟠', alias: '微信基米' }, 'ffl'),
-      '🟠-ffl-微信基米',
+      'ffl-微信基米-🟠',
     );
     assert.equal(
       formatSoloChannelName({ emoji: '🔵', alias: 'iOS App', nodeId: 'mbp' }, 'ffl'),
-      '🔵-mbp-ios-app',
+      'mbp-ios-app-🔵',
     );
     assert.equal(
       formatSoloChannelName({ emoji: '🔵', alias: 'ffl-app' }, 'ffl'),
-      '🔵-ffl-app',
+      'ffl-app-🔵',
     );
     assert.equal(
       formatSoloThreadName({ emoji: '🟣', alias: 'sprint11' }, 'ffl'),
-      '🟣 ffl · sprint11',
+      'ffl · sprint11 🟣',
     );
     assert.equal(
       formatSoloThreadName({ emoji: '🔵', alias: 'ios', nodeId: 'mbp' }, 'ffl'),
-      '🔵 mbp · ios',
+      'mbp · ios 🔵',
     );
     assert.ok(
       formatSoloChannelTopic({

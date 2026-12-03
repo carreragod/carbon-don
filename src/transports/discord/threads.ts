@@ -18,7 +18,7 @@ const log = logger('discord:threads');
 
 export const SOLO_CATEGORY_NAME = '💬 单聊';
 
-/** 构造符合 Discord 频道命名规范的独立单聊频道名（如 `🔵-mbp-ios`、`🟣-ffl-sprint11`）。 */
+/** 构造符合 Discord 频道命名规范的独立单聊频道名（如 `mbp-ios-💻`、`ffl-sprint11-🌻`）。 */
 export function formatSoloChannelName(
   member: Pick<Member, 'emoji' | 'alias' | 'nodeId'>,
   defaultNodeName?: string,
@@ -40,10 +40,12 @@ export function formatSoloChannelName(
     nodeLower && !cleanAlias.startsWith(`${nodeLower}-`) && cleanAlias !== nodeLower
       ? `${nodeLower}-`
       : '';
-  return `${member.emoji}-${nodePrefix}${cleanAlias || 'agent'}`.slice(0, 96);
+  const suffix = `-${member.emoji}`;
+  const base = `${nodePrefix}${cleanAlias || 'agent'}`;
+  return `${base.slice(0, Math.max(1, 96 - suffix.length))}${suffix}`;
 }
 
-/** 构造降级单聊子区（Thread）名（带节点/主机名前缀）。 */
+/** 构造降级单聊子区（Thread）名（带节点/主机名前缀，emoji 置尾）。 */
 export function formatSoloThreadName(
   member: Pick<Member, 'emoji' | 'alias' | 'nodeId'>,
   defaultNodeName?: string,
@@ -56,7 +58,8 @@ export function formatSoloThreadName(
       alias.toLowerCase().startsWith(`${node.toLowerCase()}-`) ||
       alias.toLowerCase().startsWith(`${node.toLowerCase()} `));
   const label = node && !hasPrefix ? `${node} · ${alias}` : alias;
-  return `${member.emoji} ${label}`.slice(0, 100);
+  const suffix = ` ${member.emoji}`;
+  return `${label.slice(0, Math.max(1, 100 - suffix.length))}${suffix}`;
 }
 
 export function formatSoloChannelTopic(
