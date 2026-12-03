@@ -2,8 +2,10 @@
 /**
  * carbon-don 常驻 daemon 入口：连接 Discord Gateway + 本地控制面 + Hook Ingress + 镜像与巡检。
  */
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { ClusterHubServer } from './cluster/hub-bridge.ts';
+import { sanitizeNodeName } from './cluster/protocol.ts';
 import { assertDaemonConfig, loadConfig } from './config.ts';
 import { CarbonDonHub } from './core/hub.ts';
 import { startHubHttpServer } from './core/hub-http.ts';
@@ -19,6 +21,7 @@ export async function runDaemon(): Promise<void> {
   const cfg = loadConfig();
   assertDaemonConfig(cfg);
 
+  const localNodeName = sanitizeNodeName(cfg.nodeName || hostname().split('.')[0] || 'local');
   const registry = new MemberRegistry(join(cfg.homeDir, 'state.json'));
   const transport = new DiscordTransport({
     token: cfg.discordBotToken,
@@ -26,6 +29,7 @@ export async function runDaemon(): Promise<void> {
     channelId: cfg.discordChannelId,
     allowedUsers: cfg.allowedUsers,
     homeDir: cfg.homeDir,
+    nodeName: localNodeName,
   });
 
   const hub = new CarbonDonHub({

@@ -25,7 +25,11 @@ import {
   formatWebhookUsername,
   splitDiscordMessage,
 } from '../src/transports/discord/format.ts';
-import { formatSoloChannelName, formatSoloChannelTopic } from '../src/transports/discord/threads.ts';
+import {
+  formatSoloChannelName,
+  formatSoloChannelTopic,
+  formatSoloThreadName,
+} from '../src/transports/discord/threads.ts';
 import { formatReplyQuoteBanner, resolveOutboundComponents } from '../src/transports/discord/webhook.ts';
 
 describe('Discord Format', () => {
@@ -544,6 +548,30 @@ describe('Discord Format', () => {
       '🔵-mbp-ios',
     );
     assert.equal(formatSoloChannelName({ emoji: '🟠', alias: '小助手' }), '🟠-小助手');
+    assert.equal(
+      formatSoloChannelName({ emoji: '🟣', alias: 'sprint11' }, 'ffl'),
+      '🟣-ffl-sprint11',
+    );
+    assert.equal(
+      formatSoloChannelName({ emoji: '🟠', alias: '微信基米' }, 'ffl'),
+      '🟠-ffl-微信基米',
+    );
+    assert.equal(
+      formatSoloChannelName({ emoji: '🔵', alias: 'iOS App', nodeId: 'mbp' }, 'ffl'),
+      '🔵-mbp-ios-app',
+    );
+    assert.equal(
+      formatSoloChannelName({ emoji: '🔵', alias: 'ffl-app' }, 'ffl'),
+      '🔵-ffl-app',
+    );
+    assert.equal(
+      formatSoloThreadName({ emoji: '🟣', alias: 'sprint11' }, 'ffl'),
+      '🟣 ffl · sprint11',
+    );
+    assert.equal(
+      formatSoloThreadName({ emoji: '🔵', alias: 'ios', nodeId: 'mbp' }, 'ffl'),
+      '🔵 mbp · ios',
+    );
     assert.ok(
       formatSoloChannelTopic({
         displayName: 'agy',

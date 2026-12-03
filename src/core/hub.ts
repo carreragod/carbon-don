@@ -1285,6 +1285,9 @@ export class CarbonDonHub {
       if (needsRefresh) {
         this.registry.patch(m.id, { avatarUrl: this.#pickAvatar(m.providerId) });
       }
+      if (m.scope === 'solo' && m.threadId) {
+        await this.#transport.syncSoloRoomName?.(m).catch(() => {});
+      }
     }
     this.watcher.kick();
   }

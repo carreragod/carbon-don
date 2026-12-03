@@ -390,6 +390,8 @@ export interface ChatTransport {
     oldMember: Member,
     newMember: Member,
   ): Promise<{ roleDeleted: boolean; soloChannelDeleted?: boolean }>;
+  /** 可选：对账并同步单聊频道/子区名称（补齐本机主机名前缀，已一致时零 API 调用）。 */
+  syncSoloRoomName?(member: Member): Promise<void>;
   /** 可选：返回主群频道 ID（供跨房跳转提示渲染 <#channelId> 链接）。 */
   getMainChannelId?(): string;
   postAs(member: Member, msg: OutboundMessage): Promise<string[]>;

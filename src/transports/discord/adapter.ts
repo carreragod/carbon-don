@@ -20,7 +20,12 @@ import {
   type Webhook,
 } from 'discord.js';
 import { Agent as UndiciAgent, request as undiciRequest } from 'undici';
-import { encodePaneRef, paneStorageKey, parsePaneRef } from '../../cluster/protocol.ts';
+import {
+  encodePaneRef,
+  paneStorageKey,
+  parsePaneRef,
+  sanitizeNodeName,
+} from '../../cluster/protocol.ts';
 import { listLocalProviderIcons } from '../../core/avatars.ts';
 import { isImageFile, pruneOldInboxMedia, saveInboundAttachment } from '../../core/media.ts';
 import { logger } from '../../infra/logger.ts';
@@ -146,6 +151,7 @@ export type DiscordAdapterOptions = {
   channelId: string;
   allowedUsers: string[];
   homeDir: string;
+  nodeName?: string;
 };
 
 async function downloadAttachment(
@@ -170,6 +176,7 @@ async function downloadAttachment(
 export class DiscordTransport implements ChatTransport {
   readonly id = 'discord';
   #opts: DiscordAdapterOptions;
+  #localNodeName?: string;
   #restAgent: UndiciAgent;
   #keepAliveTimer?: NodeJS.Timeout;
   #client: Client;
@@ -224,6 +231,7 @@ export class DiscordTransport implements ChatTransport {
 
   constructor(opts: DiscordAdapterOptions) {
     this.#opts = opts;
+    this.#localNodeName = opts.nodeName?.trim() ? sanitizeNodeName(opts.nodeName) : undefined;
     this.#allowedUsers = new Set(opts.allowedUsers);
     // 代理/TUN 环境下冷建连 TLS 到 discord.com 需 1.5~2.7s，容易触发 Discord 3 秒交互超时（10062）；
     // 拉长 keep-alive 并在空闲时保活同一连接池，使交互响应稳定保持在 ~250ms。
@@ -401,7 +409,7 @@ export class DiscordTransport implements ChatTransport {
     let soloRoomKind: 'channel' | 'thread' | undefined;
 
     if (member.scope === 'solo') {
-      const soloChannel = await createSoloChannel(guild, member);
+      const soloChannel = await createSoloChannel(guild, member, this.#localNodeName);
       if (soloChannel && this.#client.user) {
         try {
           webhook = await ensureAppWebhook(soloChannel, this.#client.user.id);
@@ -418,7 +426,7 @@ export class DiscordTransport implements ChatTransport {
         }
       }
       if (!threadId) {
-        threadId = await createSoloThread(channel, member);
+        threadId = await createSoloThread(channel, member, this.#localNodeName);
         soloRoomKind = 'thread';
       }
     } else {
@@ -444,7 +452,8 @@ export class DiscordTransport implements ChatTransport {
       );
     }
 
-    const nodeTag = member.nodeId ? ` (${member.nodeId})` : '';
+    const effectiveNode = member.nodeId || this.#localNodeName;
+    const nodeTag = effectiveNode ? ` (${effectiveNode})` : '';
     const title =
       opts?.switchedFrom === 'group' && member.scope === 'solo'
         ? `💬 已转入专属单聊 · ${member.displayName}${nodeTag}`
@@ -473,9 +482,9 @@ export class DiscordTransport implements ChatTransport {
 
     if (member.scope === 'solo') {
       if (member.soloRoomKind === 'channel') {
-        await renameSoloChannel(guild, member.threadId, member);
+        await renameSoloChannel(guild, member.threadId, member, this.#localNodeName);
       } else {
-        await renameSoloThread(guild, member.threadId, member);
+        await renameSoloThread(guild, member.threadId, member, this.#localNodeName);
       }
     } else {
       await renameMemberRole(guild, member.roleId, member.alias);
@@ -656,6 +665,16 @@ export class DiscordTransport implements ChatTransport {
       });
     } catch (err) {
       log.warn('回复提示失败', { messageId, err: String(err) });
+    }
+  }
+
+  async syncSoloRoomName(member: Member): Promise<void> {
+    if (member.scope !== 'solo' || !member.threadId) return;
+    const guild = this.#requireGuild();
+    if (member.soloRoomKind === 'channel') {
+      await renameSoloChannel(guild, member.threadId, member, this.#localNodeName);
+    } else {
+      await renameSoloThread(guild, member.threadId, member, this.#localNodeName);
     }
   }
 

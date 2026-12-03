@@ -18,9 +18,10 @@ const log = logger('discord:threads');
 
 export const SOLO_CATEGORY_NAME = '💬 单聊';
 
-/** 构造符合 Discord 频道命名规范的独立单聊频道名（如 `🔵-laptop-ios`、`🟠-claude`）。 */
+/** 构造符合 Discord 频道命名规范的独立单聊频道名（如 `🔵-mbp-ios`、`🟣-ffl-sprint11`）。 */
 export function formatSoloChannelName(
   member: Pick<Member, 'emoji' | 'alias' | 'nodeId'>,
+  defaultNodeName?: string,
 ): string {
   const cleanAlias = member.alias
     .trim()
@@ -29,12 +30,33 @@ export function formatSoloChannelName(
     .replace(/[^\p{L}\p{N}_-]/gu, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
-  const nodeLower = member.nodeId?.trim().toLowerCase();
+  const rawNode = (member.nodeId?.trim() || defaultNodeName?.trim() || '').toLowerCase();
+  const nodeLower = rawNode
+    .replace(/\s+/g, '-')
+    .replace(/[^\p{L}\p{N}_-]/gu, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
   const nodePrefix =
     nodeLower && !cleanAlias.startsWith(`${nodeLower}-`) && cleanAlias !== nodeLower
       ? `${nodeLower}-`
       : '';
   return `${member.emoji}-${nodePrefix}${cleanAlias || 'agent'}`.slice(0, 96);
+}
+
+/** 构造降级单聊子区（Thread）名（带节点/主机名前缀）。 */
+export function formatSoloThreadName(
+  member: Pick<Member, 'emoji' | 'alias' | 'nodeId'>,
+  defaultNodeName?: string,
+): string {
+  const node = member.nodeId?.trim() || defaultNodeName?.trim() || '';
+  const alias = member.alias.trim() || 'agent';
+  const hasPrefix =
+    Boolean(node) &&
+    (alias.toLowerCase() === node.toLowerCase() ||
+      alias.toLowerCase().startsWith(`${node.toLowerCase()}-`) ||
+      alias.toLowerCase().startsWith(`${node.toLowerCase()} `));
+  const label = node && !hasPrefix ? `${node} · ${alias}` : alias;
+  return `${member.emoji} ${label}`.slice(0, 100);
 }
 
 export function formatSoloChannelTopic(
@@ -81,6 +103,7 @@ async function ensureSoloCategory(guild: Guild): Promise<CategoryChannel | null>
 export async function createSoloChannel(
   guild: Guild,
   member: Member,
+  defaultNodeName?: string,
 ): Promise<TextChannel | null> {
   if (!(await hasManageChannelsPerm(guild))) {
     log.info('Bot 暂未拥有 ManageChannels 权限，单聊自动降级为子区（开启管理频道权限后自动升级为独立频道）', {
@@ -92,7 +115,7 @@ export async function createSoloChannel(
   const category = await ensureSoloCategory(guild);
   try {
     const ch = await guild.channels.create({
-      name: formatSoloChannelName(member),
+      name: formatSoloChannelName(member, defaultNodeName),
       type: ChannelType.GuildText,
       parent: category?.id,
       topic: formatSoloChannelTopic(member),
@@ -109,14 +132,18 @@ export async function renameSoloChannel(
   guild: Guild,
   channelId: string | undefined,
   member: Member,
+  defaultNodeName?: string,
 ): Promise<void> {
   if (!channelId) return;
   try {
     const ch = await guild.channels.fetch(channelId);
     if (ch && ch.type === ChannelType.GuildText) {
+      const nextName = formatSoloChannelName(member, defaultNodeName);
+      const nextTopic = formatSoloChannelTopic(member);
+      if (ch.name === nextName && (ch.topic ?? '') === nextTopic) return;
       await ch.edit({
-        name: formatSoloChannelName(member),
-        topic: formatSoloChannelTopic(member),
+        name: nextName,
+        topic: nextTopic,
         reason: 'carbon-don member renamed',
       });
     }
@@ -167,8 +194,12 @@ export async function cleanupOrphanSoloChannels(
   return resolved;
 }
 
-export async function createSoloThread(channel: TextChannel, member: Member): Promise<string> {
-  const name = `${member.emoji} ${member.alias}`.slice(0, 100);
+export async function createSoloThread(
+  channel: TextChannel,
+  member: Member,
+  defaultNodeName?: string,
+): Promise<string> {
+  const name = formatSoloThreadName(member, defaultNodeName);
   const thread = await channel.threads.create({
     name,
     type: ChannelType.PublicThread,
@@ -182,12 +213,15 @@ export async function renameSoloThread(
   guild: Guild,
   threadId: string | undefined,
   member: Member,
+  defaultNodeName?: string,
 ): Promise<void> {
   if (!threadId) return;
   try {
     const ch = await guild.channels.fetch(threadId);
     if (ch && ch.isThread()) {
-      await ch.setName(`${member.emoji} ${member.alias}`.slice(0, 100), 'carbon-don member renamed');
+      const nextName = formatSoloThreadName(member, defaultNodeName);
+      if (ch.name === nextName) return;
+      await ch.setName(nextName, 'carbon-don member renamed');
     }
   } catch (err) {
     log.warn('更新单聊子区名称失败', { threadId, alias: member.alias, err: String(err) });
