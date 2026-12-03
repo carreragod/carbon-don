@@ -692,7 +692,9 @@ describe('Discord Format', () => {
     assert.match(desc, /再看下拓扑图/);
     assert.match(desc, /https:\/\/discord\.com\/channels\/g_1\/ch_1\/msg_1/);
     const serialized = JSON.stringify(panel.components.map((r) => r.toJSON()));
+    assert.ok(serialized.includes('cd:q:send_enter:m_1:q_1'));
     assert.ok(serialized.includes('cd:q:send_now:m_1:q_1'));
+    assert.ok(serialized.includes('Alt+M 立即发 #1'));
     assert.ok(serialized.includes('cd:q:clear:m_1'));
     assert.ok(serialized.includes('cd:q:cancel:m_1:q_1'));
     assert.ok(serialized.includes('cd:q:cancel:m_1:q_2'));
@@ -823,13 +825,34 @@ describe('Discord Format', () => {
       { text: '普通答复' },
       { style: 'error' as const, text: '报错' },
       { style: 'user_echo' as const, text: '终端输入' },
-      { style: 'tool' as const, text: '实时进展', quickActions: 'live_controls' as const, queuedCount: 1 },
     ]) {
       const rows = resolveOutboundComponents(grpMember, msg);
       assert.ok(rows?.length === 1);
       const serialized = JSON.stringify(rows[0]!.toJSON());
       assert.ok(serialized.includes('cd:scope:s:m_g'), `expected solo button for ${JSON.stringify(msg)}`);
     }
+
+    // 实况进展卡有排队消息时，自动在第二行挂 [📨 输进终端 #1] 与 [⚡ Alt+M 立即发 #1]
+    const liveWithQueue = resolveOutboundComponents(grpMember, {
+      style: 'tool',
+      text: '实时进展',
+      quickActions: 'live_controls',
+      queuedCount: 1,
+    });
+    assert.equal(liveWithQueue?.length, 2);
+    assert.ok(JSON.stringify(liveWithQueue![0]!.toJSON()).includes('cd:scope:s:m_g'));
+    const liveRow2 = JSON.stringify(liveWithQueue![1]!.toJSON());
+    assert.ok(liveRow2.includes('cd:live:qact:send_enter:m_g'));
+    assert.ok(liveRow2.includes('cd:live:qact:send_now:m_g'));
+    assert.ok(liveRow2.includes('Alt+M 立即发 #1'));
+
+    const liveNoQueue = resolveOutboundComponents(grpMember, {
+      style: 'tool',
+      text: '实时进展',
+      quickActions: 'live_controls',
+      queuedCount: 0,
+    });
+    assert.equal(liveNoQueue?.length, 1);
 
     assert.equal(resolveOutboundComponents(grpMember, { style: 'system', text: '已退出' }), undefined);
     assert.equal(resolveOutboundComponents(grpMember, { text: '定格', quickActions: 'clear' }), undefined);

@@ -92,7 +92,7 @@ export type MemberQueueView = {
   items: QueuedMessagePreview[];
 };
 
-export type QueueActionKind = 'send_now' | 'promote' | 'cancel' | 'clear' | 'refresh';
+export type QueueActionKind = 'send_enter' | 'send_now' | 'promote' | 'cancel' | 'clear' | 'refresh';
 
 export type QueueActionResult = {
   ok: boolean;

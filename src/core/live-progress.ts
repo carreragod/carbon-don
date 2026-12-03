@@ -110,7 +110,7 @@ export function renderLiveCard(
   let queueBlock = '';
   if (queued.length) {
     const qHeader = state.queuePaused
-      ? `⏸️ 待发队列已暂停（${queued.length} 条，点下方「📋 队列」放行或清空）：`
+      ? `⏸️ 待发队列已暂停（${queued.length} 条，点下方按钮直接发送或点「📋 队列」管理）：`
       : `⏳ 待发队列（${queued.length} 条，本轮结束后自动发送）：`;
     const qLines = [qHeader];
     const shown = queued.slice(0, 5);
@@ -121,7 +121,7 @@ export function renderLiveCard(
       qLines.push(`-# …还有 ${queued.length - shown.length} 条未展开`);
     }
     if (!state.queuePaused) {
-      qLines.push('-# 开头加 `!!` 可直接插队发进终端');
+      qLines.push('-# 点下方「📨 输进终端」按回车输入，或「⚡ 立即发」直接插队（开头加 `!!` 也可直接插队）');
     }
     queueBlock = `\n\n──────────────────\n${qLines.join('\n')}`;
   }

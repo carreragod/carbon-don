@@ -33,6 +33,7 @@ import type {
   NotifyMode,
   OutboundMessage,
   PaneContextPreview,
+  QueueActionKind,
   TmuxPaneView,
   TransportHandlers,
 } from '../types.ts';
@@ -89,6 +90,7 @@ import {
   KEYS_SWITCH_ID,
   LIVE_ESC_PREFIX,
   LIVE_KEYS_PREFIX,
+  LIVE_QACT_PREFIX,
   LIVE_QUEUE_PREFIX,
   MODE_SET_PREFIX,
   PEEK_CLOSE_ID,
@@ -1104,11 +1106,31 @@ export class DiscordTransport implements ChatTransport {
       return;
     }
 
-    // 私密队列面板按钮：立即插队发 / 置顶 / 取消单条 / 清空 / 刷新
+    // 实况卡片底部快捷排队发送：[📨 输进终端 #1] / [⚡ Alt+M 立即发 #1]
+    if (interaction.isButton() && interaction.customId.startsWith(LIVE_QACT_PREFIX)) {
+      const rest = interaction.customId.slice(LIVE_QACT_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const action = (sep >= 0 ? rest.slice(0, sep) : rest) as QueueActionKind;
+      const memberId = sep >= 0 ? rest.slice(sep + 1) : '';
+      let acked = false;
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        acked = true;
+      } catch (err) {
+        log.warn('实况快捷发队列 deferReply 超时，仍继续发送', String(err));
+      }
+      const res = await this.#handlers.onQueueAction?.({ memberId, action });
+      if (acked) {
+        await interaction.editReply(res?.notice || '❌ 当前队列操作不可用。').catch(() => {});
+      }
+      return;
+    }
+
+    // 私密队列面板按钮：输进终端 / 立即插队发 / 置顶 / 取消单条 / 清空 / 刷新
     if (interaction.isButton() && interaction.customId.startsWith(QUEUE_ACT_PREFIX)) {
       const rest = interaction.customId.slice(QUEUE_ACT_PREFIX.length);
       const parts = rest.split(':');
-      const action = parts[0] as 'send_now' | 'promote' | 'cancel' | 'clear' | 'refresh';
+      const action = parts[0] as QueueActionKind;
       const memberId = parts[1] ?? '';
       const itemId = parts[2];
       try {

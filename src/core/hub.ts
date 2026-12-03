@@ -3488,7 +3488,7 @@ export class CarbonDonHub {
         };
       }
 
-      if (args.action === 'send_now') {
+      if (args.action === 'send_enter' || args.action === 'send_now') {
         const idx = args.itemId
           ? queue.findIndex(
               (e) => e.stage === 'queued' && e.deferredText !== undefined && e.id === args.itemId,
@@ -3504,11 +3504,12 @@ export class CarbonDonHub {
         const entry = queue[idx]!;
         const textToSend = entry.deferredText!;
         const wasBusy = this.#isMemberBusy(member.id);
+        const isImmediateSend = args.action === 'send_now' && wasBusy;
         const res = await injectToMember(member, textToSend, {
           echoGuard: this.echoGuard,
           verifyPresence: (m) => this.#verifyPresenceForMember(m),
           sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(member, t, opts),
-          immediate: wasBusy,
+          immediate: isImmediateSend,
         });
         if (!res.ok) {
           return {
@@ -3532,7 +3533,7 @@ export class CarbonDonHub {
         this.#pendingQueue.set(member.id, queue);
 
         await this.#transport.unreact?.(entry.channelId, entry.messageId, '⏳');
-        await this.#transport.react(entry.channelId, entry.messageId, wasBusy ? '⚡' : '📨');
+        await this.#transport.react(entry.channelId, entry.messageId, isImmediateSend ? '⚡' : '📨');
 
         if (!wasBusy) {
           this.#setCurrentPrompt(member.id, entry.prompt);
@@ -3549,9 +3550,21 @@ export class CarbonDonHub {
         } else {
           await this.#syncLiveQueueView(member);
         }
+        const notice =
+          args.action === 'send_enter'
+            ? wasBusy
+              ? member.providerId === 'agy'
+                ? '📨 已按回车输进终端（进入 agy 原生队列）！'
+                : '📨 已按回车输进终端！'
+              : '📨 已立即发进终端开始处理！'
+            : wasBusy
+              ? member.providerId === 'agy'
+                ? '⚡ 已用 Alt+M 立即插队发进终端！'
+                : '⚡ 已立即插队发进终端！'
+              : '📨 已立即发进终端开始处理！';
         return {
           ok: true,
-          notice: wasBusy ? '⚡ 已立即插队发进终端！' : '📨 已立即发进终端开始处理！',
+          notice,
           view: this.getMemberQueueView(member.id),
         };
       }

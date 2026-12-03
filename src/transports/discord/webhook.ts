@@ -19,6 +19,7 @@ import {
   buildGroupToSoloRow,
   buildLiveControlsRow,
   buildLiveQueueOnlyRow,
+  buildLiveQueueQuickRow,
   buildQuestionPromptView,
 } from './commands.ts';
 import {
@@ -159,12 +160,20 @@ export function resolveOutboundComponents(
 ): ActionRowBuilder<MessageActionRowComponentBuilder>[] | undefined {
   if (explicitComponents) return explicitComponents;
   const isGroup = member.scope === 'group';
+  const queued = msg.queuedCount ?? 0;
   if (msg.quickActions === 'live_controls') {
-    return [buildLiveControlsRow(member.id, msg.queuedCount ?? 0, isGroup)];
+    const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [
+      buildLiveControlsRow(member.id, queued, isGroup),
+    ];
+    if (queued > 0) rows.push(buildLiveQueueQuickRow(member.id, member.providerId));
+    return rows;
   }
   if (msg.quickActions === 'queue_only') {
-    return (msg.queuedCount ?? 0) > 0
-      ? [buildLiveQueueOnlyRow(member.id, msg.queuedCount ?? 0, isGroup)]
+    return queued > 0
+      ? [
+          buildLiveQueueOnlyRow(member.id, queued, isGroup),
+          buildLiveQueueQuickRow(member.id, member.providerId),
+        ]
       : undefined;
   }
   if (msg.quickActions === 'clear') return undefined;
@@ -359,15 +368,25 @@ export async function editViaWebhook(
     guildId,
   });
   const isGroup = member.scope === 'group';
+  const queued = msg.queuedCount ?? 0;
   const quickComponents =
     msg.quickActions === 'live_controls'
       ? {
-          components: [buildLiveControlsRow(member.id, msg.queuedCount ?? 0, isGroup)],
+          components:
+            queued > 0
+              ? [
+                  buildLiveControlsRow(member.id, queued, isGroup),
+                  buildLiveQueueQuickRow(member.id, member.providerId),
+                ]
+              : [buildLiveControlsRow(member.id, 0, isGroup)],
           withComponents: true,
         }
-      : msg.quickActions === 'queue_only' && (msg.queuedCount ?? 0) > 0
+      : msg.quickActions === 'queue_only' && queued > 0
         ? {
-            components: [buildLiveQueueOnlyRow(member.id, msg.queuedCount ?? 0, isGroup)],
+            components: [
+              buildLiveQueueOnlyRow(member.id, queued, isGroup),
+              buildLiveQueueQuickRow(member.id, member.providerId),
+            ],
             withComponents: true,
           }
         : msg.quickActions === 'clear' || msg.quickActions === 'queue_only'

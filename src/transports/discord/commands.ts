@@ -72,6 +72,7 @@ export const KEYS_EFFORT_PREFIX = 'cd:keys:effort:';
 export const LIVE_ESC_PREFIX = 'cd:live:esc:';
 export const LIVE_KEYS_PREFIX = 'cd:live:keys:';
 export const LIVE_QUEUE_PREFIX = 'cd:live:queue:';
+export const LIVE_QACT_PREFIX = 'cd:live:qact:';
 export const QUEUE_ACT_PREFIX = 'cd:q:';
 export const ASK_FORM_PREFIX = 'cd:ask:form:';
 export const ASK_FORM_MODAL_PREFIX = 'cd:ask:fmodal:';
@@ -1645,6 +1646,25 @@ export function buildLiveQueueOnlyRow(
   return row;
 }
 
+export function buildLiveQueueQuickRow(
+  memberId: string,
+  providerId?: string,
+): ActionRowBuilder<ButtonBuilder> {
+  const isAgy = providerId === 'agy';
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${LIVE_QACT_PREFIX}send_enter:${memberId}`)
+      .setLabel('输进终端 #1')
+      .setEmoji('📨')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`${LIVE_QACT_PREFIX}send_now:${memberId}`)
+      .setLabel(isAgy ? 'Alt+M 立即发 #1' : '立即插队发 #1')
+      .setEmoji('⚡')
+      .setStyle(ButtonStyle.Primary),
+  );
+}
+
 export function buildQueuePanel(
   view: MemberQueueView,
   opts: { guildId?: string; notice?: string; now?: number } = {},
@@ -1669,8 +1689,8 @@ export function buildQueuePanel(
   } else {
     lines.push(
       paused
-        ? `⏸️ **队列已暂停（${items.length} 条）** — 点「⚡ 立即发 #1」放行，或点「🗑️ 清空队列」`
-        : `⏳ **排队中（${items.length} 条）** — 本轮结束后按顺序自动发送（消息开头加 \`!!\` 可直接插队）`,
+        ? `⏸️ **队列已暂停（${items.length} 条）** — 点下方按钮放行，或点「🗑️ 清空队列」`
+        : `⏳ **排队中（${items.length} 条）** — 本轮结束后自动发送；也可直接「📨 输进终端」按回车输入，或「⚡ 立即发」插队`,
     );
     lines.push('');
     const shown = items.slice(0, 8);
@@ -1701,11 +1721,17 @@ export function buildQueuePanel(
   const components: ActionRowBuilder<ButtonBuilder>[] = [];
   if (items.length > 0) {
     const first = items[0]!;
+    const isAgy = member.providerId === 'agy';
     components.push(
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
+          .setCustomId(`${QUEUE_ACT_PREFIX}send_enter:${member.id}:${first.id}`)
+          .setLabel('输进终端 #1')
+          .setEmoji('📨')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
           .setCustomId(`${QUEUE_ACT_PREFIX}send_now:${member.id}:${first.id}`)
-          .setLabel(paused ? '立即发送 #1' : '立即插队发 #1')
+          .setLabel(paused ? '立即发送 #1' : isAgy ? 'Alt+M 立即发 #1' : '立即插队发 #1')
           .setEmoji('⚡')
           .setStyle(ButtonStyle.Primary),
         new ButtonBuilder()

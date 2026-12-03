@@ -1085,6 +1085,42 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         transport.reactions.filter((r) => r.messageId === 'agy_imm_2').map((r) => r.emoji),
         ['⚡'],
       );
+
+      // 5) 队列里的消息支持两种快捷发送：send_enter（普通 Enter 进 agy 原生队列）vs send_now（Alt+M M-m 立即发）
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'agy_q_1',
+        mentionedRoleIds: ['role_agy'],
+        text: '<@&role_agy> 排队第一条走回车',
+        attachments: [],
+      });
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'agy_q_2',
+        mentionedRoleIds: ['role_agy'],
+        text: '<@&role_agy> 排队第二条走AltM',
+        attachments: [],
+      });
+      assert.equal(hub.getMemberQueueView('m_agy_q')?.items.length, 2);
+
+      sendSubmitKeys.length = 0;
+      const enterRes = await hub.handleQueueAction({ memberId: 'm_agy_q', action: 'send_enter' });
+      assert.equal(enterRes.ok, true);
+      assert.equal(sendSubmitKeys.length, 1);
+      assert.equal(sendSubmitKeys[0]?.submitKeys, undefined);
+      assert.ok(
+        transport.reactions.some((r) => r.messageId === 'agy_q_1' && r.emoji === '📨'),
+      );
+
+      const altMRes = await hub.handleQueueAction({ memberId: 'm_agy_q', action: 'send_now' });
+      assert.equal(altMRes.ok, true);
+      assert.equal(sendSubmitKeys.length, 2);
+      assert.deepEqual(sendSubmitKeys[1]?.submitKeys, ['M-m']);
+      assert.ok(
+        transport.reactions.some((r) => r.messageId === 'agy_q_2' && r.emoji === '⚡'),
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
