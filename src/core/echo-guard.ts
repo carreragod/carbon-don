@@ -5,9 +5,10 @@
 
 type Entry = { normalized: string; expiresAt: number };
 
-const DEFAULT_TTL_MS = 120_000;
+/** 15 分钟 TTL：支持上一轮长任务期间在 agy / Claude 原生队列里排队等候的追问消息准确去重。 */
+export const DEFAULT_ECHO_TTL_MS = 15 * 60_000;
 
-function normalize(text: string): string {
+export function normalizeEchoText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
@@ -15,12 +16,12 @@ export class EchoGuard {
   #byPane = new Map<string, Entry[]>();
   #ttlMs: number;
 
-  constructor(ttlMs = DEFAULT_TTL_MS) {
+  constructor(ttlMs = DEFAULT_ECHO_TTL_MS) {
     this.#ttlMs = ttlMs;
   }
 
   remember(paneId: string, text: string, now = Date.now()): void {
-    const norm = normalize(text);
+    const norm = normalizeEchoText(text);
     if (!norm) return;
     const list = this.#prune(paneId, now);
     list.push({ normalized: norm, expiresAt: now + this.#ttlMs });
@@ -29,7 +30,7 @@ export class EchoGuard {
 
   /** 若命中近期注入文本，消费掉并返回 true（跳过回显）。 */
   consumeIfEcho(paneId: string, text: string, now = Date.now()): boolean {
-    const norm = normalize(text);
+    const norm = normalizeEchoText(text);
     if (!norm) return false;
     const list = this.#prune(paneId, now);
     const idx = list.findIndex((e) => e.normalized === norm);

@@ -158,12 +158,19 @@ export function resolveAgySessionByPid(
   return null;
 }
 
-export function extractAgyUserRequest(raw: string): string {
-  const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(raw);
-  if (m) return (m[1] ?? '').trim();
+export function extractAgyUserRequests(raw: string): string[] {
+  const matches = [...raw.matchAll(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/g)]
+    .map((m) => (m[1] ?? '').trim())
+    .filter(Boolean);
+  if (matches.length) return matches;
   // 跳过纯系统消息
-  if (/^\s*<SYSTEM_MESSAGE>/i.test(raw)) return '';
-  return raw.trim();
+  if (/^\s*<SYSTEM_MESSAGE>/i.test(raw)) return [];
+  const trimmed = raw.trim();
+  return trimmed ? [trimmed] : [];
+}
+
+export function extractAgyUserRequest(raw: string): string {
+  return extractAgyUserRequests(raw).join('\n\n');
 }
 
 function summarizeAgyTool(call: { name?: string; args?: Record<string, unknown> }): string {
@@ -295,8 +302,9 @@ export async function parseAgyLines(lines: string[], transcriptFile?: string): P
     const ts = typeof rec.created_at === 'string' ? rec.created_at : undefined;
 
     if (rec.type === 'USER_INPUT' && rec.source === 'USER_EXPLICIT') {
-      const text = extractAgyUserRequest(content);
-      if (text) out.push({ role: 'user', text, ...(ts ? { ts } : {}) });
+      for (const text of extractAgyUserRequests(content)) {
+        out.push({ role: 'user', text, ...(ts ? { ts } : {}) });
+      }
       continue;
     }
 

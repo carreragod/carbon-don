@@ -80,7 +80,7 @@ import {
   verifyMemberPresenceFromSnapshot,
   type PresenceState,
 } from './discover.ts';
-import { EchoGuard } from './echo-guard.ts';
+import { EchoGuard, normalizeEchoText } from './echo-guard.ts';
 import { injectToMember } from './injector.ts';
 import { LiveProgressTracker } from './live-progress.ts';
 import {
@@ -97,6 +97,17 @@ import { SessionIndex } from './session-index.ts';
 import { TranscriptWatcher } from './transcript-watcher.ts';
 
 const log = logger('hub');
+const PENDING_STALE_MS = 15 * 60_000;
+
+type PendingTurn = {
+  channelId: string;
+  messageId: string;
+  stage: 'sent' | 'queued' | 'seen';
+  watching: boolean;
+  prompt: OutboundReplyRef;
+  normalizedText: string;
+  createdAt: number;
+};
 
 export type HubConfig = {
   homeDir?: string;
@@ -142,11 +153,10 @@ export class CarbonDonHub {
   #dismissing = new Set<string>();
   #joining = new Map<string, Promise<JoinOutcome>>();
   #syncedAvatarUrls: string[] = [];
-  /** 记住每个小弟正在处理的那条老大消息，驱动 📨 → 👀 → ✅/❌ 反应流转，以及点 👀 临时追看实时过程 */
-  #pendingMsg = new Map<
-    string,
-    { channelId: string; messageId: string; stage: 'sent' | 'seen'; watching: boolean }
-  >();
+  /** 按成员 FIFO 队列跟踪老大发来的消息，驱动 📨/⏳ → 👀 → ✅/❌ 反应流转，以及点 👀 临时追看实时过程 */
+  #pendingQueue = new Map<string, PendingTurn[]>();
+  /** 按成员串行化入站投递，避免极快连发两条消息在注入与入队阶段竞态 */
+  #memberDeliverChain = new Map<string, Promise<void>>();
   #verifyPresence: (member: Member) => Promise<PresenceState>;
   #sendKeysFn?: typeof import('../infra/tmux.ts').sendKeys;
   #sendRawKeysFn: (paneId: string, keys: readonly string[]) => Promise<void>;
@@ -1102,24 +1112,29 @@ export class CarbonDonHub {
         const promptRef: OutboundReplyRef = { text: text.trim(), source: 'discord' };
         const results: string[] = [];
         for (const m of targets) {
-          const r = await injectToMember(m, text, {
-            echoGuard: this.echoGuard,
-            verifyPresence: (member) => this.#verifyPresenceForMember(member),
-            sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(m, t, opts),
-          });
-          results.push(r.ok ? `✅ ${m.alias}` : `❌ ${m.alias} (${r.error})`);
-          if (r.ok) {
-            this.#setCurrentPrompt(m.id, promptRef);
-            this.liveProgress.beginTurn(m.id, {
-              active: m.notifyMode === 'verbose',
-              prompt: promptRef,
+          await this.#serializeMemberDelivery(m.id, async () => {
+            const wasBusy = this.#isMemberBusy(m.id);
+            const r = await injectToMember(m, text, {
+              echoGuard: this.echoGuard,
+              verifyPresence: (member) => this.#verifyPresenceForMember(member),
+              sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(m, t, opts),
             });
-            if (m.notifyMode === 'verbose') {
-              await this.liveProgress.flush(m, this.#liveIo());
+            results.push(r.ok ? `✅ ${m.alias}` : `❌ ${m.alias} (${r.error})`);
+            if (r.ok) {
+              if (!wasBusy) {
+                this.#setCurrentPrompt(m.id, promptRef);
+                this.liveProgress.beginTurn(m.id, {
+                  active: m.notifyMode === 'verbose',
+                  prompt: promptRef,
+                });
+                if (m.notifyMode === 'verbose') {
+                  await this.liveProgress.flush(m, this.#liveIo());
+                }
+              }
+            } else if (r.code !== 'send_failed' && r.code !== 'node_offline') {
+              await this.dismissMember(m.id, `💤 ${r.error}，自动回收`);
             }
-          } else if (r.code !== 'send_failed' && r.code !== 'node_offline') {
-            await this.dismissMember(m.id, `💤 ${r.error}，自动回收`);
-          }
+          });
         }
         return `📣 已向主群小弟广播：\n${results.join('\n')}`;
       },
@@ -1728,7 +1743,7 @@ export class CarbonDonHub {
 
     this.#dismissing.add(memberId);
     try {
-      this.#pendingMsg.delete(member.id);
+      this.#pendingQueue.delete(member.id);
       this.#currentPrompt.delete(member.id);
       this.liveProgress.clear(member.id);
       for (const [askId, q] of [...this.#pendingQuestions.entries()]) {
@@ -2458,18 +2473,7 @@ export class CarbonDonHub {
     }
 
     if (ev.type === 'user_prompt') {
-      await this.#markPendingSeen(member.id);
-      const hasActiveTurn = Boolean(this.liveProgress.get(member.id));
-      // 不在这里盲清 #currentPrompt：若只是子代理/后台任务唤醒，后续仍需沿用原问题引用；
-      // 若确为本地终端新提问，下面 watcher.kick() 会在几毫秒内读到新的 USER_INPUT 并覆盖。
-      this.liveProgress.markThinking(
-        member.id,
-        member.notifyMode === 'verbose',
-        hasActiveTurn ? this.#currentPrompt.get(member.id) : undefined,
-      );
-      if (hasActiveTurn) {
-        await this.liveProgress.flush(member, this.#liveIo(), { force: true });
-      }
+      await this.#onUserPromptHook(member);
     } else if (ev.type === 'turn_done') {
       await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
       await this.#markPendingDone(member.id, '✅');
@@ -2538,23 +2542,28 @@ export class CarbonDonHub {
 
     let matchedLocal = false;
     const matchedRemoteNodes = new Set<string>();
-    for (const [memberId, pending] of this.#pendingMsg.entries()) {
-      if (pending.messageId !== ev.messageId) continue;
-      pending.watching = ev.added;
-      this.liveProgress.setWatching(memberId, ev.added);
-      const member = this.registry.get(memberId);
-      log.info(ev.added ? '老大点 👀 开启本轮实时追看' : '老大取消 👀 关闭本轮实时追看', {
-        alias: member?.alias ?? memberId,
-        messageId: ev.messageId,
-      });
-      if (member) {
-        if (member.nodeId) {
-          matchedRemoteNodes.add(member.nodeId);
-          this.#syncNodeMembers(member.nodeId);
-        } else {
-          matchedLocal = true;
+    for (const [memberId, queue] of this.#pendingQueue.entries()) {
+      for (const pending of queue) {
+        if (pending.messageId !== ev.messageId) continue;
+        pending.watching = ev.added;
+        const member = this.registry.get(memberId);
+        log.info(ev.added ? '老大点 👀 开启本轮实时追看' : '老大取消 👀 关闭本轮实时追看', {
+          alias: member?.alias ?? memberId,
+          messageId: ev.messageId,
+          queued: pending.stage === 'queued',
+        });
+        // 尚在排队的追问先记下 watching 标记，等真正开始执行时自动开启实时追看
+        if (pending.stage === 'queued') continue;
+        this.liveProgress.setWatching(memberId, ev.added);
+        if (member) {
+          if (member.nodeId) {
+            matchedRemoteNodes.add(member.nodeId);
+            this.#syncNodeMembers(member.nodeId);
+          } else {
+            matchedLocal = true;
+          }
+          await this.liveProgress.flush(member, this.#liveIo(), { force: true });
         }
-        await this.liveProgress.flush(member, this.#liveIo(), { force: true });
       }
     }
 
@@ -2665,6 +2674,8 @@ export class CarbonDonHub {
         if (!localFormatted.text) return;
 
         let anyOk = false;
+        let okCount = 0;
+        let queuedCount = 0;
         const errors: string[] = [];
         const nodeAttachmentCache = new Map<string, InboundAttachment[]>();
         const promptSummary = this.#formatDiscordPromptSummary(decision.text, ev.attachments);
@@ -2703,39 +2714,54 @@ export class CarbonDonHub {
             );
           }
 
-          const res = await injectToMember(target, targetText, {
-            echoGuard: this.echoGuard,
-            verifyPresence: (m) => this.#verifyPresenceForMember(m),
-            sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(target, t, opts),
+          await this.#serializeMemberDelivery(target.id, async () => {
+            const wasBusy = this.#isMemberBusy(target.id);
+            const res = await injectToMember(target, targetText, {
+              echoGuard: this.echoGuard,
+              verifyPresence: (m) => this.#verifyPresenceForMember(m),
+              sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(target, t, opts),
+            });
+            if (res.ok) {
+              anyOk = true;
+              okCount++;
+              if (targetFailedNames.length) {
+                errors.push(
+                  `**${target.alias}** 部分附件未能传到节点 ${target.nodeId}：${targetFailedNames.join('、')}`,
+                );
+              }
+              const entry: PendingTurn = {
+                channelId: replyTargetChannel,
+                messageId: ev.messageId,
+                stage: wasBusy ? 'queued' : 'sent',
+                watching: false,
+                prompt: promptRef,
+                normalizedText: normalizeEchoText(targetText),
+                createdAt: Date.now(),
+              };
+              if (wasBusy) {
+                queuedCount++;
+                const q = this.#prunePendingQueue(target.id);
+                q.push(entry);
+                this.#pendingQueue.set(target.id, q);
+              } else {
+                this.#pendingQueue.set(target.id, [entry]);
+                this.#setCurrentPrompt(target.id, promptRef);
+                this.liveProgress.beginTurn(target.id, {
+                  active: target.notifyMode === 'verbose',
+                  prompt: promptRef,
+                });
+                if (target.notifyMode === 'verbose') {
+                  await this.liveProgress.flush(target, this.#liveIo());
+                }
+              }
+              this.registry.patch(target.id, { lastActiveAt: new Date().toISOString() });
+            } else {
+              errors.push(`**${target.alias}**：${res.error}`);
+              if (res.code !== 'send_failed' && res.code !== 'node_offline') {
+                await this.dismissMember(target.id, `💤 ${res.error}，自动回收`);
+              }
+            }
           });
-          if (res.ok) {
-            anyOk = true;
-            if (targetFailedNames.length) {
-              errors.push(
-                `**${target.alias}** 部分附件未能传到节点 ${target.nodeId}：${targetFailedNames.join('、')}`,
-              );
-            }
-            this.#pendingMsg.set(target.id, {
-              channelId: replyTargetChannel,
-              messageId: ev.messageId,
-              stage: 'sent',
-              watching: false,
-            });
-            this.#setCurrentPrompt(target.id, promptRef);
-            this.liveProgress.beginTurn(target.id, {
-              active: target.notifyMode === 'verbose',
-              prompt: promptRef,
-            });
-            if (target.notifyMode === 'verbose') {
-              await this.liveProgress.flush(target, this.#liveIo());
-            }
-            this.registry.patch(target.id, { lastActiveAt: new Date().toISOString() });
-          } else {
-            errors.push(`**${target.alias}**：${res.error}`);
-            if (res.code !== 'send_failed' && res.code !== 'node_offline') {
-              await this.dismissMember(target.id, `💤 ${res.error}，自动回收`);
-            }
-          }
         }
 
         if (localFormatted.failedNames.length) {
@@ -2743,7 +2769,8 @@ export class CarbonDonHub {
         }
 
         if (anyOk && !errors.length) {
-          await this.#transport.react(replyTargetChannel, ev.messageId, '📨');
+          const emoji = okCount > 0 && queuedCount === okCount ? '⏳' : '📨';
+          await this.#transport.react(replyTargetChannel, ev.messageId, emoji);
         } else if (errors.length) {
           await this.#transport.replyNotice(
             replyTargetChannel,
@@ -2758,26 +2785,82 @@ export class CarbonDonHub {
   async #onMirroredEntries(member: Member, entries: ChatEntry[]): Promise<void> {
     // 终端输入回显与最终正式答复各自独立卡片；
     // 中间思考 / 工具调用 / 工具返回结果 / 过渡发言全部汇聚到单张实时进展卡片原地滚动刷新，不刷屏。
-    const userEchoPackets: { style: 'user_echo'; text: string }[] = [];
-    const replyPackets: { style: 'reply'; text: string; replyTo?: OutboundReplyRef }[] = [];
-    const defaultActive = member.notifyMode === 'verbose' || this.#isLiveWatching(member.id);
+    let userEchoPackets: { style: 'user_echo'; text: string }[] = [];
+    let replyPackets: { style: 'reply'; text: string; replyTo?: OutboundReplyRef }[] = [];
 
     let sawFinalReply = false;
     let liveTouched = false;
     let sawTerminalResolution = false;
     let pendingQuestionEntry: { introText: string; questions: PromptQuestion[] } | null = null;
+    let postedAny = false;
+    const postedIds: string[] = [];
+
+    const flushCompletedReplies = async (): Promise<void> => {
+      if (!sawFinalReply) return;
+      for (const pkt of userEchoPackets) {
+        const ids = await this.#transport.postAs(member, { style: pkt.style, text: pkt.text });
+        postedIds.push(...ids);
+        postedAny = true;
+      }
+      userEchoPackets = [];
+      await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
+      for (const pkt of replyPackets) {
+        const ids = await this.#transport.postAs(member, {
+          style: pkt.style,
+          text: pkt.text,
+          replyTo: pkt.replyTo,
+        });
+        postedIds.push(...ids);
+        postedAny = true;
+      }
+      replyPackets = [];
+      sawFinalReply = false;
+      liveTouched = false;
+      await this.#markPendingDone(member.id, '✅');
+    };
 
     for (const entry of entries) {
       if (entry.role === 'user') {
+        // 若同一批增量日志中上一轮已出最终答复、紧接着下一条排队消息出队，先收口上一轮避免串轮
+        if (sawFinalReply) {
+          await flushCompletedReplies();
+        }
         sawTerminalResolution = true;
         pendingQuestionEntry = null;
         if (this.echoGuard.consumeIfEcho(paneStorageKey(member.paneId, member.nodeId), entry.text)) {
-          await this.#markPendingSeen(member.id);
-          const existing = this.#currentPrompt.get(member.id) ?? this.registry.get(member.id)?.lastPrompt;
-          const promptRef =
-            existing ?? ({ text: entry.text, source: 'discord' } satisfies OutboundReplyRef);
-          this.#setCurrentPrompt(member.id, promptRef);
-          this.liveProgress.markThinking(member.id, defaultActive, promptRef);
+          const norm = normalizeEchoText(entry.text);
+          const queue = this.#prunePendingQueue(member.id);
+          const matched =
+            queue.find((e) => e.stage !== 'seen' && e.normalizedText === norm) ??
+            queue.find((e) => e.stage === 'sent');
+
+          if (matched && matched.stage !== 'seen') {
+            await this.#promotePendingToSeen(matched);
+            this.#setCurrentPrompt(member.id, matched.prompt);
+            const activeWatch = member.notifyMode === 'verbose' || matched.watching;
+            if (!this.liveProgress.get(member.id)) {
+              this.liveProgress.beginTurn(member.id, {
+                active: activeWatch,
+                viaReaction: matched.watching,
+                prompt: matched.prompt,
+              });
+            } else {
+              this.liveProgress.markThinking(member.id, activeWatch, matched.prompt);
+              if (matched.watching) {
+                this.liveProgress.setWatching(member.id, true);
+              }
+            }
+          } else {
+            const existing =
+              matched?.prompt ??
+              this.#currentPrompt.get(member.id) ??
+              this.registry.get(member.id)?.lastPrompt;
+            const promptRef =
+              existing ?? ({ text: entry.text, source: 'discord' } satisfies OutboundReplyRef);
+            this.#setCurrentPrompt(member.id, promptRef);
+            const defaultActive = member.notifyMode === 'verbose' || this.#isLiveWatching(member.id);
+            this.liveProgress.markThinking(member.id, defaultActive, promptRef);
+          }
           liveTouched = true;
           continue;
         }
@@ -2815,6 +2898,7 @@ export class CarbonDonHub {
           // 同一批次里如果紧跟着 tool_result，说明终端已经把刚出现的提问答完了
           pendingQuestionEntry = null;
         }
+        const defaultActive = member.notifyMode === 'verbose' || this.#isLiveWatching(member.id);
         const promptRef = await this.#ensurePrompt(member);
         this.liveProgress.recordEntries(member.id, [entry], defaultActive, promptRef);
         liveTouched = true;
@@ -2838,13 +2922,12 @@ export class CarbonDonHub {
       await this.#resolvePendingQuestionsFromTerminal(member);
     }
 
-    let postedAny = false;
-    const postedIds: string[] = [];
     for (const pkt of userEchoPackets) {
       const ids = await this.#transport.postAs(member, { style: pkt.style, text: pkt.text });
       postedIds.push(...ids);
       postedAny = true;
     }
+    userEchoPackets = [];
 
     if (pendingQuestionEntry) {
       const opened = await this.#openQuestionCard(
@@ -2856,18 +2939,7 @@ export class CarbonDonHub {
     }
 
     if (sawFinalReply) {
-      // 先把本轮实况卡片原地定格为「已完成」，再在下方发出带原消息引用的最终答复卡片
-      await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
-      for (const pkt of replyPackets) {
-        const ids = await this.#transport.postAs(member, {
-          style: pkt.style,
-          text: pkt.text,
-          replyTo: pkt.replyTo,
-        });
-        postedIds.push(...ids);
-        postedAny = true;
-      }
-      await this.#markPendingDone(member.id, '✅');
+      await flushCompletedReplies();
     } else if (liveTouched) {
       await this.liveProgress.flush(member, this.#liveIo());
     }
@@ -2939,29 +3011,112 @@ export class CarbonDonHub {
     };
   }
 
-  #isLiveWatching(memberId: string): boolean {
-    return Boolean(this.#pendingMsg.get(memberId)?.watching);
+  #serializeMemberDelivery<T>(memberId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.#memberDeliverChain.get(memberId) ?? Promise.resolve();
+    const runNext = prev.catch(() => {}).then(fn);
+    const tail = runNext.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#memberDeliverChain.set(memberId, tail);
+    void tail.finally(() => {
+      if (this.#memberDeliverChain.get(memberId) === tail) {
+        this.#memberDeliverChain.delete(memberId);
+      }
+    });
+    return runNext;
   }
 
-  async #markPendingSeen(memberId: string): Promise<void> {
-    const p = this.#pendingMsg.get(memberId);
-    if (!p || p.stage !== 'sent') return;
-    p.stage = 'seen';
-    await this.#transport.react(p.channelId, p.messageId, '👀');
-    await this.#transport.unreact?.(p.channelId, p.messageId, '📨');
+  #prunePendingQueue(memberId: string, now = Date.now()): PendingTurn[] {
+    const raw = this.#pendingQueue.get(memberId);
+    if (!raw?.length) return [];
+    const fresh = raw.filter((e) => now - e.createdAt < PENDING_STALE_MS);
+    if (fresh.length) this.#pendingQueue.set(memberId, fresh);
+    else this.#pendingQueue.delete(memberId);
+    return fresh;
+  }
+
+  #isMemberBusy(memberId: string, now = Date.now()): boolean {
+    if (this.liveProgress.isRunning(memberId, now)) return true;
+    const q = this.#prunePendingQueue(memberId, now);
+    if (q.some((e) => e.stage === 'sent' && now - e.createdAt < 60_000)) return true;
+    const live = this.liveProgress.get(memberId);
+    if (live && !live.interrupted && q.some((e) => e.stage === 'seen')) return true;
+    return false;
+  }
+
+  #isLiveWatching(memberId: string): boolean {
+    return Boolean(this.#pendingQueue.get(memberId)?.some((e) => e.stage !== 'queued' && e.watching));
+  }
+
+  async #promotePendingToSeen(entry: PendingTurn): Promise<void> {
+    const prev = entry.stage;
+    if (prev === 'seen') return;
+    entry.stage = 'seen';
+    await this.#transport.react(entry.channelId, entry.messageId, '👀');
+    if (prev === 'sent') {
+      await this.#transport.unreact?.(entry.channelId, entry.messageId, '📨');
+    } else if (prev === 'queued') {
+      await this.#transport.unreact?.(entry.channelId, entry.messageId, '⏳');
+    }
+  }
+
+  async #onUserPromptHook(member: Member): Promise<void> {
+    const queue = this.#prunePendingQueue(member.id);
+    const head = queue[0];
+    let promotedQueued = false;
+
+    if (head?.stage === 'sent') {
+      await this.#promotePendingToSeen(head);
+    } else if (head?.stage === 'queued' && !this.liveProgress.isRunning(member.id)) {
+      await this.#promotePendingToSeen(head);
+      this.#setCurrentPrompt(member.id, head.prompt);
+      this.liveProgress.beginTurn(member.id, {
+        active: member.notifyMode === 'verbose' || head.watching,
+        viaReaction: head.watching,
+        prompt: head.prompt,
+      });
+      promotedQueued = true;
+    }
+
+    const hasActiveTurn = Boolean(this.liveProgress.get(member.id));
+    // 不在这里盲清 #currentPrompt：若只是子代理/后台任务唤醒，后续仍需沿用原问题引用；
+    // 若确为本地终端新提问，下面 watcher.kick() 会在几毫秒内读到新的 USER_INPUT 并覆盖。
+    if (!promotedQueued) {
+      this.liveProgress.markThinking(
+        member.id,
+        member.notifyMode === 'verbose' || this.#isLiveWatching(member.id),
+        hasActiveTurn ? this.#currentPrompt.get(member.id) : undefined,
+      );
+    }
+    if (hasActiveTurn || promotedQueued) {
+      await this.liveProgress.flush(member, this.#liveIo(), { force: true });
+    }
   }
 
   async #markPendingDone(memberId: string, emoji: '✅' | '❌'): Promise<void> {
-    const p = this.#pendingMsg.get(memberId);
-    if (!p) return;
-    const wasWatching = p.watching;
-    this.#pendingMsg.delete(memberId);
-    if (wasWatching) {
+    const queue = this.#prunePendingQueue(memberId);
+    if (!queue.length) return;
+
+    const doneItems: PendingTurn[] = [];
+    while (queue.length && queue[0]!.stage !== 'queued') {
+      doneItems.push(queue.shift()!);
+    }
+    if (!doneItems.length) return;
+
+    if (queue.length) this.#pendingQueue.set(memberId, queue);
+    else this.#pendingQueue.delete(memberId);
+
+    const anyWatching = doneItems.some((p) => p.watching);
+    if (anyWatching) {
       const m = this.registry.get(memberId);
       if (m?.nodeId) this.#syncNodeMembers(m.nodeId);
     }
-    await this.#transport.react(p.channelId, p.messageId, emoji);
-    await this.#transport.unreact?.(p.channelId, p.messageId, '📨');
-    await this.#transport.unreact?.(p.channelId, p.messageId, '👀');
+    for (const p of doneItems) {
+      await this.#transport.react(p.channelId, p.messageId, emoji);
+      await this.#transport.unreact?.(p.channelId, p.messageId, '📨');
+      await this.#transport.unreact?.(p.channelId, p.messageId, '⏳');
+      await this.#transport.unreact?.(p.channelId, p.messageId, '👀');
+    }
   }
 }

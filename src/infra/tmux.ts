@@ -146,6 +146,24 @@ export async function panePid(paneId: string): Promise<number | null> {
 
 const ARGV_SAFE_LEN = 2000;
 let bufferSeq = 0;
+/** 按 pane 串行化 tmux 文本/按键注入，防止极快连发时 text 与 Enter 交错粘包（尤其 Claude 400ms 粘贴延迟）。 */
+const paneSendChains = new Map<string, Promise<void>>();
+
+function withPaneSendLock<T>(paneId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = paneSendChains.get(paneId) ?? Promise.resolve();
+  const runNext = prev.catch(() => {}).then(fn);
+  const tail = runNext.then(
+    () => undefined,
+    () => undefined,
+  );
+  paneSendChains.set(paneId, tail);
+  void tail.finally(() => {
+    if (paneSendChains.get(paneId) === tail) {
+      paneSendChains.delete(paneId);
+    }
+  });
+  return runNext;
+}
 
 export type SendKeysOptions = {
   enter?: boolean;
@@ -165,35 +183,37 @@ export async function sendKeys(
   if (!isPaneId(paneId)) throw new TmuxError(`非法 pane id: ${paneId}`);
   if (!text) throw new TmuxError('空文本');
 
-  const wantPaste = opts.bracketedPaste ?? true;
-  const usePaste = (wantPaste && text.includes('\n')) || text.length > ARGV_SAFE_LEN;
+  await withPaneSendLock(paneId, async () => {
+    const wantPaste = opts.bracketedPaste ?? true;
+    const usePaste = (wantPaste && text.includes('\n')) || text.length > ARGV_SAFE_LEN;
 
-  if (usePaste) {
-    const buffer = `carbon-don-${process.pid}-${++bufferSeq}`;
-    const loaded = await loadBuffer(buffer, text);
-    if (loaded.code !== 0) {
-      throw new TmuxError(loaded.stderr.trim() || 'tmux load-buffer failed');
+    if (usePaste) {
+      const buffer = `carbon-don-${process.pid}-${++bufferSeq}`;
+      const loaded = await loadBuffer(buffer, text);
+      if (loaded.code !== 0) {
+        throw new TmuxError(loaded.stderr.trim() || 'tmux load-buffer failed');
+      }
+      const pasted = await run(['paste-buffer', '-p', '-r', '-d', '-b', buffer, '-t', paneId]);
+      if (pasted.code !== 0) {
+        await run(['delete-buffer', '-b', buffer]);
+        throw new TmuxError(pasted.stderr.trim() || 'tmux paste-buffer failed');
+      }
+    } else {
+      const r = await run(['send-keys', '-t', paneId, '-l', '--', text]);
+      if (r.code !== 0) {
+        throw new TmuxError(r.stderr.trim() || r.stdout.trim() || 'send-keys failed');
+      }
     }
-    const pasted = await run(['paste-buffer', '-p', '-r', '-d', '-b', buffer, '-t', paneId]);
-    if (pasted.code !== 0) {
-      await run(['delete-buffer', '-b', buffer]);
-      throw new TmuxError(pasted.stderr.trim() || 'tmux paste-buffer failed');
-    }
-  } else {
-    const r = await run(['send-keys', '-t', paneId, '-l', '--', text]);
-    if (r.code !== 0) {
-      throw new TmuxError(r.stderr.trim() || r.stdout.trim() || 'send-keys failed');
-    }
-  }
 
-  if (opts.enter ?? true) {
-    const delay = opts.enterDelayMs ?? 150;
-    if (delay > 0) await new Promise((res) => setTimeout(res, delay));
-    const r2 = await run(['send-keys', '-t', paneId, 'Enter']);
-    if (r2.code !== 0) {
-      throw new TmuxError(r2.stderr.trim() || 'send-keys Enter failed');
+    if (opts.enter ?? true) {
+      const delay = opts.enterDelayMs ?? 150;
+      if (delay > 0) await new Promise((res) => setTimeout(res, delay));
+      const r2 = await run(['send-keys', '-t', paneId, 'Enter']);
+      if (r2.code !== 0) {
+        throw new TmuxError(r2.stderr.trim() || 'send-keys Enter failed');
+      }
     }
-  }
+  });
 }
 
 /** 直接向 pane 发送控制键/组合键序列（如 Escape、M-m、BTab、C-c、Up/Down/Enter），不自动追加回车。 */
@@ -201,16 +221,18 @@ export async function sendRawKeys(paneId: string, keys: readonly string[]): Prom
   if (!isPaneId(paneId)) throw new TmuxError(`非法 pane id: ${paneId}`);
   if (!keys.length) throw new TmuxError('空按键序列');
 
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!;
-    const r = await run(['send-keys', '-t', paneId, key], { timeoutMs: 3000 });
-    if (r.code !== 0) {
-      throw new TmuxError(r.stderr.trim() || r.stdout.trim() || `send-keys ${key} failed`);
+  await withPaneSendLock(paneId, async () => {
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]!;
+      const r = await run(['send-keys', '-t', paneId, key], { timeoutMs: 3000 });
+      if (r.code !== 0) {
+        throw new TmuxError(r.stderr.trim() || r.stdout.trim() || `send-keys ${key} failed`);
+      }
+      if (i < keys.length - 1) {
+        await new Promise((res) => setTimeout(res, 60));
+      }
     }
-    if (i < keys.length - 1) {
-      await new Promise((res) => setTimeout(res, 60));
-    }
-  }
+  });
 }
 
 /** 抓取 pane 最近可见屏幕内容（用于 /agents 上下文预览，帮助区分同名窗口）。 */

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { agyProvider } from '../src/providers/agy/index.ts';
-import { extractAgyUserRequest, parseAgyLines } from '../src/providers/agy/history.ts';
+import { extractAgyUserRequest, extractAgyUserRequests, parseAgyLines } from '../src/providers/agy/history.ts';
 import {
   buildAgySwitchEffortCommand,
   buildAgySwitchModelCommand,
@@ -188,6 +188,27 @@ describe('agy Provider', () => {
       ],
     });
     assert.equal(hit?.providerId, 'agy');
+  });
+
+  it('extracts multiple queued USER_REQUEST blocks from a single agy USER_INPUT record', async () => {
+    const combined =
+      '<USER_REQUEST>\n第一条追问\n</USER_REQUEST>\n<ADDITIONAL_METADATA>t1</ADDITIONAL_METADATA>' +
+      '<USER_REQUEST>\n第二条追问\n</USER_REQUEST>\n<ADDITIONAL_METADATA>t2</ADDITIONAL_METADATA>';
+    assert.deepEqual(extractAgyUserRequests(combined), ['第一条追问', '第二条追问']);
+
+    const entries = await parseAgyLines([
+      JSON.stringify({
+        step_index: 10,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: combined,
+      }),
+    ]);
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0]?.role, 'user');
+    assert.equal(entries[0]?.text, '第一条追问');
+    assert.equal(entries[1]?.role, 'user');
+    assert.equal(entries[1]?.text, '第二条追问');
   });
 
   it('extracts USER_REQUEST and reads truncated content from sibling transcript_full.jsonl', async () => {

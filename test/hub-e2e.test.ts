@@ -726,4 +726,265 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('queues mid-turn follow-ups without clobbering active prompt/live-card, supports Claude mid-turn steer, and serializes rapid sends', async () => {
+    registerProvider(agyProvider);
+    registerProvider(claudeProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-queue-e2e-'));
+    try {
+      const agyTranscript = join(dir, 'agy-transcript.jsonl');
+      const claudeTranscript = join(dir, 'claude-transcript.jsonl');
+      writeFileSync(agyTranscript, '');
+      writeFileSync(claudeTranscript, '');
+
+      const registry = new MemberRegistry();
+      const transport = new MockTransport();
+      const sendEvents: string[] = [];
+
+      const hub = new CarbonDonHub({
+        config: {
+          allowedUsers: ['boss_1'],
+          sessionAllowlist: [],
+          homeDir: dir,
+          reaperIntervalMs: 60_000,
+          watcherIntervalMs: 60_000,
+        },
+        registry,
+        transport,
+        verifyPresence: async () => 'ok',
+        sendKeysFn: async (paneId, text) => {
+          sendEvents.push(`start:${paneId}:${text}`);
+          await new Promise((r) => setTimeout(r, 25));
+          sendEvents.push(`end:${paneId}:${text}`);
+        },
+      });
+
+      const agyMember: Member = {
+        id: 'm_agy_q',
+        alias: '基米',
+        providerId: 'agy',
+        displayName: 'agy',
+        emoji: '🔵',
+        roleColor: 0x58a6ff,
+        paneId: '%71',
+        panePid: 4001,
+        paneTty: '/dev/pts/71',
+        paneDisplay: 'dev:0.0',
+        cwd: dir,
+        sessionId: 'conv-q-1',
+        transcriptPath: agyTranscript,
+        scope: 'group',
+        roleId: 'role_agy',
+        notifyMode: 'verbose',
+        joinedAt: new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+      };
+      const claudeMember: Member = {
+        id: 'm_claude_q',
+        alias: '阿强',
+        providerId: 'claude',
+        displayName: 'Claude Code',
+        emoji: '🟠',
+        roleColor: 0xfb6f5f,
+        paneId: '%72',
+        panePid: 4002,
+        paneTty: '/dev/pts/72',
+        paneDisplay: 'dev:0.1',
+        cwd: dir,
+        sessionId: 'sess-c-1',
+        transcriptPath: claudeTranscript,
+        scope: 'group',
+        roleId: 'role_claude',
+        notifyMode: 'verbose',
+        joinedAt: new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+      };
+      registry.upsert(agyMember);
+      registry.upsert(claudeMember);
+      await hub.watcher.anchorNow(agyMember);
+      await hub.watcher.anchorNow(claudeMember);
+
+      // 1) agy 连续发送：msg1 执行中，msg2 排队拿到 ⏳ 且不冲掉 msg1 的实况卡与引用
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'agy_m1',
+        mentionedRoleIds: ['role_agy'],
+        text: '<@&role_agy> 先修接口',
+        attachments: [],
+      });
+      await hub.handleHookIngress('agy', {
+        hookEventName: 'PreInvocation',
+        paneId: '%71',
+        conversationId: 'conv-q-1',
+        transcriptPath: agyTranscript,
+        cwd: dir,
+      });
+      const turn1CardCount = transport.posted.length;
+      const turn1CardId = transport.posted[turn1CardCount - 1]!.messageId;
+
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'agy_m2',
+        mentionedRoleIds: ['role_agy'],
+        text: '<@&role_agy> 修完顺便跑测试',
+        attachments: [],
+      });
+      // msg2 应获得 ⏳，且不新发空白实况卡
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'agy_m2').map((r) => r.emoji),
+        ['⏳'],
+      );
+      assert.equal(transport.posted.length, turn1CardCount);
+
+      // 第一轮结束（Stop hook 先于 transcript 落盘）：只把 agy_m1 标 ✅，不误 pop agy_m2
+      await hub.handleHookIngress('agy', {
+        hookEventName: 'Stop',
+        paneId: '%71',
+        conversationId: 'conv-q-1',
+        transcriptPath: agyTranscript,
+        cwd: dir,
+      });
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'agy_m1').map((r) => r.emoji),
+        ['📨', '👀', '✅'],
+      );
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'agy_m2').map((r) => r.emoji),
+        ['⏳'],
+      );
+
+      // 第一轮最终答复落盘 → 引用仍准确指向 agy_m1
+      appendFileSync(
+        agyTranscript,
+        [
+          JSON.stringify({
+            step_index: 1,
+            source: 'USER_EXPLICIT',
+            type: 'USER_INPUT',
+            content: '<USER_REQUEST>\n先修接口\n</USER_REQUEST>',
+          }),
+          JSON.stringify({
+            step_index: 2,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            content: '接口已修好！',
+          }),
+        ].join('\n') + '\n',
+      );
+      await hub.watcher.tick();
+      const reply1 = transport.posted.find((p) => p.msg.text === '接口已修好！');
+      assert.equal(reply1?.msg.replyTo?.messageId, 'agy_m1');
+      assert.ok(transport.edited.some((e) => e.messageId === turn1CardId));
+      // agy_m2 仍在排队，未误标 ✅
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'agy_m2').map((r) => r.emoji),
+        ['⏳'],
+      );
+
+      // 第二轮出队并完成 → agy_m2 从 ⏳ → 👀 → ✅，答复引用准确指向 agy_m2
+      appendFileSync(
+        agyTranscript,
+        [
+          JSON.stringify({
+            step_index: 3,
+            source: 'USER_EXPLICIT',
+            type: 'USER_INPUT',
+            content: '<USER_REQUEST>\n修完顺便跑测试\n</USER_REQUEST>',
+          }),
+          JSON.stringify({
+            step_index: 4,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            content: '测试全绿！',
+          }),
+        ].join('\n') + '\n',
+      );
+      await hub.watcher.tick();
+      const reply2 = transport.posted.find((p) => p.msg.text === '测试全绿！');
+      assert.equal(reply2?.msg.replyTo?.messageId, 'agy_m2');
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'agy_m2').map((r) => r.emoji),
+        ['⏳', '👀', '✅'],
+      );
+
+      // 2) Claude Code 极快连发串行化 + 中途插队（mid-turn steer）
+      sendEvents.length = 0;
+      await Promise.all([
+        hub.handleInboundMessage({
+          userId: 'boss_1',
+          channelId: 'ch_warroom',
+          messageId: 'cl_m1',
+          mentionedRoleIds: ['role_claude'],
+          text: '<@&role_claude> 查一下日志',
+          attachments: [],
+        }),
+        hub.handleInboundMessage({
+          userId: 'boss_1',
+          channelId: 'ch_warroom',
+          messageId: 'cl_m2',
+          mentionedRoleIds: ['role_claude'],
+          text: '<@&role_claude> 顺便看下内存占用',
+          attachments: [],
+        }),
+      ]);
+      // 严格串行：第一条完整 end 之后第二条才 start，绝不交错粘包
+      assert.deepEqual(sendEvents, [
+        'start:%72:查一下日志',
+        'end:%72:查一下日志',
+        'start:%72:顺便看下内存占用',
+        'end:%72:顺便看下内存占用',
+      ]);
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'cl_m1').map((r) => r.emoji),
+        ['📨'],
+      );
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'cl_m2').map((r) => r.emoji),
+        ['⏳'],
+      );
+
+      // Claude 在单轮中途直接吃进第二条追问（mid-turn steer），合并答复后两条都打 ✅
+      appendFileSync(
+        claudeTranscript,
+        [
+          JSON.stringify({ type: 'user', message: { content: '查一下日志' } }),
+          JSON.stringify({
+            type: 'assistant',
+            message: {
+              id: 'm_c1',
+              stop_reason: 'tool_use',
+              content: [{ type: 'tool_use', name: 'Bash', input: { command: 'tail -n 20 app.log' } }],
+            },
+          }),
+          JSON.stringify({ type: 'user', message: { content: '顺便看下内存占用' } }),
+          JSON.stringify({
+            type: 'assistant',
+            message: {
+              id: 'm_c2',
+              stop_reason: 'end_turn',
+              content: [{ type: 'text', text: '日志正常，内存占用 42%。' }],
+            },
+          }),
+        ].join('\n') + '\n',
+      );
+      await hub.watcher.tick();
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'cl_m1').map((r) => r.emoji),
+        ['📨', '👀', '✅'],
+      );
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'cl_m2').map((r) => r.emoji),
+        ['⏳', '👀', '✅'],
+      );
+      // 两条都去重，不应出现误回显 user_echo
+      assert.equal(
+        transport.posted.filter((p) => p.member.id === 'm_claude_q' && p.msg.style === 'user_echo').length,
+        0,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

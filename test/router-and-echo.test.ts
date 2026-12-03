@@ -189,6 +189,15 @@ describe('EchoGuard', () => {
     g.remember('%1', '过期的消息', 100);
     assert.equal(g.consumeIfEcho('%1', '过期的消息', 1200), false);
   });
+
+  it('retains queued follow-up echoes across multi-minute turns by default', () => {
+    const g = new EchoGuard();
+    g.remember('%1', '第一条任务', 1000);
+    g.remember('%1', '第二条排队追问', 2000);
+    // 5 分钟后出队仍应准确命中去重，不误当成终端敲入
+    assert.equal(g.consumeIfEcho('%1', '第一条任务', 1000 + 3 * 60_000), true);
+    assert.equal(g.consumeIfEcho('%1', '第二条排队追问', 2000 + 5 * 60_000), true);
+  });
 });
 
 describe('MemberRegistry color allocation', () => {
