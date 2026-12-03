@@ -5,6 +5,7 @@ import { resolveTmuxCwd, validateTmuxName } from '../src/infra/tmux.ts';
 import { agyProvider } from '../src/providers/agy/index.ts';
 import {
   buildAgentsPanel,
+  buildDismissRow,
   buildKeysPanel,
   buildLiveControlsRow,
   buildLiveQueueOnlyRow,
@@ -696,5 +697,106 @@ describe('Discord Format', () => {
     assert.ok(serialized.includes('cd:q:cancel:m_1:q_1'));
     assert.ok(serialized.includes('cd:q:cancel:m_1:q_2'));
     assert.ok(serialized.includes('cd:q:promote:m_1:q_2'));
+  });
+
+  it('includes group <-> solo switch buttons in agents panel, peek panel, and dismiss row within Discord limits', () => {
+    const joinedPanes = Array.from({ length: 4 }, (_, i) => ({
+      nodeId: i < 2 ? undefined : 'mbp',
+      nodeLabel: i < 2 ? 'ffl' : 'mbp',
+      paneId: `%${10 + i}`,
+      panePid: 200 + i,
+      paneTty: `/dev/pts/${i}`,
+      session: `session-long-${i}`,
+      windowName: `win-${i}`,
+      display: `session-long-${i}:0.${i}`,
+      cwd: `/home/dev/proj-${i}`,
+      providerId: i % 2 === 0 ? 'agy' : 'claude',
+      providerLabel: i % 2 === 0 ? 'agy' : 'Claude Code',
+      emoji: i % 2 === 0 ? '🔵' : '🟠',
+      alreadyJoined: true,
+      memberId: `m_join_${i}`,
+      memberAlias: `小弟${i}`,
+      memberScope: (i % 2 === 0 ? 'group' : 'solo') as 'group' | 'solo',
+    }));
+
+    const agPanel = buildAgentsPanel(joinedPanes, { filter: 'all', page: 1 });
+    const agJson = agPanel.components.map((c) => c.toJSON());
+    const agSerialized = JSON.stringify(agJson);
+    assert.ok(agSerialized.includes('cd:ag:sc:s:m_join_0:1:all'));
+    assert.ok(agSerialized.includes('cd:ag:sc:g:m_join_1:1:all'));
+
+    const countNodes = (nodes: unknown[]): { total: number; customIds: string[] } => {
+      let total = 0;
+      const customIds: string[] = [];
+      const visit = (n: unknown) => {
+        if (!n || typeof n !== 'object') return;
+        total++;
+        const obj = n as Record<string, unknown>;
+        if (typeof obj.custom_id === 'string') customIds.push(obj.custom_id);
+        if (Array.isArray(obj.components)) {
+          for (const child of obj.components) visit(child);
+        }
+      };
+      for (const n of nodes) visit(n);
+      return { total, customIds };
+    };
+    const agStats = countNodes(agJson);
+    assert.ok(agStats.total <= 40, `agents panel component count ${agStats.total} > 40`);
+    for (const id of agStats.customIds) {
+      assert.ok(id.length <= 100, `customId too long (${id.length}): ${id}`);
+    }
+
+    const peek = buildPeekPanel(
+      {
+        pane: joinedPanes[0]!,
+        recentTurns: [{ role: 'user', text: 'hi' }],
+        screenTail: 'ready',
+      },
+      { view: 'screen' },
+    );
+    const peekActionRow = peek.components[0]?.toJSON() as { components?: { custom_id?: string }[] };
+    assert.ok((peekActionRow.components?.length ?? 0) <= 5);
+    assert.ok(
+      peekActionRow.components?.some((b) => b.custom_id === 'cd:peek:sc:s:m_join_0:%10'),
+    );
+
+    const groupRow = buildDismissRow({
+      id: 'm_g',
+      alias: '阿强',
+      providerId: 'agy',
+      displayName: 'agy',
+      emoji: '🔵',
+      roleColor: 0x58a6ff,
+      scope: 'group',
+      notifyMode: 'verbose',
+      paneId: '%1',
+      panePid: 1,
+      paneTty: '/dev/pts/1',
+      paneDisplay: 'work:0.0',
+      cwd: '/tmp',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    }).toJSON();
+    assert.equal(groupRow.components.length, 2);
+    assert.equal((groupRow.components[0] as { custom_id?: string }).custom_id, 'cd:scope:s:m_g');
+
+    const soloRow = buildDismissRow({
+      id: 'm_s',
+      alias: '阿强',
+      providerId: 'agy',
+      displayName: 'agy',
+      emoji: '🔵',
+      roleColor: 0x58a6ff,
+      scope: 'solo',
+      notifyMode: 'verbose',
+      paneId: '%1',
+      panePid: 1,
+      paneTty: '/dev/pts/1',
+      paneDisplay: 'work:0.0',
+      cwd: '/tmp',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    }).toJSON();
+    assert.equal((soloRow.components[0] as { custom_id?: string }).custom_id, 'cd:scope:g:m_s');
   });
 });

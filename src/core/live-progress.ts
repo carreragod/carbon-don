@@ -528,6 +528,53 @@ export class LiveProgressTracker {
     }
   }
 
+  /**
+   * 群聊 ↔ 单聊原地切换房间时，安全迁移进行中的实况卡片：
+   *  - 清理旧节流定时器并等待在途编辑落地，避免旧房间句柄竞态；
+   *  - 若旧房间仍保留（主群或子区），将旧卡片定格并去掉快捷按钮；
+   *  - 重置卡片消息句柄，并在新房间立即续播当前进展与待发队列。
+   */
+  async migrateRoom(
+    oldMember: Member,
+    newMember: Member,
+    io: LiveProgressIo,
+    opts?: {
+      freezeOldCard?: boolean;
+      oldCardNote?: string;
+      clearDeadChannelLink?: string;
+    },
+  ): Promise<void> {
+    this.#clearThrottleTimer(oldMember.id);
+    const inflight = this.#flushChain.get(oldMember.id);
+    if (inflight) {
+      await inflight.catch(() => {});
+    }
+
+    const state = this.#turns.get(oldMember.id);
+    if (!state) return;
+
+    if (state.cardMessageId && opts?.freezeOldCard && io.editAs) {
+      const frozen = renderLiveCard(state, oldMember.roleColor || 0x58a6ff);
+      frozen.quickActions = 'clear';
+      if (opts.oldCardNote) {
+        frozen.footer = opts.oldCardNote;
+      }
+      await io.editAs(oldMember, state.cardMessageId, frozen).catch(() => {});
+    }
+
+    if (opts?.clearDeadChannelLink && state.prompt?.channelId === opts.clearDeadChannelLink) {
+      state.prompt = { text: state.prompt.text, source: state.prompt.source };
+    }
+
+    state.cardMessageId = undefined;
+    state.lastEditAt = 0;
+
+    if (state.active || (state.queuedItems?.length ?? 0) > 0) {
+      state.dirty = true;
+      await this.#flushState(state, newMember, io, true);
+    }
+  }
+
   clear(memberId: string): void {
     this.#clearThrottleTimer(memberId);
     this.#turns.delete(memberId);

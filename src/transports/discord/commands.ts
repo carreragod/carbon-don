@@ -36,6 +36,7 @@ import type {
   NotifyMode,
   PaneContextPreview,
   QuestionPromptPayload,
+  SwitchScopeResult,
   TmuxPaneView,
   TransportHandlers,
 } from '../types.ts';
@@ -43,6 +44,7 @@ import type { ProviderIconMap } from './avatars.ts';
 import { cleanDiscordMarkdown } from './format.ts';
 
 export const DISMISS_BTN_PREFIX = 'cd:dismiss:';
+export const SWITCH_SCOPE_BTN_PREFIX = 'cd:scope:';
 export const AGENTS_FILTER_ID = 'cd:agents:filter';
 export const AGENTS_NODE_BTN_PREFIX = 'cd:agents:node:';
 export const AGENTS_NODE_SELECT_ID = 'cd:agents:nodesel';
@@ -50,9 +52,11 @@ export const AGENTS_NAV_PREFIX = 'cd:agents:nav:';
 export const AGENTS_ROW_PEEK_PREFIX = 'cd:agents:peek:';
 export const AGENTS_ROW_JOIN_PREFIX = 'cd:agents:join:';
 export const AGENTS_ROW_LEAVE_PREFIX = 'cd:agents:leave:';
+export const AGENTS_ROW_SCOPE_PREFIX = 'cd:ag:sc:';
 export const AGENTS_SELECT_PEEK_ID = 'cd:agents:select:peek';
 export const AGENTS_MODAL_PREFIX = 'cd:agents:modal:';
 export const PEEK_JOIN_PREFIX = 'cd:peek:join:';
+export const PEEK_SCOPE_PREFIX = 'cd:peek:sc:';
 export const PEEK_REFRESH_PREFIX = 'cd:peek:refresh:';
 export const PEEK_VIEW_PREFIX = 'cd:peek:view:';
 export const PEEK_PAGE_PREFIX = 'cd:peek:page:';
@@ -425,7 +429,15 @@ export function buildAgentsPanel(
       );
 
       if (p.alreadyJoined && p.memberId) {
+        const toSolo = p.memberScope !== 'solo';
         btnRow.addComponents(
+          new ButtonBuilder()
+            .setCustomId(
+              `${AGENTS_ROW_SCOPE_PREFIX}${toSolo ? 's' : 'g'}:${p.memberId}:${page}:${filterToken}`,
+            )
+            .setLabel(toSolo ? '转单聊' : '转群聊')
+            .setEmoji(toSolo ? '💬' : '👥')
+            .setStyle(toSolo ? ButtonStyle.Primary : ButtonStyle.Secondary),
           new ButtonBuilder()
             .setCustomId(`${AGENTS_ROW_LEAVE_PREFIX}${p.memberId}:${page}:${filterToken}`)
             .setLabel('退下')
@@ -1085,7 +1097,13 @@ export function buildPeekPanel(
         .setStyle(ButtonStyle.Success),
     );
   } else if (pane.memberId) {
+    const toSolo = pane.memberScope !== 'solo';
     actionRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${PEEK_SCOPE_PREFIX}${toSolo ? 's' : 'g'}:${pane.memberId}:${paneRef}`)
+        .setLabel(toSolo ? '转单聊' : '转群聊')
+        .setEmoji(toSolo ? '💬' : '👥')
+        .setStyle(ButtonStyle.Primary),
       new ButtonBuilder()
         .setCustomId(`${DISMISS_BTN_PREFIX}${pane.memberId}`)
         .setLabel(`让 ${pane.memberAlias} 退下`)
@@ -1190,8 +1208,30 @@ export function buildJoinModal(scope: MemberScope, paneRef: string): ModalBuilde
   return modal;
 }
 
+export function formatSwitchScopeResult(res: SwitchScopeResult): string {
+  if (!res.ok) return `❌ 切换失败：${res.error}`;
+  const m = res.member;
+  if (!res.changed) {
+    if (m.scope === 'solo') {
+      return `ℹ️ **${m.alias}** 已经在单聊中${m.threadId ? `（<#${m.threadId}>）` : ''}。`;
+    }
+    return `ℹ️ **${m.alias}** 已经在主群中${res.mainChannelId ? `（<#${res.mainChannelId}>）` : ''}。`;
+  }
+  if (m.scope === 'solo') {
+    return `💬 **${m.alias}** 已转入专属单聊${m.threadId ? ` <#${m.threadId}>` : ''}（保留原代号、实时进度与待发队列）。`;
+  }
+  const roleHint = m.roleId ? `（<@&${m.roleId}>）` : '';
+  return `👥 **${m.alias}** 已转回主群${res.mainChannelId ? ` <#${res.mainChannelId}>` : ''}${roleHint}。`;
+}
+
 export function buildDismissRow(member: Member): ActionRowBuilder<ButtonBuilder> {
+  const toSolo = member.scope !== 'solo';
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}${toSolo ? 's' : 'g'}:${member.id}`)
+      .setLabel(toSolo ? '转单聊' : '转群聊')
+      .setEmoji(toSolo ? '💬' : '👥')
+      .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`${DISMISS_BTN_PREFIX}${member.id}`)
       .setLabel(`让 ${member.alias} 退下`)
@@ -1926,6 +1966,26 @@ export function buildSlashCommands() {
       .setDescription('结束当前单聊并清理本频道/子区（仅退出作战室，不杀终端进程）'),
 
     new SlashCommandBuilder()
+      .setName('solo')
+      .setDescription('把群聊中的小弟原地转入专属单聊频道（保留代号、进度与队列）')
+      .addStringOption((opt) =>
+        opt
+          .setName('target')
+          .setDescription('要转单聊的小弟（主群仅 1 人时可省略）')
+          .setAutocomplete(true),
+      ),
+
+    new SlashCommandBuilder()
+      .setName('group')
+      .setDescription('把单聊中的小弟原地转回主群 #warroom（自动清理单聊频道）')
+      .addStringOption((opt) =>
+        opt
+          .setName('target')
+          .setDescription('要转回主群的小弟（单聊频道内或仅 1 个单聊时可省略）')
+          .setAutocomplete(true),
+      ),
+
+    new SlashCommandBuilder()
       .setName('rename')
       .setDescription('给在场的小弟改名（同步更新 @Role 和子区名）')
       .addStringOption((opt) =>
@@ -2197,7 +2257,13 @@ export async function handleAutocomplete(
   }
 
   if (focused.name === 'target') {
-    const members = handlers.listActiveMembers();
+    const allMembers = handlers.listActiveMembers();
+    const members =
+      interaction.commandName === 'solo'
+        ? allMembers.filter((m) => m.scope === 'group')
+        : interaction.commandName === 'group'
+          ? allMembers.filter((m) => m.scope === 'solo')
+          : allMembers;
     const choices = members
       .filter((m) => {
         if (!query) return true;
@@ -2249,6 +2315,7 @@ export async function handleSlashCommand(
       all: boolean;
     }): Promise<string>;
     providerIcons?: ProviderIconMap;
+    mainChannelId?: string;
     onPanelSent?(messageId: string, isV2: boolean): void;
   },
 ): Promise<void> {
@@ -2292,6 +2359,63 @@ export async function handleSlashCommand(
         channelId: interaction.channelId,
         reason: '🚪 老大执行 /end 结束了单聊',
       });
+      return;
+    }
+
+    case 'solo': {
+      const target = interaction.options.getString('target') ?? undefined;
+      if (!handlers.onSwitchScopeCommand) {
+        await interaction.editReply('❌ 当前版本未启用房间切换能力。');
+        return;
+      }
+      const res = await handlers.onSwitchScopeCommand({
+        target,
+        targetScope: 'solo',
+        channelId: interaction.channelId,
+      });
+      await interaction.editReply(formatSwitchScopeResult(res)).catch(() => {});
+      return;
+    }
+
+    case 'group': {
+      const target = interaction.options.getString('target') ?? undefined;
+      if (!handlers.onSwitchScopeCommand) {
+        await interaction.editReply('❌ 当前版本未启用房间切换能力。');
+        return;
+      }
+      const activeInThisRoom = handlers
+        .listActiveMembers()
+        .find((m) => m.scope === 'solo' && m.threadId === interaction.channelId);
+      const isSwitchingCurrentSoloRoom =
+        Boolean(activeInThisRoom) &&
+        (!target ||
+          target === activeInThisRoom!.id ||
+          target === activeInThisRoom!.paneId ||
+          target.toLowerCase() === activeInThisRoom!.alias.toLowerCase());
+      let repliedBeforeRetire = false;
+      const res = await handlers.onSwitchScopeCommand({
+        target,
+        targetScope: 'group',
+        channelId: interaction.channelId,
+        retireDelayMs:
+          isSwitchingCurrentSoloRoom && activeInThisRoom?.soloRoomKind === 'channel' ? 800 : 0,
+        beforeRetireOld: isSwitchingCurrentSoloRoom
+          ? async (nextMember) => {
+              repliedBeforeRetire = true;
+              const mainCh = extras?.mainChannelId ? ` <#${extras.mainChannelId}>` : '主群';
+              await interaction
+                .editReply(
+                  activeInThisRoom?.soloRoomKind === 'channel'
+                    ? `👥 **${nextMember.alias}** 已转回${mainCh}，本单聊频道即将清理…`
+                    : `👥 **${nextMember.alias}** 已转回${mainCh}（本子区即将归档）。`,
+                )
+                .catch(() => {});
+            }
+          : undefined,
+      });
+      if (!repliedBeforeRetire) {
+        await interaction.editReply(formatSwitchScopeResult(res)).catch(() => {});
+      }
       return;
     }
 
@@ -2364,18 +2488,40 @@ export async function handleSlashCommand(
         );
 
       const rows: ActionRowBuilder<ButtonBuilder>[] = [];
-      for (let i = 0; i < Math.min(members.length, 20); i += 5) {
-        const row = new ActionRowBuilder<ButtonBuilder>();
-        for (const m of members.slice(i, i + 5)) {
-          row.addComponents(
-            new ButtonBuilder()
-              .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
-              .setLabel(`退下: ${m.alias}`.slice(0, 80))
-              .setEmoji('🚪')
-              .setStyle(ButtonStyle.Secondary),
-          );
+      if (members.length <= 8) {
+        for (let i = 0; i < members.length; i += 2) {
+          const row = new ActionRowBuilder<ButtonBuilder>();
+          for (const m of members.slice(i, i + 2)) {
+            const toSolo = m.scope !== 'solo';
+            row.addComponents(
+              new ButtonBuilder()
+                .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}${toSolo ? 's' : 'g'}:${m.id}`)
+                .setLabel(`${toSolo ? '转单聊' : '转群聊'}: ${m.alias}`.slice(0, 80))
+                .setEmoji(toSolo ? '💬' : '👥')
+                .setStyle(ButtonStyle.Primary),
+              new ButtonBuilder()
+                .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
+                .setLabel(`退下: ${m.alias}`.slice(0, 80))
+                .setEmoji('🚪')
+                .setStyle(ButtonStyle.Secondary),
+            );
+          }
+          rows.push(row);
         }
-        rows.push(row);
+      } else {
+        for (let i = 0; i < Math.min(members.length, 20); i += 5) {
+          const row = new ActionRowBuilder<ButtonBuilder>();
+          for (const m of members.slice(i, i + 5)) {
+            row.addComponents(
+              new ButtonBuilder()
+                .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
+                .setLabel(`退下: ${m.alias}`.slice(0, 80))
+                .setEmoji('🚪')
+                .setStyle(ButtonStyle.Secondary),
+            );
+          }
+          rows.push(row);
+        }
       }
       rows.push(
         new ActionRowBuilder<ButtonBuilder>().addComponents(

@@ -121,7 +121,7 @@ function usage(): void {
 用法:
   carbon-don daemon                        前台启动主 Hub（连接 Discord、本机与集群节点）
   carbon-don node                          前台启动远端轻量节点（无需 Discord Token，连往主 Hub）
-  carbon-don join [--name <代号>] [--solo] [--task <备注>] [--mode reply|verbose|quiet] [--pane %N]
+  carbon-don join [--name <代号>] [--solo|--group] [--task <备注>] [--mode reply|verbose|quiet] [--pane %N]  接入或原地切换群聊/单聊
   carbon-don rename <新名字> [--target <代号|%N>]
   carbon-don leave [--target <代号|%N>] [--note <退场备注>]
   carbon-don send <文件路径...> [--text <说明>] [--target <代号|%N>]   向 Discord 发送本地图片或文件
@@ -278,7 +278,8 @@ async function main(): Promise<void> {
     const scope: MemberScope = flags.solo ? 'solo' : 'group';
     const mode = strFlag(flags, 'mode') as NotifyMode | undefined;
     const { status, data } = await callHub<
-      { ok: true; member: Member; updated: boolean } | { ok: false; error: string }
+      | { ok: true; member: Member; updated: boolean; switchedScope?: boolean }
+      | { ok: false; error: string }
     >('POST', '/v1/members/join', {
       paneId,
       alias: strFlag(flags, 'name'),
@@ -296,9 +297,8 @@ async function main(): Promise<void> {
       m.scope === 'solo'
         ? `${m.soloRoomKind === 'channel' ? '专属单聊频道' : '专属单聊子区'} (${m.threadId})`
         : '主群 #warroom';
-    console.log(
-      `✅ ${m.emoji} ${m.alias} 已${data.updated ? '更新并' : ''}接入 Discord ${where}（pane ${m.paneId}）`,
-    );
+    const verb = data.switchedScope ? '切换至' : data.updated ? '更新并接入' : '接入';
+    console.log(`✅ ${m.emoji} ${m.alias} 已${verb} Discord ${where}（pane ${m.paneId}）`);
     return;
   }
 

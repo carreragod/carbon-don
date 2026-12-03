@@ -100,6 +100,16 @@ export type QueueActionResult = {
   view: MemberQueueView | null;
 };
 
+export type SwitchScopeResult =
+  | {
+      ok: true;
+      member: Member;
+      changed: boolean;
+      oldScope: MemberScope;
+      mainChannelId?: string;
+    }
+  | { ok: false; error: string };
+
 export type OutboundMessage = {
   text?: string;
   /** 消息视觉样式：由传输层渲染成对应卡片配色与抬头，避免同群多条消息粘成一团 */
@@ -250,6 +260,13 @@ export type TransportHandlers = {
     reason?: string;
   }): Promise<string>;
   onRenameCommand(args: { target: string; newName: string }): Promise<string>;
+  onSwitchScopeCommand?(args: {
+    target?: string;
+    targetScope: MemberScope;
+    channelId?: string;
+    beforeRetireOld?: (nextMember: Member) => Promise<void>;
+    retireDelayMs?: number;
+  }): Promise<SwitchScopeResult>;
   onModeCommand(args: { target: string; mode: NotifyMode }): Promise<string>;
   onHistoryCommand(args: { target: string; limit: number }): Promise<string>;
   onAllCommand(args: { userId: string; text: string }): Promise<string>;
@@ -354,7 +371,10 @@ export interface ChatTransport {
   readonly id: string;
   start(handlers: TransportHandlers): Promise<void>;
   stop(): Promise<void>;
-  spawnPersona(member: Member): Promise<{
+  spawnPersona(
+    member: Member,
+    opts?: { switchedFrom?: MemberScope },
+  ): Promise<{
     roleId?: string;
     threadId?: string;
     soloRoomKind?: 'channel' | 'thread';
@@ -365,6 +385,13 @@ export interface ChatTransport {
     member: Member,
     reasonText: string,
   ): Promise<{ roleDeleted: boolean; soloChannelDeleted?: boolean }>;
+  /** 可选：释放旧房间身份（群聊→单聊删旧 Role 并留传送门；单聊→群聊删旧单聊频道/归档子区），不发「已退出作战室」文案。 */
+  retireOldScopePersona?(
+    oldMember: Member,
+    newMember: Member,
+  ): Promise<{ roleDeleted: boolean; soloChannelDeleted?: boolean }>;
+  /** 可选：返回主群频道 ID（供跨房跳转提示渲染 <#channelId> 链接）。 */
+  getMainChannelId?(): string;
   postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
   /** 可选：原地编辑小弟发出的某条消息卡片（用于单张实时进展卡片滚动刷新） */
   editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;

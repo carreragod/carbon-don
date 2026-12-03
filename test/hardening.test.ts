@@ -32,7 +32,11 @@ import { formatHookCommand } from '../src/providers/hook-fs.ts';
 import { clearProviders, registerProvider } from '../src/providers/registry.ts';
 import { readIncremental } from '../src/providers/transcript-io.ts';
 import { flattenHookReports } from '../src/setup.ts';
-import { buildSlashCommands, handleSlashCommand } from '../src/transports/discord/commands.ts';
+import {
+  buildSlashCommands,
+  handleAutocomplete,
+  handleSlashCommand,
+} from '../src/transports/discord/commands.ts';
 import type { ChatTransport, Member, OutboundMessage } from '../src/transports/types.ts';
 
 const execFileAsync = promisify(execFile);
@@ -1057,6 +1061,125 @@ describe('Solo UX: recent 1-2 history replay on join & /end / 结束', () => {
       assert.ok(allPanelJson.includes(`cd:mode:set:${grp.id}:reply`));
       assert.ok(allPanelJson.includes(`cd:mode:set:${grp2.id}:reply`));
       assert.ok(allPanelJson.includes(`cd:mode:set:${solo.id}:reply`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('registers /solo & /group with scope-filtered autocomplete and pre-replies before deleting solo channel', async () => {
+    const cmds = buildSlashCommands();
+    assert.ok(cmds.some((c) => c.name === 'solo'), '/solo slash command must be registered');
+    assert.ok(cmds.some((c) => c.name === 'group'), '/group slash command must be registered');
+
+    const dir = mkdtempSync(join(tmpdir(), 'cd-solo-group-'));
+    try {
+      const reg = new MemberRegistry(join(dir, 'state.json'));
+      const grp = reg.upsert(
+        makeMember({ id: 'm_sg_grp', alias: '群仔', paneId: '%1', scope: 'group', roleId: 'r_1' }),
+      );
+      const solo = reg.upsert(
+        makeMember({
+          id: 'm_sg_solo',
+          alias: '单仔',
+          paneId: '%2',
+          scope: 'solo',
+          soloRoomKind: 'channel',
+          threadId: 'ch_solo_sg',
+        }),
+      );
+
+      const events: string[] = [];
+      const transport = new SimpleMockTransport();
+      (transport as unknown as ChatTransport).getMainChannelId = () => 'ch_main';
+      (transport as unknown as ChatTransport).retireOldScopePersona = async (oldMember) => {
+        events.push(`retire:${oldMember.scope}:${oldMember.threadId ?? oldMember.roleId}`);
+        return { roleDeleted: true, soloChannelDeleted: oldMember.scope === 'solo' };
+      };
+
+      const hub = new CarbonDonHub({
+        config: {
+          allowedUsers: ['u1'],
+          sessionAllowlist: [],
+          reaperIntervalMs: 0,
+          watcherIntervalMs: 0,
+        },
+        registry: reg,
+        transport,
+        verifyPresence: async () => 'ok',
+      });
+      const handlers = hub.transportHandlers();
+
+      // 1) autocomplete：/solo 只列群聊小弟，/group 只列单聊小弟
+      let soloChoices: { name: string; value: string }[] = [];
+      await handleAutocomplete(
+        {
+          commandName: 'solo',
+          options: { getFocused: () => ({ name: 'target', value: '' }) },
+          respond: async (c: { name: string; value: string }[]) => {
+            soloChoices = c;
+          },
+        } as unknown as import('discord.js').AutocompleteInteraction,
+        handlers,
+      );
+      assert.deepEqual(
+        soloChoices.map((c) => c.value),
+        ['群仔'],
+      );
+
+      let groupChoices: { name: string; value: string }[] = [];
+      await handleAutocomplete(
+        {
+          commandName: 'group',
+          options: { getFocused: () => ({ name: 'target', value: '' }) },
+          respond: async (c: { name: string; value: string }[]) => {
+            groupChoices = c;
+          },
+        } as unknown as import('discord.js').AutocompleteInteraction,
+        handlers,
+      );
+      assert.deepEqual(
+        groupChoices.map((c) => c.value),
+        ['单仔'],
+      );
+
+      // 2) 主群仅 1 个群聊小弟时，无参 /solo 直接自动切入单聊
+      let lastReply = '';
+      const makeCmdInteraction = (commandName: string, channelId: string, target?: string) =>
+        ({
+          commandName,
+          channelId,
+          user: { id: 'u1' },
+          options: {
+            getString: (name: string) => (name === 'target' ? (target ?? null) : null),
+          },
+          deferReply: async () => {
+            events.push('defer');
+          },
+          editReply: async (msg: string) => {
+            lastReply = msg;
+            events.push(`reply:${msg}`);
+            return { id: 'r1' };
+          },
+        }) as unknown as import('discord.js').ChatInputCommandInteraction;
+
+      await handleSlashCommand(makeCmdInteraction('solo', 'ch_main'), handlers, {
+        mainChannelId: 'ch_main',
+      });
+      assert.equal(reg.get(grp.id)?.scope, 'solo');
+      assert.match(lastReply, /群仔.*专属单聊/);
+
+      // 3) 在单聊频道内无参 /group → 必须先 editReply 再删旧单聊频道（防止 10003）
+      events.length = 0;
+      await handleSlashCommand(makeCmdInteraction('group', 'ch_solo_sg'), handlers, {
+        mainChannelId: 'ch_main',
+      });
+      const replyIdx = events.findIndex((e) => e.startsWith('reply:'));
+      const retireIdx = events.findIndex((e) => e.startsWith('retire:solo:ch_solo_sg'));
+      assert.ok(
+        replyIdx >= 0 && retireIdx > replyIdx,
+        `expected reply before retire, got ${events.join(' -> ')}`,
+      );
+      assert.equal(reg.get(solo.id)?.scope, 'group');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

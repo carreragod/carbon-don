@@ -65,6 +65,7 @@ import type {
   QuestionPromptPayload,
   SendKeyResult,
   SwitchModelResult,
+  SwitchScopeResult,
   TmuxActionResult,
   TmuxPaneView,
   TransportHandlers,
@@ -143,7 +144,7 @@ export type JoinInput = {
 };
 
 export type JoinOutcome =
-  | { ok: true; member: Member; updated: boolean }
+  | { ok: true; member: Member; updated: boolean; switchedScope?: boolean }
   | { ok: false; error: string };
 
 export class CarbonDonHub {
@@ -160,6 +161,7 @@ export class CarbonDonHub {
   #transport: ChatTransport;
   #startedAt = Date.now();
   #dismissing = new Set<string>();
+  #switchingScope = new Set<string>();
   #joining = new Map<string, Promise<JoinOutcome>>();
   #syncedAvatarUrls: string[] = [];
   /** 按成员 FIFO 队列跟踪老大发来的消息，驱动 📨/⏳/⚡ → 👀 → ✅/❌ 反应流转，以及 Hub 托管待发队列 */
@@ -1044,7 +1046,8 @@ export class CarbonDonHub {
               ? `专属单聊频道${m.threadId ? ` <#${m.threadId}>` : ''}`
               : `专属单聊子区${m.threadId ? ` <#${m.threadId}>` : ''}`
             : '主群';
-        return `${m.emoji} **${m.alias}** 已${res.updated ? '更新并' : ''}进入${where}（\`${m.paneDisplay}\`）`;
+        const actionVerb = res.switchedScope ? '切换至' : res.updated ? '更新并进入' : '进入';
+        return `${m.emoji} **${m.alias}** 已${actionVerb}${where}（\`${m.paneDisplay}\`）`;
       },
       onLeaveCommand: async ({ target, all, channelId, reason }) => {
         if (all || target?.toLowerCase() === 'all') {
@@ -1069,6 +1072,53 @@ export class CarbonDonHub {
         const res = await this.renameMember(target, newName);
         if (!res.ok) return `❌ 改名失败：${res.error}`;
         return `✅ **${res.oldAlias}** 已改名为 **${res.member.alias}**。`;
+      },
+      onSwitchScopeCommand: async ({
+        target,
+        targetScope,
+        channelId,
+        beforeRetireOld,
+        retireDelayMs,
+      }) => {
+        let member: Member | undefined;
+        if (target?.trim()) {
+          member = this.registry.findByTarget(target);
+          if (!member) return { ok: false, error: `找不到在场的小弟 \`${target}\`。` };
+        } else if (targetScope === 'group') {
+          member = channelId ? this.registry.findByThread(channelId) : undefined;
+          if (!member) {
+            const solos = this.registry.listByScope('solo');
+            if (solos.length === 1) {
+              member = solos[0];
+            } else if (solos.length === 0) {
+              return { ok: false, error: '当前没有在单聊中的小弟。' };
+            } else {
+              return {
+                ok: false,
+                error: '当前有多个单聊小弟，请指定目标小弟（或在对应单聊频道内直接发 `/group`）。',
+              };
+            }
+          }
+        } else {
+          member = channelId ? this.registry.findByThread(channelId) : undefined;
+          if (!member) {
+            const groups = this.registry.listByScope('group');
+            if (groups.length === 1) {
+              member = groups[0];
+            } else if (groups.length === 0) {
+              return { ok: false, error: '主群里目前没有可转单聊的小弟。' };
+            } else {
+              return {
+                ok: false,
+                error: '主群有多位小弟，请在 `/solo` 后选择要转单聊的小弟。',
+              };
+            }
+          }
+        }
+        return this.switchMemberScope(member!.id, targetScope, {
+          beforeRetireOld,
+          retireDelayMs,
+        });
       },
       onModeCommand: async ({ target, mode }) => {
         const m = this.registry.findByTarget(target);
@@ -1555,9 +1605,16 @@ export class CarbonDonHub {
           if (!rn.ok) return { ok: false, error: rn.error };
           current = rn.member;
         }
+        let switchedScope = false;
+        if (input.scope && input.scope !== current.scope) {
+          const sw = await this.switchMemberScope(current.id, input.scope);
+          if (!sw.ok) return { ok: false, error: sw.error };
+          current = sw.member;
+          switchedScope = sw.changed;
+        }
         this.#syncNodeMembers(targetNodeId);
         this.#cluster.sendFrame(targetNodeId, { type: 'kick_watcher' });
-        return { ok: true, member: current, updated: true };
+        return { ok: true, member: current, updated: true, switchedScope };
       }
 
       const id = this.registry.newId();
@@ -1669,8 +1726,15 @@ export class CarbonDonHub {
         if (!rn.ok) return { ok: false, error: rn.error };
         current = rn.member;
       }
+      let switchedScope = false;
+      if (input.scope && input.scope !== current.scope) {
+        const sw = await this.switchMemberScope(current.id, input.scope);
+        if (!sw.ok) return { ok: false, error: sw.error };
+        current = sw.member;
+        switchedScope = sw.changed;
+      }
       this.watcher.kick();
-      return { ok: true, member: current, updated: true };
+      return { ok: true, member: current, updated: true, switchedScope };
     }
 
     const id = this.registry.newId();
@@ -1756,6 +1820,165 @@ export class CarbonDonHub {
     this.registry.recordMessages(updated.id, ids);
     log.info('小弟更名', { nodeId: updated.nodeId, paneId: updated.paneId, oldAlias, newAlias });
     return { ok: true, member: updated, oldAlias };
+  }
+
+  /**
+   * 无缝原地切换群聊 ↔ 单聊（先建新房、再迁移进度与待发队列、最后释放旧房资源；建房失败自动回滚不丢小弟）。
+   */
+  async switchMemberScope(
+    target: string,
+    targetScope: MemberScope,
+    opts?: {
+      beforeRetireOld?: (nextMember: Member) => Promise<void>;
+      retireDelayMs?: number;
+    },
+  ): Promise<SwitchScopeResult> {
+    const existing = this.registry.findByTarget(target);
+    if (!existing) return { ok: false, error: `找不到在场的小弟 ${target}` };
+    if (this.#dismissing.has(existing.id)) return { ok: false, error: '该小弟正在退场中' };
+    if (this.#switchingScope.has(existing.id)) {
+      return { ok: false, error: '该小弟正在切换房间中，请稍候' };
+    }
+
+    const mainChannelId = this.#transport.getMainChannelId?.();
+    if (existing.scope === targetScope) {
+      return { ok: true, member: existing, changed: false, oldScope: existing.scope, mainChannelId };
+    }
+
+    this.#switchingScope.add(existing.id);
+    try {
+      const oldMember: Member = { ...existing };
+      const now = new Date().toISOString();
+      const candidate: Member = {
+        ...oldMember,
+        scope: targetScope,
+        roleId: undefined,
+        threadId: undefined,
+        soloRoomKind: undefined,
+        joinMessageId: undefined,
+        lastActiveAt: now,
+      };
+
+      // 1. 先建新房间（失败时旧房间与花名册完好无损）
+      let spawned: Awaited<ReturnType<ChatTransport['spawnPersona']>>;
+      try {
+        spawned = await this.#transport.spawnPersona(candidate, {
+          switchedFrom: oldMember.scope,
+        });
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+
+      // 2. 若即将删除旧单聊独立频道，剥离原消息里的死链（保留提示正文）
+      const deadSoloChannelId =
+        oldMember.scope === 'solo' && oldMember.soloRoomKind === 'channel'
+          ? oldMember.threadId
+          : undefined;
+      let nextLastPrompt = oldMember.lastPrompt;
+      if (deadSoloChannelId && nextLastPrompt?.channelId === deadSoloChannelId) {
+        nextLastPrompt = { text: nextLastPrompt.text, source: nextLastPrompt.source };
+      }
+      const curPrompt = this.#currentPrompt.get(oldMember.id);
+      if (deadSoloChannelId && curPrompt?.channelId === deadSoloChannelId) {
+        this.#currentPrompt.set(oldMember.id, { text: curPrompt.text, source: curPrompt.source });
+      }
+
+      // 3. 原地更新花名册并同步远端节点
+      const updated = this.registry.patch(oldMember.id, {
+        scope: targetScope,
+        roleId: spawned.roleId,
+        threadId: spawned.threadId,
+        soloRoomKind: spawned.soloRoomKind,
+        joinMessageId: spawned.joinMessageId,
+        lastPrompt: nextLastPrompt,
+        lastActiveAt: now,
+      })!;
+      if (spawned.joinMessageId) {
+        this.registry.recordMessages(updated.id, [spawned.joinMessageId]);
+      }
+      if (updated.nodeId) {
+        this.#syncNodeMembers(updated.nodeId);
+      }
+
+      // 4. 迁移进行中的实况进展卡片（保留已入队的待发消息）
+      await this.liveProgress.migrateRoom(oldMember, updated, this.#liveIo(), {
+        freezeOldCard: oldMember.scope === 'group' || oldMember.soloRoomKind === 'thread',
+        oldCardNote:
+          updated.scope === 'solo'
+            ? `↗️ 已转入专属单聊${updated.threadId ? ` <#${updated.threadId}>` : ''}`
+            : `↗️ 已转回主群${mainChannelId ? ` <#${mainChannelId}>` : ''}`,
+        clearDeadChannelLink: deadSoloChannelId,
+      });
+
+      // 5. 若有挂起的交互选择题卡片，在新房间补发一份以便继续点选
+      for (const qState of this.#pendingQuestions.values()) {
+        if (qState.memberId !== updated.id || qState.prompt.status !== 'pending') continue;
+        try {
+          const ids = await this.#transport.postAs(updated, {
+            style: 'system',
+            accentColor: 0xf0b132,
+            questionPrompt: qState.prompt,
+          });
+          if (ids[0]) qState.cardMessageId = ids[0];
+          this.registry.recordMessages(updated.id, ids);
+        } catch (err) {
+          log.debug('迁移交互提问卡片失败（忽略）', { alias: updated.alias, err: String(err) });
+        }
+      }
+
+      // 6. 群聊 → 单聊：自动回放最近 1~2 条原生对话历史，方便直接衔接
+      if (updated.scope === 'solo') {
+        await this.#postSoloRecentHistory(updated);
+      }
+
+      // 7. 若是从即将删除的单聊频道内触发，先回调送出确认提示再删旧频道
+      if (opts?.beforeRetireOld) {
+        await opts.beforeRetireOld(updated);
+      }
+      if (opts?.retireDelayMs && opts.retireDelayMs > 0 && deadSoloChannelId) {
+        await new Promise((r) => setTimeout(r, opts.retireDelayMs));
+      }
+
+      // 8. 释放旧房间身份（旧 Role 或旧单聊频道/子区）；失败保留孤儿记录供巡检自动清理
+      try {
+        const retireRes = this.#transport.retireOldScopePersona
+          ? await this.#transport.retireOldScopePersona(oldMember, updated)
+          : await this.#transport.dismissPersona(
+              oldMember,
+              updated.scope === 'solo'
+                ? `💬 已转入专属单聊${updated.threadId ? ` <#${updated.threadId}>` : ''}`
+                : `👥 已转回主群${mainChannelId ? ` <#${mainChannelId}>` : ''}`,
+            );
+        if (retireRes.roleDeleted) {
+          this.registry.markRoleDeleted(oldMember.roleId);
+        }
+        if (
+          oldMember.scope === 'solo' &&
+          oldMember.soloRoomKind === 'channel' &&
+          retireRes.soloChannelDeleted !== false
+        ) {
+          this.registry.markSoloChannelDeleted(oldMember.threadId);
+        }
+      } catch (err) {
+        log.warn('切换房间后清理旧房间资源异常（已保留待巡检重试）', {
+          alias: updated.alias,
+          from: oldMember.scope,
+          to: updated.scope,
+          err: String(err),
+        });
+      }
+
+      log.info('小弟切换房间模式', {
+        nodeId: updated.nodeId,
+        alias: updated.alias,
+        paneId: updated.paneId,
+        from: oldMember.scope,
+        to: updated.scope,
+      });
+      return { ok: true, member: updated, changed: true, oldScope: oldMember.scope, mainChannelId };
+    } finally {
+      this.#switchingScope.delete(existing.id);
+    }
   }
 
   async dismissMember(memberId: string, reasonText: string): Promise<Member | null> {

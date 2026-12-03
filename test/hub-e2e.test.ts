@@ -1089,4 +1089,170 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('switches member scope bidirectionally (group <-> solo) preserving queue, live card, and rolling back on spawn failure', async () => {
+    registerProvider(agyProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-scope-e2e-'));
+    const transcript = join(dir, 'agy.jsonl');
+    writeFileSync(
+      transcript,
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: 'USER',
+          type: 'USER_INPUT',
+          content: '帮我查一下登录态',
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          content: '已经定位到 token 过期逻辑。',
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const retired: { oldMember: Member; newMember: Member }[] = [];
+    let failNextSpawn = false;
+    const transport = new MockTransport();
+    const baseSpawn = transport.spawnPersona.bind(transport);
+    transport.spawnPersona = async (member: Member) => {
+      if (failNextSpawn) {
+        failNextSpawn = false;
+        throw new Error('discord rate limited');
+      }
+      const res = await baseSpawn(member);
+      if (member.scope === 'solo') {
+        return { ...res, soloRoomKind: 'channel' as const };
+      }
+      return res;
+    };
+    (transport as unknown as ChatTransport).retireOldScopePersona = async (
+      oldMember: Member,
+      newMember: Member,
+    ) => {
+      retired.push({ oldMember, newMember });
+      return { roleDeleted: true, soloChannelDeleted: oldMember.scope === 'solo' };
+    };
+    (transport as unknown as ChatTransport).getMainChannelId = () => 'ch_warroom';
+
+    const registry = new MemberRegistry(join(dir, 'state.json'));
+    const hub = new CarbonDonHub({
+      config: {
+        allowedUsers: ['boss_1'],
+        sessionAllowlist: [],
+        reaperIntervalMs: 0,
+        watcherIntervalMs: 0,
+        cursorFile: join(dir, 'cursors.json'),
+      },
+      registry,
+      transport,
+      verifyPresence: async () => 'ok',
+      sendKeysFn: async () => {},
+      sendRawKeysFn: async () => {},
+    });
+
+    try {
+      const m = registry.upsert({
+        id: 'm_scope_1',
+        alias: '基米',
+        providerId: 'agy',
+        displayName: 'agy',
+        emoji: '🔵',
+        roleColor: 0x58a6ff,
+        avatarUrl: 'https://cdn.example/a.png',
+        scope: 'group',
+        notifyMode: 'verbose',
+        paneId: '%81',
+        panePid: 181,
+        paneTty: '/dev/pts/81',
+        paneDisplay: 'work:0.0',
+        cwd: dir,
+        sessionId: 'sess_scope_1',
+        transcriptPath: transcript,
+        roleId: 'role_initial',
+        joinMessageId: 'join_initial',
+        joinedAt: new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+      });
+
+      // 1) 在群聊里发两条消息：第 1 条进行中（长出实况卡片），第 2 条进入待发队列
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'sc_m1',
+        mentionedRoleIds: ['role_initial'],
+        text: '<@&role_initial> 第一条任务',
+        attachments: [],
+      });
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'sc_m2',
+        mentionedRoleIds: ['role_initial'],
+        text: '<@&role_initial> 第二条排队任务',
+        attachments: [],
+      });
+      assert.equal(hub.getMemberQueueView(m.id)?.items.length, 1);
+
+      // 2) 若建新房失败，自动回滚，旧群聊身份与状态完好无损
+      failNextSpawn = true;
+      const failed = await hub.switchMemberScope(m.id, 'solo');
+      assert.equal(failed.ok, false);
+      assert.equal(registry.get(m.id)?.scope, 'group');
+      assert.equal(registry.get(m.id)?.roleId, 'role_initial');
+      assert.equal(retired.length, 0);
+
+      // 3) 群聊 → 单聊：保留代号/头像/档位/队列，旧卡定格，新单聊频道续播实况卡并回放历史，旧 Role 回收
+      const toSolo = await hub.switchMemberScope(m.id, 'solo');
+      assert.equal(toSolo.ok, true);
+      if (!toSolo.ok) throw new Error('expected ok');
+      assert.equal(toSolo.changed, true);
+      assert.equal(toSolo.member.scope, 'solo');
+      assert.equal(toSolo.member.alias, '基米');
+      assert.equal(toSolo.member.avatarUrl, 'https://cdn.example/a.png');
+      assert.equal(toSolo.member.roleId, undefined);
+      assert.ok(toSolo.member.threadId);
+      assert.equal(retired.length, 1);
+      assert.equal(retired[0]?.oldMember.roleId, 'role_initial');
+      assert.equal(registry.knownRoleIds().has('role_initial'), false);
+      // 队列完好保留
+      assert.equal(hub.getMemberQueueView(m.id)?.items.length, 1);
+      // 新单聊频道里应有续播的实况卡片 + 回放的历史消息
+      const soloPosts = transport.posted.filter((p) => p.member.scope === 'solo');
+      assert.ok(soloPosts.some((p) => p.msg.title?.includes('实时进展')));
+      assert.ok(soloPosts.some((p) => p.msg.title?.includes('最近历史')));
+
+      // 4) 单聊 → 群聊：清理旧单聊频道并剥离 lastPrompt 里的死频道链接，同时保留队列
+      const soloChannelId = toSolo.member.threadId!;
+      registry.patch(m.id, {
+        lastPrompt: {
+          text: '单聊里的问题',
+          source: 'discord',
+          channelId: soloChannelId,
+          messageId: 'solo_msg_1',
+        },
+      });
+      const toGroup = await hub.switchMemberScope(m.id, 'group');
+      assert.equal(toGroup.ok, true);
+      if (!toGroup.ok) throw new Error('expected ok');
+      assert.equal(toGroup.changed, true);
+      assert.equal(toGroup.member.scope, 'group');
+      assert.equal(toGroup.member.threadId, undefined);
+      assert.ok(toGroup.member.roleId);
+      assert.equal(toGroup.member.lastPrompt?.text, '单聊里的问题');
+      assert.equal(toGroup.member.lastPrompt?.channelId, undefined);
+      assert.equal(registry.knownSoloChannelIds().has(soloChannelId), false);
+      assert.equal(hub.getMemberQueueView(m.id)?.items.length, 1);
+
+      // 5) 幂等：已在群聊再次切群聊返回 changed: false 且不重复 spawn
+      const spawnBefore = transport.spawned.length;
+      const noop = await hub.switchMemberScope(m.id, 'group');
+      assert.equal(noop.ok, true);
+      if (noop.ok) assert.equal(noop.changed, false);
+      assert.equal(transport.spawned.length, spawnBefore);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

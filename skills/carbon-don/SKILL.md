@@ -1,7 +1,7 @@
 ---
 name: carbon-don
 description: |
-  Join, rename, send images/files to, or leave the user's Discord warroom (`carbon-don`) from a running tmux coding agent (Claude Code, agy, ...). Use whenever the user says "join don", "加入 don", "进 don", "单聊加入 don", "don 改名叫...", "退出 don", "leave don", "发到 don", "把这张图发到 don", "加入作战室", "退出作战室", "发到作战室", "加入 warroom", "加入 discord", "退出 discord", or "send image to don/discord". Joining attaches this tmux pane to the Discord warroom so final replies sync automatically via hooks/native transcript and the user can reply or send images from Discord straight into this pane.
+  Join, switch between group/solo mode, rename, send images/files to, or leave the user's Discord warroom (`carbon-don`) from a running tmux coding agent (Claude Code, agy, ...). Use whenever the user says "join don", "加入 don", "进 don", "单聊加入 don", "转单聊", "切单聊", "切到单聊", "转群聊", "放回主群", "回群里", "switch to solo", "switch to group", "don 改名叫...", "退出 don", "leave don", "发到 don", "把这张图发到 don", "加入作战室", "退出作战室", "发到作战室", "加入 warroom", "加入 discord", "退出 discord", or "send image to don/discord". Joining attaches this tmux pane to the Discord warroom so final replies sync automatically via hooks/native transcript and the user can reply or send images from Discord straight into this pane.
 ---
 
 # carbon-don
@@ -28,6 +28,18 @@ Every agent entering the warroom needs a clear, recognizable name:
   ```
 
 After `join` succeeds, confirm in one short sentence. **Do NOT manually call `carbon-don say` for normal text replies** — your final replies sync to Discord automatically through hooks and your native transcript.
+
+## Switch between Group & Solo (原地切换群聊/单聊)
+
+If this pane is **already joined** and the user asks to move between group chat and solo chat (e.g. "转单聊", "切到单聊", "转群聊", "放回主群", "switch to solo/group"), run `join` directly without leaving or re-asking for a name:
+
+```bash
+# Group → Solo (creates dedicated channel, preserves name/avatar/queue/progress):
+carbon-don join --solo
+
+# Solo → Group (moves back to #warroom, cleans up solo channel):
+carbon-don join --group
+```
 
 ## Receiving images/files from Discord
 

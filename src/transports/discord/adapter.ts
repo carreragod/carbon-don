@@ -50,6 +50,7 @@ import {
   AGENTS_ROW_JOIN_PREFIX,
   AGENTS_ROW_LEAVE_PREFIX,
   AGENTS_ROW_PEEK_PREFIX,
+  AGENTS_ROW_SCOPE_PREFIX,
   AGENTS_SELECT_PEEK_ID,
   ASK_CANCEL_PREFIX,
   ASK_CUSTOM_PREFIX,
@@ -76,6 +77,7 @@ import {
   buildTmuxRunModal,
   buildTmuxScreenPanel,
   DISMISS_BTN_PREFIX,
+  formatSwitchScopeResult,
   handleAutocomplete,
   handleSlashCommand,
   KEYS_CUSTOM_PREFIX,
@@ -93,9 +95,11 @@ import {
   PEEK_JOIN_PREFIX,
   PEEK_PAGE_PREFIX,
   PEEK_REFRESH_PREFIX,
+  PEEK_SCOPE_PREFIX,
   PEEK_VIEW_PREFIX,
   QUEUE_ACT_PREFIX,
   registerGuildCommands,
+  SWITCH_SCOPE_BTN_PREFIX,
   TMUX_FILTER_ID,
   TMUX_NAV_PREFIX,
   TMUX_NEWSESS_BTN_PREFIX,
@@ -373,7 +377,14 @@ export class DiscordTransport implements ChatTransport {
     return this.#requireWebhook();
   }
 
-  async spawnPersona(member: Member): Promise<{
+  getMainChannelId(): string {
+    return this.#opts.channelId;
+  }
+
+  async spawnPersona(
+    member: Member,
+    opts?: { switchedFrom?: 'group' | 'solo' },
+  ): Promise<{
     roleId?: string;
     threadId?: string;
     soloRoomKind?: 'channel' | 'thread';
@@ -423,13 +434,21 @@ export class DiscordTransport implements ChatTransport {
       );
     } else if (soloRoomKind === 'channel') {
       lines.push(
-        '💬 专属单聊频道：直接打字即注入终端，发 `/end`（或 `结束` / `退下`）或点下方按钮可随时收工并清理本频道。',
+        '💬 专属单聊频道：直接打字即注入终端，发 `/group`（或点下方「转群聊」）可回主群，发 `/end`（或 `结束` / `退下`）可随时收工并清理本频道。',
       );
     } else {
       lines.push(
-        '💬 专属单聊子区：直接打字即注入终端，发 `/end`（或 `结束` / `退下`）或点下方按钮可随时收工。（给 Bot 身份组开启「管理频道」权限后将自动升级为独立频道）',
+        '💬 专属单聊子区：直接打字即注入终端，发 `/group` 可回主群，发 `/end`（或 `结束` / `退下`）可随时收工。（给 Bot 身份组开启「管理频道」权限后将自动升级为独立频道）',
       );
     }
+
+    const nodeTag = member.nodeId ? ` (${member.nodeId})` : '';
+    const title =
+      opts?.switchedFrom === 'group' && member.scope === 'solo'
+        ? `💬 已转入专属单聊 · ${member.displayName}${nodeTag}`
+        : opts?.switchedFrom === 'solo' && member.scope === 'group'
+          ? `👥 已转回主群 · ${member.displayName}${nodeTag}`
+          : `🟢 加入了作战室 · ${member.displayName}${nodeTag}`;
 
     const ids = await sendViaWebhook(
       webhook,
@@ -437,7 +456,7 @@ export class DiscordTransport implements ChatTransport {
       {
         style: 'system',
         accentColor: 0x3fb950,
-        title: `🟢 加入了作战室 · ${member.displayName}${member.nodeId ? ` (${member.nodeId})` : ''}`,
+        title,
         text: lines.join('\n'),
       },
       [buildDismissRow(tempMember)],
@@ -524,6 +543,56 @@ export class DiscordTransport implements ChatTransport {
       return { roleDeleted: true };
     }
     const roleDeleted = await deleteMemberRole(guild, member.roleId);
+    return { roleDeleted };
+  }
+
+  async retireOldScopePersona(
+    oldMember: Member,
+    newMember: Member,
+  ): Promise<{ roleDeleted: boolean; soloChannelDeleted?: boolean }> {
+    const guild = this.#requireGuild();
+
+    if (oldMember.scope === 'solo' && oldMember.soloRoomKind === 'channel') {
+      if (oldMember.threadId) this.#soloWebhooks.delete(oldMember.threadId);
+      const soloChannelDeleted = await deleteSoloChannel(
+        guild,
+        oldMember.threadId,
+        `carbon-don switched ${oldMember.alias} solo -> group`,
+      );
+      return { roleDeleted: true, soloChannelDeleted };
+    }
+
+    const webhook = await this.#resolveWebhook(oldMember);
+    await clearWebhookMessageComponents(webhook, oldMember);
+    try {
+      await sendViaWebhook(
+        webhook,
+        oldMember,
+        oldMember.scope === 'group'
+          ? {
+              style: 'system',
+              accentColor: 0x58a6ff,
+              title: '💬 已转入专属单聊',
+              text: `已移至专属单聊${newMember.threadId ? ` <#${newMember.threadId}>` : ''}，点击频道链接直接继续对话。`,
+            }
+          : {
+              style: 'system',
+              accentColor: 0x58a6ff,
+              title: '👥 已转回主群',
+              text: `已移回主群 <#${this.#opts.channelId}>，本子区即将归档。`,
+            },
+        undefined,
+        this.#providerIcons,
+      );
+    } catch (err) {
+      log.debug('发送房间切换提示失败（忽略）', { alias: oldMember.alias, err: String(err) });
+    }
+
+    if (oldMember.scope === 'solo') {
+      await archiveSoloThread(guild, oldMember.threadId);
+      return { roleDeleted: true };
+    }
+    const roleDeleted = await deleteMemberRole(guild, oldMember.roleId);
     return { roleDeleted };
   }
 
@@ -835,6 +904,7 @@ export class DiscordTransport implements ChatTransport {
         await handleSlashCommand(interaction, wrappedHandlers, {
           clearMessages: (args) => this.#clearChannelMessages(args),
           providerIcons: this.#providerIcons,
+          mainChannelId: this.#opts.channelId,
           onPanelSent: (msgId, isV2) => this.#trackEphemeralPanel(msgId, interaction, isV2),
         }).catch(async (err) => {
           log.error('Slash Command 执行失败', err);
@@ -864,6 +934,7 @@ export class DiscordTransport implements ChatTransport {
         await handleSlashCommand(interaction, wrappedHandlers, {
           clearMessages: (args) => this.#clearChannelMessages(args),
           providerIcons: this.#providerIcons,
+          mainChannelId: this.#opts.channelId,
           onPanelSent: (msgId, isV2) => this.#trackEphemeralPanel(msgId, interaction, isV2),
         }).catch(async (err) => {
           log.error('Slash Command 执行失败', err);
@@ -909,6 +980,7 @@ export class DiscordTransport implements ChatTransport {
       await handleSlashCommand(interaction, this.#handlers, {
         clearMessages: (args) => this.#clearChannelMessages(args),
         providerIcons: this.#providerIcons,
+        mainChannelId: this.#opts.channelId,
         onPanelSent: (msgId, isV2) => this.#trackEphemeralPanel(msgId, interaction, isV2),
       }).catch(async (err) => {
         log.error('Slash Command 执行失败', err);
@@ -1463,6 +1535,79 @@ export class DiscordTransport implements ChatTransport {
       return;
     }
 
+    // /agents 行内按钮：原地切换群聊 ↔ 单聊并刷新当前页
+    if (interaction.isButton() && interaction.customId.startsWith(AGENTS_ROW_SCOPE_PREFIX)) {
+      const parts = interaction.customId.slice(AGENTS_ROW_SCOPE_PREFIX.length).split(':');
+      const targetScope = parts[0] === 's' ? 'solo' : 'group';
+      const memberId = parts[1] ?? '';
+      const page = Number(parts[2]) || 1;
+      const filter = parts.slice(3).join(':') || 'all';
+      if (!this.#handlers.onSwitchScopeCommand || !memberId) {
+        await interaction
+          .reply({ content: '❌ 当前版本未启用房间切换能力。', flags: MessageFlags.Ephemeral })
+          .catch(() => {});
+        return;
+      }
+      const cur = this.#handlers.listActiveMembers().find((m) => m.id === memberId);
+      const isInDeletedSoloRoom =
+        targetScope === 'group' && cur?.scope === 'solo' && cur.threadId === interaction.channelId;
+
+      if (isInDeletedSoloRoom) {
+        let acked = false;
+        try {
+          await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+          acked = true;
+        } catch (err) {
+          log.warn('行内切群聊 deferReply 超时，仍继续切换', String(err));
+        }
+        let repliedBeforeRetire = false;
+        const res = await this.#handlers.onSwitchScopeCommand({
+          target: memberId,
+          targetScope,
+          channelId: interaction.channelId,
+          retireDelayMs: cur?.soloRoomKind === 'channel' ? 800 : 0,
+          beforeRetireOld: async (nextMember) => {
+            if (!acked) return;
+            repliedBeforeRetire = true;
+            await interaction
+              .editReply(
+                cur?.soloRoomKind === 'channel'
+                  ? `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>，本单聊频道即将清理…`
+                  : `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>（本子区即将归档）。`,
+              )
+              .catch(() => {});
+          },
+        });
+        if (acked && !repliedBeforeRetire) {
+          await interaction.editReply(formatSwitchScopeResult(res)).catch(() => {});
+        }
+        return;
+      }
+
+      let acked = false;
+      try {
+        await interaction.deferUpdate();
+        acked = true;
+      } catch (err) {
+        log.warn('行内切换房间 deferUpdate 超时，仍继续切换', String(err));
+      }
+      const res = await this.#handlers.onSwitchScopeCommand({
+        target: memberId,
+        targetScope,
+        channelId: interaction.channelId,
+      });
+      if (acked) {
+        const panes = await this.#fetchAndCachePanes();
+        await interaction
+          .editReply(buildAgentsPanel(panes, { filter, page, providerIcons: this.#providerIcons }))
+          .catch(() => {});
+        await interaction
+          .followUp({ content: formatSwitchScopeResult(res), flags: MessageFlags.Ephemeral })
+          .catch(() => {});
+      }
+      return;
+    }
+
     // /agents 行内按钮：原地让小弟退下并刷新当前页
     if (interaction.isButton() && interaction.customId.startsWith(AGENTS_ROW_LEAVE_PREFIX)) {
       const parts = interaction.customId.slice(AGENTS_ROW_LEAVE_PREFIX.length).split(':');
@@ -1520,6 +1665,81 @@ export class DiscordTransport implements ChatTransport {
         } catch (err) {
           log.debug('收起已关闭面板失败（忽略）', String(err));
         }
+      }
+      return;
+    }
+
+    if (interaction.isButton() && interaction.customId.startsWith(PEEK_SCOPE_PREFIX)) {
+      const parts = interaction.customId.slice(PEEK_SCOPE_PREFIX.length).split(':');
+      const targetScope = parts[0] === 's' ? 'solo' : 'group';
+      const memberId = parts[1] ?? '';
+      const paneRef = parts.slice(2).join(':');
+      if (!this.#handlers.onSwitchScopeCommand || !memberId) {
+        await interaction
+          .reply({ content: '❌ 当前版本未启用房间切换能力。', flags: MessageFlags.Ephemeral })
+          .catch(() => {});
+        return;
+      }
+      const cur = this.#handlers.listActiveMembers().find((m) => m.id === memberId);
+      const isInDeletedSoloRoom =
+        targetScope === 'group' && cur?.scope === 'solo' && cur.threadId === interaction.channelId;
+
+      if (isInDeletedSoloRoom) {
+        let acked = false;
+        try {
+          await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+          acked = true;
+        } catch (err) {
+          log.warn('预览切群聊 deferReply 超时，仍继续切换', String(err));
+        }
+        let repliedBeforeRetire = false;
+        const res = await this.#handlers.onSwitchScopeCommand({
+          target: memberId,
+          targetScope,
+          channelId: interaction.channelId,
+          retireDelayMs: cur?.soloRoomKind === 'channel' ? 800 : 0,
+          beforeRetireOld: async (nextMember) => {
+            if (!acked) return;
+            repliedBeforeRetire = true;
+            await interaction
+              .editReply(
+                cur?.soloRoomKind === 'channel'
+                  ? `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>，本单聊频道即将清理…`
+                  : `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>（本子区即将归档）。`,
+              )
+              .catch(() => {});
+          },
+        });
+        if (acked && !repliedBeforeRetire) {
+          await interaction.editReply(formatSwitchScopeResult(res)).catch(() => {});
+        }
+        return;
+      }
+
+      let acked = false;
+      try {
+        await interaction.deferUpdate();
+        acked = true;
+      } catch (err) {
+        log.warn('预览切换房间 deferUpdate 超时，仍继续切换', String(err));
+      }
+      const res = await this.#handlers.onSwitchScopeCommand({
+        target: memberId,
+        targetScope,
+        channelId: interaction.channelId,
+      });
+      if (acked) {
+        const parsedRef = parsePaneRef(paneRef);
+        const [preview, allPanes] = await Promise.all([
+          this.#handlers.peekPaneContext(parsedRef.paneId, parsedRef.nodeId),
+          this.#fetchAndCachePanes(),
+        ]);
+        if (preview) {
+          await interaction.editReply(buildPeekPanel(preview, { allPanes })).catch(() => {});
+        }
+        await interaction
+          .followUp({ content: formatSwitchScopeResult(res), flags: MessageFlags.Ephemeral })
+          .catch(() => {});
       }
       return;
     }
@@ -2147,6 +2367,53 @@ export class DiscordTransport implements ChatTransport {
             )
             .catch(() => {});
         }
+      }
+      return;
+    }
+
+    if (interaction.isButton() && interaction.customId.startsWith(SWITCH_SCOPE_BTN_PREFIX)) {
+      const rest = interaction.customId.slice(SWITCH_SCOPE_BTN_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const targetScope = rest.slice(0, sep) === 's' ? 'solo' : 'group';
+      const memberId = rest.slice(sep + 1);
+      if (!this.#handlers.onSwitchScopeCommand || !memberId) {
+        await interaction
+          .reply({ content: '❌ 当前版本未启用房间切换能力。', flags: MessageFlags.Ephemeral })
+          .catch(() => {});
+        return;
+      }
+      let acked = false;
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        acked = true;
+      } catch (err) {
+        log.warn('房间切换按钮 deferReply 超时，仍继续执行', String(err));
+      }
+      const cur = this.#handlers.listActiveMembers().find((m) => m.id === memberId);
+      const isInDeletedSoloRoom =
+        targetScope === 'group' && cur?.scope === 'solo' && cur.threadId === interaction.channelId;
+      let repliedBeforeRetire = false;
+      const res = await this.#handlers.onSwitchScopeCommand({
+        target: memberId,
+        targetScope,
+        channelId: interaction.channelId,
+        retireDelayMs: isInDeletedSoloRoom && cur?.soloRoomKind === 'channel' ? 800 : 0,
+        beforeRetireOld: isInDeletedSoloRoom
+          ? async (nextMember) => {
+              if (!acked) return;
+              repliedBeforeRetire = true;
+              await interaction
+                .editReply(
+                  cur?.soloRoomKind === 'channel'
+                    ? `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>，本单聊频道即将清理…`
+                    : `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>（本子区即将归档）。`,
+                )
+                .catch(() => {});
+            }
+          : undefined,
+      });
+      if (acked && !repliedBeforeRetire) {
+        await interaction.editReply(formatSwitchScopeResult(res)).catch(() => {});
       }
       return;
     }
