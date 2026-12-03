@@ -101,6 +101,7 @@
       'topo.btnLid': '模拟 mbp 合盖',
       'topo.btnLidWake': '模拟 mbp 开盖重连',
       'topo.btnPulse': '派发跨机指令',
+      'topo.pillBoss': '老大 · Discord',
       'cluster.p1Title': '零公网暴露',
       'cluster.p1Desc': '集群 WS 绑定 Tailscale 内网 IP，握手全程 HMAC-SHA256 签名校验。',
       'cluster.p2Title': '合盖离线保护',
@@ -222,6 +223,7 @@
       'topo.btnLid': 'Simulate mbp Lid Close',
       'topo.btnLidWake': 'Wake & Reconnect mbp',
       'topo.btnPulse': 'Dispatch Cluster Pulse',
+      'topo.pillBoss': 'The Boss · Discord',
       'cluster.p1Title': 'Zero Public Exposure',
       'cluster.p1Desc': 'Bind cluster WS to your Tailscale IP with HMAC-SHA256 authenticated handshakes.',
       'cluster.p2Title': 'Lid-Close Protection',
@@ -422,14 +424,14 @@
     });
   }
 
-  // Interactive Multi-Node Cluster Topology
+  // Interactive Multi-Node Cluster Topology (Top-Down Boss Command Pyramid)
   const TOPO_NODES = {
-    discord: {
-      name: 'Discord Warroom',
-      badge: 'COMMAND SURFACE // MOBILE & DESKTOP',
-      lat: 'Gateway + REST (295ms)',
-      zh: '你的私人 Discord 服务器：承载 #warroom 群聊大厅、💬 单聊独立频道、/agents /keys /mode /tmux 面板与原生 Modal 提问表单。',
-      en: 'Your private Discord server hosting #warroom lobby, dedicated solo channels, /agents /keys /mode /tmux panels, and native question modals.',
+    boss: {
+      name: '老大 · Carbon Boss (Discord Warroom)',
+      badge: 'COMMANDER // APEX',
+      lat: 'Phone & Desktop → Gateway (295ms)',
+      zh: '唯一碳基老大坐镇最高指挥位：随时在手机或桌面 Discord 发号施令，通过主 Hub 向下调度所有本机与远端节点的原生硅基小弟。',
+      en: 'The sole Carbon Boss at the apex: issue orders from phone or desktop Discord, cascading down through the Hub to every local and remote silicon agent.',
     },
     hub: {
       name: 'ffl-hub (Main Hub)',
@@ -470,7 +472,7 @@
     },
   };
 
-  let selectedTopoNode = 'hub';
+  let selectedTopoNode = 'boss';
   let mbpSleeping = false;
   const topoStage = document.getElementById('topoStage');
 
@@ -546,7 +548,7 @@
   });
 
   document.getElementById('topoPulseBtn')?.addEventListener('click', () => {
-    renderTopoSelection('hub');
+    renderTopoSelection('boss');
     if (!prefersReducedMotion) {
       topoStage?.classList.remove('dispatching');
       void topoStage?.offsetWidth;
@@ -559,7 +561,7 @@
     renderTopoSelection(selectedTopoNode);
   });
 
-  renderTopoSelection('hub');
+  renderTopoSelection('boss');
 
   // Quick Start Tabs
   document.querySelectorAll('.qtab').forEach((tab) => {

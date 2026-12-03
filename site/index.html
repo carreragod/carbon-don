@@ -872,19 +872,23 @@
               </div>
             </div>
 
-            <!-- Precision Vector Star/Mesh Topology SVG -->
+            <!-- Precision Top-Down Command Pyramid Topology SVG -->
             <div class="topo-svg-wrap">
               <svg
                 id="topoSvg"
                 class="topo-svg"
-                viewBox="0 0 1120 486"
+                viewBox="0 0 1120 620"
                 role="img"
-                aria-label="carbon-don multi-machine star cluster topology"
+                aria-label="carbon-don top-down boss command hierarchy topology"
               >
                 <defs>
+                  <linearGradient id="topoBossBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#fbe2a6" />
+                    <stop offset="50%" stop-color="#f5bd58" />
+                    <stop offset="100%" stop-color="#ff6b57" />
+                  </linearGradient>
                   <linearGradient id="topoHubBorder" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#f8d284" />
-                    <stop offset="55%" stop-color="#f5bd58" />
+                    <stop offset="0%" stop-color="#f5bd58" />
                     <stop offset="100%" stop-color="#22d3ee" />
                   </linearGradient>
                   <radialGradient id="hubGlow" cx="50%" cy="50%" r="50%">
@@ -892,153 +896,166 @@
                     <stop offset="60%" stop-color="rgba(34, 211, 238, 0.06)" />
                     <stop offset="100%" stop-color="transparent" />
                   </radialGradient>
+                  <clipPath id="topoBossClip">
+                    <circle cx="416" cy="70" r="32" />
+                  </clipPath>
                 </defs>
 
-                <!-- Tactical Radar Rings centered on Hub -->
+                <!-- Tactical Radar Rings centered on Hub Core -->
                 <g class="topo-radar" aria-hidden="true">
-                  <circle cx="420" cy="235" r="220" fill="url(#hubGlow)" />
-                  <circle cx="420" cy="235" r="118" fill="none" stroke="rgba(245, 189, 88, 0.14)" stroke-dasharray="4 6" />
-                  <circle cx="420" cy="235" r="172" fill="none" stroke="rgba(34, 211, 238, 0.1)" stroke-dasharray="2 8" />
-                  <circle cx="420" cy="235" r="228" fill="none" stroke="rgba(148, 163, 184, 0.07)" />
+                  <circle cx="560" cy="240" r="230" fill="url(#hubGlow)" />
+                  <circle cx="560" cy="240" r="112" fill="none" stroke="rgba(245, 189, 88, 0.16)" stroke-dasharray="4 6" />
+                  <circle cx="560" cy="240" r="168" fill="none" stroke="rgba(34, 211, 238, 0.1)" stroke-dasharray="2 8" />
+                  <circle cx="560" cy="240" r="224" fill="none" stroke="rgba(148, 163, 184, 0.07)" />
                 </g>
 
-                <!-- Tailscale Mesh Zone Bracket -->
+                <!-- Tailscale Private Mesh Zone enclosing Remote Nodes + Leaves -->
                 <g class="topo-zone" aria-hidden="true">
-                  <rect x="668" y="18" width="438" height="444" rx="16" fill="rgba(34, 211, 238, 0.025)" stroke="rgba(34, 211, 238, 0.16)" stroke-dasharray="6 6" />
-                  <text x="686" y="37" class="topo-zone-label">TAILSCALE MESH · HMAC-SHA256 WS · ZERO BOT TOKEN</text>
+                  <rect x="302" y="356" width="796" height="240" rx="16" fill="rgba(34, 211, 238, 0.025)" stroke="rgba(34, 211, 238, 0.18)" stroke-dasharray="6 6" />
+                  <text x="320" y="377" class="topo-zone-label">TAILSCALE MESH · HMAC-SHA256 WS · ZERO BOT TOKEN</text>
                 </g>
 
-                <!-- EDGES LAYER -->
+                <!-- EDGES LAYER (All paths drawn Top -> Down so energy cascades downward) -->
                 <g class="topo-edges">
-                  <!-- Discord <-> Hub -->
-                  <g class="topo-edge" data-edge="discord-hub" data-nodes="discord hub">
-                    <path class="edge-base" d="M 208 235 L 326 235" />
-                    <path class="edge-flow flow-gold" d="M 208 235 L 326 235" />
-                    <rect x="220" y="206" width="94" height="18" rx="4" class="edge-pill" />
-                    <text x="267" y="218" text-anchor="middle" class="edge-text">Gateway / REST</text>
+                  <!-- Boss -> Hub -->
+                  <g class="topo-edge" data-edge="boss-hub" data-nodes="boss hub">
+                    <path class="edge-base" d="M 560 118 L 560 186" />
+                    <path class="edge-flow flow-gold" d="M 560 118 L 560 186" />
+                    <rect x="574" y="142" width="106" height="19" rx="4" class="edge-pill" />
+                    <text x="627" y="155" text-anchor="middle" class="edge-text">Gateway / REST</text>
                   </g>
 
-                  <!-- Hub <-> Local tmux -->
+                  <!-- Hub -> Local tmux (Col 1) -->
                   <g class="topo-edge" data-edge="hub-local" data-nodes="hub local">
-                    <path class="edge-base edge-local" d="M 420 300 L 420 384" />
-                    <path class="edge-flow flow-gold" d="M 420 300 L 420 384" />
-                    <rect x="430" y="332" width="96" height="18" rx="4" class="edge-pill" />
-                    <text x="478" y="344" text-anchor="middle" class="edge-text">127.0.0.1:7390</text>
+                    <path class="edge-base edge-local" d="M 490 294 C 490 340, 143 324, 143 396" />
+                    <path class="edge-flow flow-gold" d="M 490 294 C 490 340, 143 324, 143 396" />
+                    <rect x="200" y="322" width="96" height="18" rx="4" class="edge-pill" />
+                    <text x="248" y="334" text-anchor="middle" class="edge-text">127.0.0.1:7390</text>
                   </g>
 
-                  <!-- Hub <-> mbp -->
+                  <!-- Hub -> mbp (Col 2) -->
                   <g class="topo-edge" data-edge="hub-mbp" data-nodes="hub mbp">
-                    <path class="edge-base edge-ws" d="M 514 214 C 602 214, 614 98, 706 98" />
-                    <path class="edge-flow flow-cyan" d="M 514 214 C 602 214, 614 98, 706 98" />
-                    <rect x="562" y="122" width="84" height="18" rx="4" class="edge-pill" />
-                    <text x="604" y="134" text-anchor="middle" class="edge-text" id="mbpEdgeLabel">18ms · WS</text>
+                    <path class="edge-base edge-ws" d="M 538 294 C 538 336, 441 334, 441 396" />
+                    <path class="edge-flow flow-cyan" d="M 538 294 C 538 336, 441 334, 441 396" />
+                    <rect x="424" y="322" width="84" height="18" rx="4" class="edge-pill" />
+                    <text x="466" y="334" text-anchor="middle" class="edge-text" id="mbpEdgeLabel">18ms · WS</text>
                   </g>
 
-                  <!-- Hub <-> mac-mini -->
+                  <!-- Hub -> mac-mini (Col 3) -->
                   <g class="topo-edge" data-edge="hub-mini" data-nodes="hub mini">
-                    <path class="edge-base edge-ws" d="M 514 235 L 706 235" />
-                    <path class="edge-flow flow-cyan" d="M 514 235 L 706 235" />
-                    <rect x="568" y="214" width="84" height="18" rx="4" class="edge-pill" />
-                    <text x="610" y="226" text-anchor="middle" class="edge-text">12ms · WS</text>
+                    <path class="edge-base edge-ws" d="M 582 294 C 582 336, 700 334, 700 396" />
+                    <path class="edge-flow flow-cyan" d="M 582 294 C 582 336, 700 334, 700 396" />
+                    <rect x="614" y="322" width="84" height="18" rx="4" class="edge-pill" />
+                    <text x="656" y="334" text-anchor="middle" class="edge-text">12ms · WS</text>
                   </g>
 
-                  <!-- Hub <-> gpu-box -->
+                  <!-- Hub -> gpu-box (Col 4) -->
                   <g class="topo-edge" data-edge="hub-gpu" data-nodes="hub gpu">
-                    <path class="edge-base edge-ws" d="M 514 256 C 602 256, 614 374, 706 374" />
-                    <path class="edge-flow flow-cyan" d="M 514 256 C 602 256, 614 374, 706 374" />
-                    <rect x="562" y="330" width="84" height="18" rx="4" class="edge-pill" />
-                    <text x="604" y="342" text-anchor="middle" class="edge-text">24ms · WS</text>
+                    <path class="edge-base edge-ws" d="M 630 294 C 630 340, 959 324, 959 396" />
+                    <path class="edge-flow flow-cyan" d="M 630 294 C 630 340, 959 324, 959 396" />
+                    <rect x="802" y="322" width="84" height="18" rx="4" class="edge-pill" />
+                    <text x="844" y="334" text-anchor="middle" class="edge-text">24ms · WS</text>
                   </g>
 
-                  <!-- Worker -> Leaf Panes Hairlines -->
+                  <!-- Machine -> Leaf Panes Forked Hairlines -->
+                  <g class="topo-edge leaf-edge" data-edge="local-leaves" data-nodes="local">
+                    <path class="edge-leaf" d="M 143 492 C 143 514, 80 512, 80 534" />
+                    <path class="edge-leaf" d="M 143 492 C 143 514, 206 512, 206 534" />
+                  </g>
                   <g class="topo-edge leaf-edge" data-edge="mbp-leaves" data-nodes="mbp">
-                    <path class="edge-leaf" d="M 906 84 C 932 84, 936 74, 960 74" />
-                    <path class="edge-leaf" d="M 906 112 C 932 112, 936 122, 960 122" />
+                    <path class="edge-leaf" d="M 441 492 C 441 514, 378 512, 378 534" />
+                    <path class="edge-leaf" d="M 441 492 C 441 514, 504 512, 504 534" />
                   </g>
                   <g class="topo-edge leaf-edge" data-edge="mini-leaves" data-nodes="mini">
-                    <path class="edge-leaf" d="M 906 221 C 932 221, 936 211, 960 211" />
-                    <path class="edge-leaf" d="M 906 249 C 932 249, 936 259, 960 259" />
+                    <path class="edge-leaf" d="M 700 492 C 700 514, 637 512, 637 534" />
+                    <path class="edge-leaf" d="M 700 492 C 700 514, 763 512, 763 534" />
                   </g>
                   <g class="topo-edge leaf-edge" data-edge="gpu-leaves" data-nodes="gpu">
-                    <path class="edge-leaf" d="M 906 360 C 932 360, 936 350, 960 350" />
-                    <path class="edge-leaf" d="M 906 388 C 932 388, 936 398, 960 398" />
+                    <path class="edge-leaf" d="M 959 492 C 959 514, 896 512, 896 534" />
+                    <path class="edge-leaf" d="M 959 492 C 959 514, 1022 512, 1022 534" />
                   </g>
                 </g>
 
-                <!-- NODES LAYER -->
-                <!-- 1. Discord Warroom -->
-                <g class="topo-node" data-topo-node="discord" role="button" tabindex="0" aria-label="Discord Warroom">
-                  <rect x="24" y="180" width="184" height="110" rx="14" class="node-box node-discord" />
-                  <circle cx="44" cy="202" r="4.5" class="dot-blurple" />
-                  <text x="56" y="206" class="node-kicker">COMMAND UI</text>
-                  <text x="40" y="232" class="node-title">Discord Warroom</text>
-                  <text x="40" y="253" class="node-sub">#warroom · Solo · /agents</text>
-                  <text x="40" y="273" class="node-meta">Phone &amp; Desktop Boss</text>
+                <!-- TIER 1: THE CARBON BOSS (APEX COMMANDER) -->
+                <g class="topo-node selected" data-topo-node="boss" role="button" tabindex="0" aria-label="The Carbon Boss via Discord Warroom">
+                  <rect x="364" y="22" width="392" height="96" rx="16" class="node-box node-boss" />
+                  <circle cx="416" cy="70" r="34" fill="none" stroke="url(#topoBossBorder)" stroke-width="2" />
+                  <image href="./assets/boss-avatars/boss-blackcat-cigar.png" x="384" y="38" width="64" height="64" clip-path="url(#topoBossClip)" preserveAspectRatio="xMidYMid slice" />
+                  <circle cx="470" cy="46" r="4" class="dot-gold" />
+                  <text x="481" y="50" class="node-kicker gold">THE CARBON BOSS // COMMANDER</text>
+                  <text x="466" y="76" class="node-title">老大 · Discord Warroom</text>
+                  <text x="466" y="97" class="node-sub">Phone &amp; Desktop · #warroom · Solo</text>
                 </g>
 
-                <!-- 2. Main Hub Core -->
-                <g class="topo-node selected" data-topo-node="hub" role="button" tabindex="0" aria-label="Main Hub ffl">
-                  <rect x="326" y="170" width="188" height="130" rx="16" class="node-box node-hub" />
-                  <circle cx="346" cy="193" r="4.5" class="dot-online" />
-                  <text x="358" y="197" class="node-kicker gold">HUB · DAEMON</text>
-                  <text x="342" y="224" class="node-title">ffl-hub (Linux)</text>
-                  <text x="342" y="245" class="node-sub">SOLE BOT TOKEN</text>
-                  <rect x="342" y="257" width="156" height="24" rx="6" class="node-chip-bg" />
-                  <text x="420" y="273" text-anchor="middle" class="node-chip-text">ws://100.68.x.x:7391</text>
+                <!-- TIER 2: MAIN HUB CORE -->
+                <g class="topo-node" data-topo-node="hub" role="button" tabindex="0" aria-label="Main Hub ffl">
+                  <rect x="428" y="186" width="264" height="108" rx="16" class="node-box node-hub" />
+                  <circle cx="448" cy="208" r="4.5" class="dot-online" />
+                  <text x="460" y="212" class="node-kicker gold">HUB · DAEMON · SOLE BOT TOKEN</text>
+                  <text x="444" y="238" class="node-title">ffl-hub (Linux Main Hub)</text>
+                  <rect x="444" y="251" width="232" height="26" rx="6" class="node-chip-bg" />
+                  <text x="560" y="268" text-anchor="middle" class="node-chip-text">ws://100.68.x.x:7391 · HMAC-WS</text>
                 </g>
 
-                <!-- 3. Local Native tmux -->
+                <!-- TIER 3 & 4: 4 MACHINE NODES + NATIVE HARNESS LEAF PANES -->
+                <!-- Col 1: Local Native tmux -->
                 <g class="topo-node" data-topo-node="local" role="button" tabindex="0" aria-label="Local tmux panes">
-                  <rect x="326" y="384" width="188" height="80" rx="12" class="node-box node-local" />
-                  <circle cx="346" cy="405" r="4" class="dot-online" />
-                  <text x="357" y="409" class="node-kicker">LOCAL TMUX</text>
-                  <text x="342" y="432" class="node-title sm">22 Native Harnesses</text>
-                  <text x="342" y="451" class="node-meta">Claude Code · agy · %1 %31</text>
+                  <rect x="24" y="396" width="238" height="96" rx="13" class="node-box node-local" />
+                  <circle cx="44" cy="417" r="4.5" class="dot-online" />
+                  <text x="56" y="421" class="node-kicker">LOCAL SOCKET · DIRECT</text>
+                  <text x="40" y="447" class="node-title sm">Local tmux (ffl)</text>
+                  <text x="40" y="468" class="node-sub">linux · 22 native panes</text>
+                </g>
+                <g class="topo-leaf" data-leaf-owner="local">
+                  <rect x="24" y="534" width="112" height="34" rx="8" class="leaf-box" />
+                  <text x="80" y="555" text-anchor="middle" class="leaf-text">%1 · claude</text>
+                  <rect x="150" y="534" width="112" height="34" rx="8" class="leaf-box" />
+                  <text x="206" y="555" text-anchor="middle" class="leaf-text">%31 · agy</text>
                 </g>
 
-                <!-- 4. Worker Node: mbp -->
+                <!-- Col 2: Worker Node mbp -->
                 <g class="topo-node" data-topo-node="mbp" id="topoNodeMbp" role="button" tabindex="0" aria-label="Worker node mbp">
-                  <rect x="706" y="52" width="200" height="92" rx="13" class="node-box node-worker" />
-                  <circle cx="726" cy="73" r="4.5" class="dot-online" id="mbpStatusDot" />
-                  <text x="738" y="77" class="node-kicker cyan" id="mbpStatusTag">ONLINE · NO TOKEN</text>
-                  <text x="722" y="102" class="node-title sm">mbp (MacBook Pro)</text>
-                  <text x="722" y="121" class="node-sub">darwin · launchd · 4 panes</text>
+                  <rect x="322" y="396" width="238" height="96" rx="13" class="node-box node-worker" />
+                  <circle cx="342" cy="417" r="4.5" class="dot-online" id="mbpStatusDot" />
+                  <text x="354" y="421" class="node-kicker cyan" id="mbpStatusTag">ONLINE · NO TOKEN</text>
+                  <text x="338" y="447" class="node-title sm">mbp (MacBook Pro)</text>
+                  <text x="338" y="468" class="node-sub">darwin · launchd · 4 panes</text>
                 </g>
                 <g class="topo-leaf" data-leaf-owner="mbp">
-                  <rect x="960" y="59" width="130" height="30" rx="7" class="leaf-box" />
-                  <text x="974" y="78" class="leaf-text">%360 · agy</text>
-                  <rect x="960" y="107" width="130" height="30" rx="7" class="leaf-box" />
-                  <text x="974" y="126" class="leaf-text">%12 · claude</text>
+                  <rect x="322" y="534" width="112" height="34" rx="8" class="leaf-box" />
+                  <text x="378" y="555" text-anchor="middle" class="leaf-text">%360 · agy</text>
+                  <rect x="448" y="534" width="112" height="34" rx="8" class="leaf-box" />
+                  <text x="504" y="555" text-anchor="middle" class="leaf-text">%12 · claude</text>
                 </g>
 
-                <!-- 5. Worker Node: mac-mini -->
+                <!-- Col 3: Worker Node mac-mini -->
                 <g class="topo-node" data-topo-node="mini" role="button" tabindex="0" aria-label="Worker node mac-mini">
-                  <rect x="706" y="189" width="200" height="92" rx="13" class="node-box node-worker" />
-                  <circle cx="726" cy="210" r="4.5" class="dot-online" />
-                  <text x="738" y="214" class="node-kicker cyan">ONLINE · NO TOKEN</text>
-                  <text x="722" y="239" class="node-title sm">mac-mini (Home)</text>
-                  <text x="722" y="258" class="node-sub">darwin · launchd · 6 panes</text>
+                  <rect x="581" y="396" width="238" height="96" rx="13" class="node-box node-worker" />
+                  <circle cx="601" cy="417" r="4.5" class="dot-online" />
+                  <text x="613" y="421" class="node-kicker cyan">ONLINE · NO TOKEN</text>
+                  <text x="597" y="447" class="node-title sm">mac-mini (Home)</text>
+                  <text x="597" y="468" class="node-sub">darwin · launchd · 6 panes</text>
                 </g>
                 <g class="topo-leaf" data-leaf-owner="mini">
-                  <rect x="960" y="196" width="130" height="30" rx="7" class="leaf-box" />
-                  <text x="974" y="215" class="leaf-text">%4 · claude</text>
-                  <rect x="960" y="244" width="130" height="30" rx="7" class="leaf-box" />
-                  <text x="974" y="263" class="leaf-text">%9 · agy</text>
+                  <rect x="581" y="534" width="112" height="34" rx="8" class="leaf-box" />
+                  <text x="637" y="555" text-anchor="middle" class="leaf-text">%4 · claude</text>
+                  <rect x="707" y="534" width="112" height="34" rx="8" class="leaf-box" />
+                  <text x="763" y="555" text-anchor="middle" class="leaf-text">%9 · agy</text>
                 </g>
 
-                <!-- 6. Worker Node: gpu-box -->
+                <!-- Col 4: Worker Node gpu-box -->
                 <g class="topo-node" data-topo-node="gpu" role="button" tabindex="0" aria-label="Worker node gpu-box">
-                  <rect x="706" y="328" width="200" height="92" rx="13" class="node-box node-worker" />
-                  <circle cx="726" cy="349" r="4.5" class="dot-online" />
-                  <text x="738" y="353" class="node-kicker cyan">ONLINE · NO TOKEN</text>
-                  <text x="722" y="378" class="node-title sm">gpu-box (RTX 4090)</text>
-                  <text x="722" y="397" class="node-sub">linux · systemd · 8 panes</text>
+                  <rect x="840" y="396" width="238" height="96" rx="13" class="node-box node-worker" />
+                  <circle cx="860" cy="417" r="4.5" class="dot-online" />
+                  <text x="872" y="421" class="node-kicker cyan">ONLINE · NO TOKEN</text>
+                  <text x="856" y="447" class="node-title sm">gpu-box (RTX 4090)</text>
+                  <text x="856" y="468" class="node-sub">linux · systemd · 8 panes</text>
                 </g>
                 <g class="topo-leaf" data-leaf-owner="gpu">
-                  <rect x="960" y="335" width="130" height="30" rx="7" class="leaf-box" />
-                  <text x="974" y="354" class="leaf-text">%21 · claude</text>
-                  <rect x="960" y="383" width="130" height="30" rx="7" class="leaf-box" />
-                  <text x="974" y="402" class="leaf-text">%44 · agy</text>
+                  <rect x="840" y="534" width="112" height="34" rx="8" class="leaf-box" />
+                  <text x="896" y="555" text-anchor="middle" class="leaf-text">%21 · claude</text>
+                  <rect x="966" y="534" width="112" height="34" rx="8" class="leaf-box" />
+                  <text x="1022" y="555" text-anchor="middle" class="leaf-text">%44 · agy</text>
                 </g>
               </svg>
             </div>
@@ -1046,8 +1063,8 @@
             <!-- Accessible Node Picker + Live Telemetry Inspector -->
             <div class="topo-inspector">
               <div class="topo-pills" role="group" aria-label="Select cluster node to inspect">
-                <button type="button" class="topo-pill" data-topo-pick="discord">Discord</button>
-                <button type="button" class="topo-pill active" data-topo-pick="hub">ffl-hub</button>
+                <button type="button" class="topo-pill active" data-topo-pick="boss" data-i18n="topo.pillBoss">老大 · Discord</button>
+                <button type="button" class="topo-pill" data-topo-pick="hub">ffl-hub</button>
                 <button type="button" class="topo-pill" data-topo-pick="local">Local tmux</button>
                 <button type="button" class="topo-pill" data-topo-pick="mbp">mbp</button>
                 <button type="button" class="topo-pill" data-topo-pick="mini">mac-mini</button>
@@ -1055,12 +1072,12 @@
               </div>
               <div class="topo-detail" aria-live="polite">
                 <div class="topo-detail-head">
-                  <strong id="topoDetName">ffl-hub (Main Hub)</strong>
-                  <span class="topo-det-badge mono" id="topoDetBadge">DAEMON · SOLE BOT TOKEN</span>
-                  <span class="topo-det-lat mono" id="topoDetLat">ws://100.68.x.x:7391</span>
+                  <strong id="topoDetName">老大 · Carbon Boss (Discord Warroom)</strong>
+                  <span class="topo-det-badge mono" id="topoDetBadge">COMMANDER // APEX</span>
+                  <span class="topo-det-lat mono" id="topoDetLat">Phone &amp; Desktop → Gateway (295ms)</span>
                 </div>
                 <p id="topoDetDesc" class="topo-detail-desc">
-                  唯一持有 Discord Bot Token 的主控台，负责消息路由、Webhook 拟人化、附件跨机落盘与集群 WS 监听。
+                  唯一碳基老大坐镇最高指挥位：随时在手机或桌面 Discord 发号施令，通过主 Hub 向下调度所有本机与远端节点的原生硅基小弟。
                 </p>
               </div>
             </div>

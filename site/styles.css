@@ -1928,14 +1928,17 @@ li code,
   transition: stroke 0.18s ease, fill 0.18s ease;
 }
 
-.node-box.node-discord {
-  stroke: rgba(88, 101, 242, 0.62);
+.node-box.node-boss {
+  fill: #141724;
+  stroke: url(#topoBossBorder);
+  stroke-width: 2.3;
+  filter: drop-shadow(0 0 18px rgba(245, 189, 88, 0.22));
 }
 
 .node-box.node-hub {
   fill: #101930;
   stroke: url(#topoHubBorder);
-  stroke-width: 2.2;
+  stroke-width: 2;
 }
 
 .node-box.node-worker {
@@ -1947,11 +1950,11 @@ li code,
 .topo-node:focus-visible .node-box {
   fill: #15213d;
   stroke: var(--gold);
-  stroke-width: 2.4;
+  stroke-width: 2.5;
 }
 
 .dot-online { fill: var(--green); }
-.dot-blurple { fill: var(--dc-blurple); }
+.dot-gold { fill: var(--gold); }
 
 .node-kicker {
   font-family: var(--font-hud);
