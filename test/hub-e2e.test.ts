@@ -740,6 +740,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       const registry = new MemberRegistry();
       const transport = new MockTransport();
       const sendEvents: string[] = [];
+      const sendSubmitKeys: { paneId: string; text: string; submitKeys?: readonly string[] }[] = [];
 
       const hub = new CarbonDonHub({
         config: {
@@ -752,8 +753,9 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         registry,
         transport,
         verifyPresence: async () => 'ok',
-        sendKeysFn: async (paneId, text) => {
+        sendKeysFn: async (paneId, text, opts) => {
           sendEvents.push(`start:${paneId}:${text}`);
+          sendSubmitKeys.push({ paneId, text, submitKeys: opts?.submitKeys });
           await new Promise((r) => setTimeout(r, 25));
           sendEvents.push(`end:${paneId}:${text}`);
         },
@@ -1057,6 +1059,32 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.equal(sendNowRes.view?.paused, false);
       assert.equal(sendNowRes.view?.items.length, 0);
       assert.ok(sendEvents.includes('end:%72:跑完整理报告'));
+
+      // 4) agy 忙碌时 `!!` 立即插队应自动走 Alt+M (M-m) submitKeys，空闲发送走默认 Enter
+      sendSubmitKeys.length = 0;
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'agy_imm_1',
+        mentionedRoleIds: ['role_agy'],
+        text: '<@&role_agy> 先跑个构建',
+        attachments: [],
+      });
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'agy_imm_2',
+        mentionedRoleIds: ['role_agy'],
+        text: '<@&role_agy> !! 等等先别部署',
+        attachments: [],
+      });
+      assert.equal(sendSubmitKeys.length, 2);
+      assert.equal(sendSubmitKeys[0]?.submitKeys, undefined);
+      assert.deepEqual(sendSubmitKeys[1]?.submitKeys, ['M-m']);
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'agy_imm_2').map((r) => r.emoji),
+        ['⚡'],
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

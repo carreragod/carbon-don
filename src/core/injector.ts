@@ -21,6 +21,8 @@ export type InjectorDeps = {
   echoGuard: EchoGuard;
   verifyPresence?: (member: Member) => Promise<PresenceState>;
   sendKeysFn?: typeof sendKeys;
+  /** 是否在 Agent 忙碌时走原生立即发送（如 agy 的 Alt+M send-immediately） */
+  immediate?: boolean;
 };
 
 export async function injectToMember(
@@ -56,7 +58,10 @@ export async function injectToMember(
   }
 
   const provider = getProvider(member.providerId);
-  const formatted = provider?.formatInput?.(text) ?? { keys: text, enter: true };
+  const formatted = provider?.formatInput?.(text, { immediate: deps.immediate }) ?? {
+    keys: text,
+    enter: true,
+  };
 
   // 先记入回声守卫再发送，防止极快写盘的会话文件抢在 remember 之前被 watcher 读到
   deps.echoGuard.remember(paneStorageKey(member.paneId, member.nodeId), text);
@@ -67,6 +72,7 @@ export async function injectToMember(
       enter: formatted.enter ?? true,
       enterDelayMs: formatted.enterDelayMs ?? 150,
       bracketedPaste: true,
+      ...(formatted.submitKeys?.length ? { submitKeys: formatted.submitKeys } : {}),
     });
   } catch (err) {
     return {

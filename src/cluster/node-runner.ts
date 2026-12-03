@@ -495,6 +495,7 @@ export class CarbonDonNode {
             enter: p.enter,
             enterDelayMs: p.enterDelayMs,
             bracketedPaste: p.bracketedPaste,
+            submitKeys: p.submitKeys,
           });
           return { ok: true };
         } catch (err) {

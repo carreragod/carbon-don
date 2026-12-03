@@ -765,6 +765,7 @@ export class CarbonDonHub {
       enter: opts.enter,
       enterDelayMs: opts.enterDelayMs,
       bracketedPaste: opts.bracketedPaste,
+      ...(opts.submitKeys?.length ? { submitKeys: [...opts.submitKeys] } : {}),
     });
     if (!res.ok) throw new Error(res.error);
   }
@@ -2808,6 +2809,7 @@ export class CarbonDonHub {
               echoGuard: this.echoGuard,
               verifyPresence: (m) => this.#verifyPresenceForMember(m),
               sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(target, t, opts),
+              immediate: forceCutIn && wasBusy,
             });
             if (res.ok) {
               anyOk = true;
@@ -3282,6 +3284,7 @@ export class CarbonDonHub {
           echoGuard: this.echoGuard,
           verifyPresence: (m) => this.#verifyPresenceForMember(m),
           sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(member, t, opts),
+          immediate: wasBusy,
         });
         if (!res.ok) {
           return {

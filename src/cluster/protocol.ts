@@ -174,6 +174,7 @@ export type NodeRpcMap = {
       enter?: boolean;
       enterDelayMs?: number;
       bracketedPaste?: boolean;
+      submitKeys?: string[];
     };
     result: { ok: true } | { ok: false; error: string };
   };

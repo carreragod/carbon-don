@@ -210,8 +210,11 @@ export interface AgentProvider {
    */
   globalSkillDirs?(env?: NodeJS.ProcessEnv): string[];
 
-  /** 向本 Agent TUI 注入文本时的可选格式/回车延迟微调 */
-  formatInput?(text: string): { keys: string; enter?: boolean; enterDelayMs?: number };
+  /** 向本 Agent TUI 注入文本时的可选格式/回车延迟/提交键微调（immediate=true 表示忙碌时立即插队发送） */
+  formatInput?(
+    text: string,
+    opts?: { immediate?: boolean },
+  ): { keys: string; enter?: boolean; enterDelayMs?: number; submitKeys?: readonly string[] };
 
   /**
    * 退出交互选择题弹窗需要发送几次 Escape：

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { agyProvider } from '../src/providers/agy/index.ts';
 import { extractAgyUserRequest, extractAgyUserRequests, parseAgyLines } from '../src/providers/agy/history.ts';
+import { formatAgyInput } from '../src/providers/agy/index.ts';
 import {
   buildAgySwitchEffortCommand,
   buildAgySwitchModelCommand,
@@ -188,6 +189,24 @@ describe('agy Provider', () => {
       ],
     });
     assert.equal(hit?.providerId, 'agy');
+  });
+
+  it('uses Alt+M (M-m) submitKeys for immediate agy cut-in in default queue mode, and Enter when send-immediately is configured', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cd-agy-cfg-'));
+    try {
+      const env = { HOME: dir };
+      // 1) 缺省（无 settings.json → 默认 queue 模式）：普通发送走 Enter，immediate=true 走 M-m
+      assert.equal(formatAgyInput('普通消息', {}, env).submitKeys, undefined);
+      assert.deepEqual(formatAgyInput('立即插队', { immediate: true }, env).submitKeys, ['M-m']);
+
+      // 2) 若用户显式设成 queuedMessages: "send-immediately"，Enter 本身即立即发送，不再反切 M-m
+      const cfgDir = join(dir, '.gemini', 'antigravity-cli');
+      mkdirSync(cfgDir, { recursive: true });
+      writeFileSync(join(cfgDir, 'settings.json'), JSON.stringify({ queuedMessages: 'send-immediately' }));
+      assert.equal(formatAgyInput('立即插队', { immediate: true }, env).submitKeys, undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('extracts multiple queued USER_REQUEST blocks from a single agy USER_INPUT record', async () => {

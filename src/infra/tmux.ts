@@ -169,6 +169,8 @@ export type SendKeysOptions = {
   enter?: boolean;
   enterDelayMs?: number;
   bracketedPaste?: boolean;
+  /** 可选自定义提交按键序列（默认 ['Enter']；例如 agy 忙碌时立即插队走 ['M-m'] = Alt+M） */
+  submitKeys?: readonly string[];
 };
 
 /**
@@ -208,9 +210,16 @@ export async function sendKeys(
     if (opts.enter ?? true) {
       const delay = opts.enterDelayMs ?? 150;
       if (delay > 0) await new Promise((res) => setTimeout(res, delay));
-      const r2 = await run(['send-keys', '-t', paneId, 'Enter']);
-      if (r2.code !== 0) {
-        throw new TmuxError(r2.stderr.trim() || 'send-keys Enter failed');
+      const submitKeys = opts.submitKeys?.length ? opts.submitKeys : ['Enter'];
+      for (let i = 0; i < submitKeys.length; i++) {
+        const key = submitKeys[i]!;
+        const r2 = await run(['send-keys', '-t', paneId, key]);
+        if (r2.code !== 0) {
+          throw new TmuxError(r2.stderr.trim() || `send-keys ${key} failed`);
+        }
+        if (i < submitKeys.length - 1) {
+          await new Promise((res) => setTimeout(res, 60));
+        }
       }
     }
   });

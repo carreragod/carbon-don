@@ -1,4 +1,5 @@
 /** agy（Antigravity CLI）Provider 适配器入口。 */
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { COMMON_NAV_SHORTCUTS } from '../shortcuts.ts';
@@ -14,6 +15,37 @@ import {
 } from './models.ts';
 import { normalizeAgyHook } from './normalize.ts';
 
+const AGY_HEAVY_LEN = 400;
+
+/** 读取 agy 的 queuedMessages 配置（缺省为 'queue'，此时 Alt+M = 立即发送 send-immediately）。 */
+export function readAgyQueuedMessagesMode(
+  env: NodeJS.ProcessEnv = process.env,
+): 'queue' | 'send-immediately' {
+  try {
+    const file = join(env.HOME || homedir(), '.gemini', 'antigravity-cli', 'settings.json');
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as { queuedMessages?: unknown };
+    if (raw.queuedMessages === 'send-immediately') return 'send-immediately';
+  } catch {
+    /* 配置文件不存在或解析失败时按默认 queue 模式处理 */
+  }
+  return 'queue';
+}
+
+export function formatAgyInput(
+  text: string,
+  opts?: { immediate?: boolean },
+  env: NodeJS.ProcessEnv = process.env,
+): { keys: string; enter: boolean; enterDelayMs: number; submitKeys?: readonly string[] } {
+  const normalized = text.replace(/\r\n?/g, '\n');
+  const keys = normalized || text;
+  const heavy = keys.includes('\n') || keys.length > AGY_HEAVY_LEN;
+  const enterDelayMs = heavy ? 300 : 150;
+  if (opts?.immediate && readAgyQueuedMessagesMode(env) !== 'send-immediately') {
+    return { keys, enter: true, enterDelayMs, submitKeys: ['M-m'] };
+  }
+  return { keys, enter: true, enterDelayMs };
+}
+
 const AGY_SHORTCUTS: readonly ProviderShortcut[] = [
   {
     id: 'esc',
@@ -27,11 +59,11 @@ const AGY_SHORTCUTS: readonly ProviderShortcut[] = [
   {
     id: 'alt_m',
     label: 'Alt+M',
-    description: '切模型',
+    description: '立即发送/切排队',
     tone: 'secondary',
     group: 'primary',
     tmuxKeys: ['M-m'],
-    aliases: ['alt-m', 'alt+m', 'm-m', 'model'],
+    aliases: ['alt-m', 'alt+m', 'm-m', 'immediate', 'send-now', 'model'],
   },
   {
     id: 'shift_tab',
@@ -68,6 +100,7 @@ export const agyProvider: AgentProvider = {
   installHook: installAgyHook,
   uninstallHook: uninstallAgyHook,
   globalSkillDirs: (env = process.env) => [join(env.HOME || homedir(), '.gemini', 'config', 'skills')],
+  formatInput: (text, opts) => formatAgyInput(text, opts),
   dismissQuestionEscCount: (questionCount) => Math.max(1, questionCount),
   inspectModelState: inspectAgyModelState,
   buildSwitchModelCommand: buildAgySwitchModelCommand,
