@@ -46,6 +46,11 @@ import type {
 import type {
   ChatTransport,
   ClusterNodeSummary,
+  CollabConfirmAction,
+  CollabConfirmReason,
+  CollabPeerIdentity,
+  CollabPeerKind,
+  CollabTrustSnapshot,
   DiscoveredPane,
   InboundAttachment,
   InboundMessage,
@@ -77,6 +82,7 @@ import {
   loadCustomAvatarUrls,
   pickRandomAvatar,
 } from './avatars.ts';
+import { CollabTrustStore } from './collab-trust.ts';
 import {
   detectPaneFrom,
   detectSinglePane,
@@ -96,6 +102,7 @@ import {
   validateInlineFiles,
   validateOutboundFiles,
 } from './media.ts';
+import { extractMentions, replaceMentionsForDiscord } from './mentions.ts';
 import { Reaper } from './reaper.ts';
 import { MemberRegistry, sanitizeAlias } from './registry.ts';
 import { routeInboundMessage } from './router.ts';
@@ -105,7 +112,24 @@ import { parseUsageFromScreen } from './usage.ts';
 
 const log = logger('hub');
 const PENDING_STALE_MS = 15 * 60_000;
+const COLLAB_CONFIRM_STALE_MS = 30 * 60_000;
+const MAX_PENDING_CONFIRMS_PER_PEER = 3;
 const FORCE_CUT_IN_RE = /^(?:!!|！！)\s*([\s\S]+)$/;
+
+type PendingCollabConfirm = {
+  confirmId: string;
+  cardMessageId?: string;
+  reason: CollabConfirmReason;
+  peer: CollabPeerIdentity;
+  targetIds: string[];
+  targetAliases: string[];
+  text: string;
+  attachments: InboundAttachment[];
+  sourceChannelId: string;
+  sourceMessageId: string;
+  sourceGuildId?: string;
+  createdAt: number;
+};
 
 type PendingTurn = {
   id: string;
@@ -131,6 +155,10 @@ export type HubConfig = {
   reaperIntervalMs: number;
   watcherIntervalMs: number;
   cursorFile?: string;
+  collabTrustFile?: string;
+  collabMaxHops?: number;
+  collabTrustedPeers?: string[];
+  collabDefaultRoom?: { guildId: string; channelId: string; aliasPrefix?: string };
 };
 
 export type JoinInput = {
@@ -151,6 +179,7 @@ export type JoinOutcome =
 
 export class CarbonDonHub {
   readonly registry: MemberRegistry;
+  readonly collabTrust: CollabTrustStore;
   readonly sessionIndex = new SessionIndex();
   readonly echoGuard = new EchoGuard();
   readonly liveProgress: LiveProgressTracker;
@@ -188,6 +217,12 @@ export class CarbonDonHub {
     string,
     { memberId: string; cardMessageId?: string; prompt: QuestionPromptPayload }
   >();
+  /** 协作群连续自动互 @ 计数（老大发话或点续轮后归零） */
+  #collabAutoHops = 0;
+  /** 同房间本地小弟互 @ 计数（按 scope 分开统计，老大发话归零） */
+  #localAutoHops = new Map<string, number>();
+  /** 待老大点击确认的协作群外部请求卡片 */
+  #pendingCollabConfirms = new Map<string, PendingCollabConfirm>();
 
   constructor(opts: {
     config: HubConfig;
@@ -206,6 +241,11 @@ export class CarbonDonHub {
       opts.config.nodeName || hostname().split('.')[0] || 'local',
     );
     this.registry = opts.registry;
+    this.collabTrust = new CollabTrustStore(opts.config.collabTrustFile, {
+      defaultMaxHops: opts.config.collabMaxHops,
+      preTrustedIds: opts.config.collabTrustedPeers,
+      defaultRoom: opts.config.collabDefaultRoom,
+    });
     this.#transport = opts.transport;
     this.liveProgress = new LiveProgressTracker({ editThrottleMs: opts.liveEditThrottleMs });
     this.#verifyPresence = opts.verifyPresence ?? verifyMemberPresence;
@@ -1071,7 +1111,9 @@ export class CarbonDonHub {
             ? m.soloRoomKind === 'channel'
               ? `专属单聊频道${m.threadId ? ` <#${m.threadId}>` : ''}`
               : `专属单聊子区${m.threadId ? ` <#${m.threadId}>` : ''}`
-            : '主群';
+            : m.scope === 'collab'
+              ? `共享协作群${m.collabChannelId ? ` <#${m.collabChannelId}>` : ''}`
+              : '主群';
         const actionVerb = res.switchedScope ? '切换至' : res.updated ? '更新并进入' : '进入';
         return `${m.emoji} **${m.alias}** 已${actionVerb}${where}（\`${m.paneDisplay}\`）`;
       },
@@ -1112,12 +1154,32 @@ export class CarbonDonHub {
           if (!member) return { ok: false, error: `找不到在场的小弟 \`${target}\`。` };
         } else if (targetScope === 'group') {
           member = channelId ? this.registry.findByThread(channelId) : undefined;
+          if (!member && channelId && channelId === this.#transport.getCollabChannelId?.()) {
+            const collabs = this.registry.listByScope('collab');
+            if (collabs.length === 1) {
+              member = collabs[0];
+            } else if (collabs.length === 0) {
+              return { ok: false, error: '协作群里目前没有我方派驻的小弟。' };
+            } else {
+              return {
+                ok: false,
+                error: '协作群有多个我方小弟，请指定要撤回主群的小弟。',
+              };
+            }
+          }
           if (!member) {
             const solos = this.registry.listByScope('solo');
             if (solos.length === 1) {
               member = solos[0];
             } else if (solos.length === 0) {
-              return { ok: false, error: '当前没有在单聊中的小弟。' };
+              const collabs = this.registry.listByScope('collab');
+              if (collabs.length === 1) {
+                member = collabs[0];
+              } else if (collabs.length > 1) {
+                return { ok: false, error: '协作群有多位小弟，请指定要撤回主群的小弟。' };
+              } else {
+                return { ok: false, error: '当前没有在单聊或协作群中的小弟。' };
+              }
             } else {
               return {
                 ok: false,
@@ -1125,6 +1187,15 @@ export class CarbonDonHub {
                   '当前有多个单聊小弟，请到对应单聊频道内直接发 `/group`，或在 `/agents`、`/crew` 里点「转群聊」。',
               };
             }
+          }
+        } else if (targetScope === 'collab') {
+          const groups = this.registry.listByScope('group');
+          if (groups.length === 1) {
+            member = groups[0];
+          } else if (groups.length === 0) {
+            return { ok: false, error: '主群里目前没有可派入协作群的小弟，请指定目标小弟。' };
+          } else {
+            return { ok: false, error: '主群有多位小弟，请指定要派入协作群的小弟。' };
           }
         } else {
           member = channelId ? this.registry.findByThread(channelId) : undefined;
@@ -1242,6 +1313,13 @@ export class CarbonDonHub {
       getMemberKeysView: (target) => this.getMemberKeysView(target),
       getMemberQueueView: (memberId) => this.getMemberQueueView(memberId),
       onQueueAction: (args) => this.handleQueueAction(args),
+      getCollabTrustSnapshot: () => this.getCollabTrustSnapshot(),
+      getCollabRoomBinding: () => this.collabTrust.getRoom(),
+      onCollabBind: (args) => this.bindCollabChannel(args),
+      onCollabUnbind: () => this.unbindCollabChannel(),
+      onCollabConfirmAction: (args) => this.handleCollabConfirmAction(args),
+      onCollabTrustAdd: (peers) => this.handleCollabTrustAdd(peers),
+      onCollabTrustAction: (args) => this.handleCollabTrustAction(args),
       onSendKeyAction: (args) => this.sendKeysToMember(args.target, args.keySpec, {
         waitCaptureMs: args.waitCaptureMs,
       }),
@@ -1623,6 +1701,12 @@ export class CarbonDonHub {
       }
       const provider = getProvider(providerId);
       const scope: MemberScope = input.scope ?? 'group';
+      if (scope === 'collab' && !this.#transport.getCollabChannelId?.()) {
+        return {
+          ok: false,
+          error: '尚未绑定共享协作频道：请在目标协作频道里直接敲 `/collab bind` 一键绑定（免改 .env、免重启）。',
+        };
+      }
       const notifyMode: NotifyMode = input.notifyMode ?? 'verbose';
       const resolvedSessionId = input.sessionId ?? indexed?.sessionId ?? detected.sessionId;
       const resolvedTranscriptPath =
@@ -1676,6 +1760,8 @@ export class CarbonDonHub {
         avatarUrl,
         scope,
         notifyMode,
+        collabChannelId: scope === 'collab' ? this.#transport.getCollabChannelId?.() : undefined,
+        collabGuildId: scope === 'collab' ? this.#transport.getCollabGuildId?.() : undefined,
         task: input.task?.trim() || undefined,
         nodeId: targetNodeId,
         paneId: detected.paneId,
@@ -1733,6 +1819,12 @@ export class CarbonDonHub {
 
     const provider = getProvider(providerId);
     const scope: MemberScope = input.scope ?? 'group';
+    if (scope === 'collab' && !this.#transport.getCollabChannelId?.()) {
+      return {
+        ok: false,
+        error: '尚未绑定共享协作频道：请在目标协作频道里直接敲 `/collab bind` 一键绑定（免改 .env、免重启）。',
+      };
+    }
     const notifyMode: NotifyMode = input.notifyMode ?? 'verbose';
 
     // 若尚未通过 hook 拿到原生会话，尝试通过进程 PID 精确反查（严格模式，不靠 cwd 瞎猜）
@@ -1797,6 +1889,8 @@ export class CarbonDonHub {
       avatarUrl,
       scope,
       notifyMode,
+      collabChannelId: scope === 'collab' ? this.#transport.getCollabChannelId?.() : undefined,
+      collabGuildId: scope === 'collab' ? this.#transport.getCollabGuildId?.() : undefined,
       task: input.task?.trim() || undefined,
       paneId: pane.paneId,
       panePid: pane.pid,
@@ -1882,8 +1976,23 @@ export class CarbonDonHub {
     }
 
     const mainChannelId = this.#transport.getMainChannelId?.();
+    const collabChannelId = this.#transport.getCollabChannelId?.();
+    const collabGuildId = this.#transport.getCollabGuildId?.();
+    if (targetScope === 'collab' && !collabChannelId) {
+      return {
+        ok: false,
+        error: '尚未绑定共享协作频道：请在目标协作频道里直接敲 `/collab bind` 一键绑定（免改 .env、免重启）。',
+      };
+    }
     if (existing.scope === targetScope) {
-      return { ok: true, member: existing, changed: false, oldScope: existing.scope, mainChannelId };
+      return {
+        ok: true,
+        member: existing,
+        changed: false,
+        oldScope: existing.scope,
+        mainChannelId,
+        collabChannelId,
+      };
     }
 
     this.#switchingScope.add(existing.id);
@@ -1896,6 +2005,8 @@ export class CarbonDonHub {
         roleId: undefined,
         threadId: undefined,
         soloRoomKind: undefined,
+        collabChannelId: targetScope === 'collab' ? collabChannelId : undefined,
+        collabGuildId: targetScope === 'collab' ? collabGuildId : undefined,
         joinMessageId: undefined,
         lastActiveAt: now,
       };
@@ -1910,18 +2021,25 @@ export class CarbonDonHub {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
 
-      // 2. 若即将删除旧单聊独立频道，剥离原消息里的死链（保留提示正文）
+      // 2. 跨房上下文隔离：
+      //    - 进出共享协作群（collab）时清空 lastPrompt，严防私人 #warroom / 单聊提问被引用泄露到共享群；
+      //    - 离开即将删除的单聊独立频道时剥离死链。
+      const crossingCollabBoundary = oldMember.scope === 'collab' || targetScope === 'collab';
       const deadSoloChannelId =
         oldMember.scope === 'solo' && oldMember.soloRoomKind === 'channel'
           ? oldMember.threadId
           : undefined;
-      let nextLastPrompt = oldMember.lastPrompt;
-      if (deadSoloChannelId && nextLastPrompt?.channelId === deadSoloChannelId) {
-        nextLastPrompt = { text: nextLastPrompt.text, source: nextLastPrompt.source };
-      }
-      const curPrompt = this.#currentPrompt.get(oldMember.id);
-      if (deadSoloChannelId && curPrompt?.channelId === deadSoloChannelId) {
-        this.#currentPrompt.set(oldMember.id, { text: curPrompt.text, source: curPrompt.source });
+      let nextLastPrompt = crossingCollabBoundary ? undefined : oldMember.lastPrompt;
+      if (crossingCollabBoundary) {
+        this.#currentPrompt.delete(oldMember.id);
+      } else {
+        if (deadSoloChannelId && nextLastPrompt?.channelId === deadSoloChannelId) {
+          nextLastPrompt = { text: nextLastPrompt.text, source: nextLastPrompt.source };
+        }
+        const curPrompt = this.#currentPrompt.get(oldMember.id);
+        if (deadSoloChannelId && curPrompt?.channelId === deadSoloChannelId) {
+          this.#currentPrompt.set(oldMember.id, { text: curPrompt.text, source: curPrompt.source });
+        }
       }
 
       // 3. 原地更新花名册并同步远端节点
@@ -1930,6 +2048,8 @@ export class CarbonDonHub {
         roleId: spawned.roleId,
         threadId: spawned.threadId,
         soloRoomKind: spawned.soloRoomKind,
+        collabChannelId: targetScope === 'collab' ? collabChannelId : undefined,
+        collabGuildId: targetScope === 'collab' ? collabGuildId : undefined,
         joinMessageId: spawned.joinMessageId,
         lastPrompt: nextLastPrompt,
         lastActiveAt: now,
@@ -1941,33 +2061,48 @@ export class CarbonDonHub {
         this.#syncNodeMembers(updated.nodeId);
       }
 
-      // 4. 迁移进行中的实况进展卡片（保留已入队的待发消息）
-      await this.liveProgress.migrateRoom(oldMember, updated, this.#liveIo(), {
-        freezeOldCard: oldMember.scope === 'group' || oldMember.soloRoomKind === 'thread',
-        oldCardNote:
-          updated.scope === 'solo'
-            ? `↗️ 已转入专属单聊${updated.threadId ? ` <#${updated.threadId}>` : ''}`
-            : `↗️ 已转回主群${mainChannelId ? ` <#${mainChannelId}>` : ''}`,
-        clearDeadChannelLink: deadSoloChannelId,
-      });
+      // 离开协作群时清理指向该小弟的待确认外部请求卡片
+      if (oldMember.scope === 'collab') {
+        await this.#clearCollabConfirmsForMember(oldMember.id);
+      }
 
-      // 5. 若有挂起的交互选择题卡片，在新房间补发一份以便继续点选
-      for (const qState of this.#pendingQuestions.values()) {
-        if (qState.memberId !== updated.id || qState.prompt.status !== 'pending') continue;
-        try {
-          const ids = await this.#transport.postAs(updated, {
-            style: 'system',
-            accentColor: 0xf0b132,
-            questionPrompt: qState.prompt,
-          });
-          if (ids[0]) qState.cardMessageId = ids[0];
-          this.registry.recordMessages(updated.id, ids);
-        } catch (err) {
-          log.debug('迁移交互提问卡片失败（忽略）', { alias: updated.alias, err: String(err) });
+      // 4. 迁移进行中的实况进展卡片（跨入/离开共享协作群时只定格旧卡不把私人思考步骤搬到共享群）
+      const oldCardNote =
+        updated.scope === 'solo'
+          ? `↗️ 已转入专属单聊${updated.threadId ? ` <#${updated.threadId}>` : ''}`
+          : updated.scope === 'collab'
+            ? `↗️ 已派驻至共享协作群${collabChannelId ? ` <#${collabChannelId}>` : ''}`
+            : `↗️ 已转回主群${mainChannelId ? ` <#${mainChannelId}>` : ''}`;
+      if (crossingCollabBoundary) {
+        await this.liveProgress.finishTurn(oldMember, 'done', this.#liveIo()).catch(() => {});
+        this.liveProgress.clear(oldMember.id);
+      } else {
+        await this.liveProgress.migrateRoom(oldMember, updated, this.#liveIo(), {
+          freezeOldCard: oldMember.scope === 'group' || oldMember.soloRoomKind === 'thread',
+          oldCardNote,
+          clearDeadChannelLink: deadSoloChannelId,
+        });
+      }
+
+      // 5. 若有挂起的交互选择题卡片，在新房间补发一份以便继续点选（不把私人提问迁移到共享协作群）
+      if (updated.scope !== 'collab') {
+        for (const qState of this.#pendingQuestions.values()) {
+          if (qState.memberId !== updated.id || qState.prompt.status !== 'pending') continue;
+          try {
+            const ids = await this.#transport.postAs(updated, {
+              style: 'system',
+              accentColor: 0xf0b132,
+              questionPrompt: qState.prompt,
+            });
+            if (ids[0]) qState.cardMessageId = ids[0];
+            this.registry.recordMessages(updated.id, ids);
+          } catch (err) {
+            log.debug('迁移交互提问卡片失败（忽略）', { alias: updated.alias, err: String(err) });
+          }
         }
       }
 
-      // 6. 群聊 → 单聊：自动回放最近 1~2 条原生对话历史，方便直接衔接
+      // 6. 群聊 → 单聊：自动回放最近 1~2 条原生对话历史，方便直接衔接（进协作群绝不回放私人历史）
       if (updated.scope === 'solo') {
         await this.#postSoloRecentHistory(updated);
       }
@@ -1988,7 +2123,9 @@ export class CarbonDonHub {
               oldMember,
               updated.scope === 'solo'
                 ? `💬 已转入专属单聊${updated.threadId ? ` <#${updated.threadId}>` : ''}`
-                : `👥 已转回主群${mainChannelId ? ` <#${mainChannelId}>` : ''}`,
+                : updated.scope === 'collab'
+                  ? `🤝 已派驻至共享协作群${collabChannelId ? ` <#${collabChannelId}>` : ''}`
+                  : `👥 已转回主群${mainChannelId ? ` <#${mainChannelId}>` : ''}`,
             );
         if (retireRes.roleDeleted) {
           this.registry.markRoleDeleted(oldMember.roleId);
@@ -2016,7 +2153,14 @@ export class CarbonDonHub {
         from: oldMember.scope,
         to: updated.scope,
       });
-      return { ok: true, member: updated, changed: true, oldScope: oldMember.scope, mainChannelId };
+      return {
+        ok: true,
+        member: updated,
+        changed: true,
+        oldScope: oldMember.scope,
+        mainChannelId,
+        collabChannelId,
+      };
     } finally {
       this.#switchingScope.delete(existing.id);
     }
@@ -2037,6 +2181,9 @@ export class CarbonDonHub {
       this.liveProgress.clear(member.id);
       for (const [askId, q] of [...this.#pendingQuestions.entries()]) {
         if (q.memberId === member.id) this.#pendingQuestions.delete(askId);
+      }
+      if (member.scope === 'collab') {
+        await this.#clearCollabConfirmsForMember(member.id);
       }
       if (!member.nodeId) {
         this.watcher.forget(member.paneId);
@@ -2698,12 +2845,18 @@ export class CarbonDonHub {
       };
     }
 
+    const prepared = text ? await this.#prepareOutboundMentions(member, text) : null;
     const ids = await this.#transport.postAs(member, {
-      text: text || undefined,
+      text: prepared ? prepared.textForDiscord : text || undefined,
+      mentionContent: prepared?.mentionContent,
+      allowedMentionIds: prepared?.allowedMentionIds,
       files: allFiles.length ? allFiles : undefined,
     });
     this.registry.recordMessages(member.id, ids);
     this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
+    if (prepared && prepared.localTargets.length && ids[0]) {
+      await this.#dispatchLocalAgentMentions(member, prepared.localTargets, text, ids[0]);
+    }
     return { ok: true, messageIds: ids, fileCount: allFiles.length };
   }
 
@@ -2906,13 +3059,25 @@ export class CarbonDonHub {
   }
 
   async handleInboundMessage(ev: InboundMessage): Promise<void> {
-    if (!this.#cfg.allowedUsers.includes(ev.userId)) {
-      log.warn('忽略非白名单用户消息', { userId: ev.userId });
+    const isOwner = this.#cfg.allowedUsers.includes(ev.userId);
+    if (!isOwner) {
+      if (!ev.isCollab || !ev.senderPeer) {
+        log.warn('忽略非白名单用户消息', { userId: ev.userId });
+        return;
+      }
+      await this.#handleExternalCollabInbound(ev);
       return;
     }
 
+    if (ev.isCollab) {
+      this.#collabAutoHops = 0;
+      this.#localAutoHops.set('collab', 0);
+    } else if (!ev.threadId) {
+      this.#localAutoHops.set('group', 0);
+    }
+
     const replyTargetChannel = ev.threadId ?? ev.channelId;
-    const decision = routeInboundMessage(ev, this.registry);
+    const decision = routeInboundMessage(ev, this.registry, { allowCommands: true });
 
     switch (decision.kind) {
       case 'ignore':
@@ -3017,6 +3182,7 @@ export class CarbonDonHub {
         const promptRef: OutboundReplyRef = {
           text: promptSummary,
           source: 'discord',
+          ...(ev.guildId ? { guildId: ev.guildId } : {}),
           channelId: replyTargetChannel,
           messageId: ev.messageId,
         };
@@ -3196,14 +3362,20 @@ export class CarbonDonHub {
         ? await this.#captureUsageForMember(member, { fresh: true })
         : undefined;
       for (const pkt of replyPackets) {
+        const prepared = await this.#prepareOutboundMentions(member, pkt.text);
         const ids = await this.#transport.postAs(member, {
           style: pkt.style,
-          text: pkt.text,
+          text: prepared.textForDiscord,
+          mentionContent: prepared.mentionContent,
+          allowedMentionIds: prepared.allowedMentionIds,
           replyTo: pkt.replyTo,
           usage: replyUsage,
         });
         postedIds.push(...ids);
         postedAny = true;
+        if (prepared.localTargets.length && ids[0]) {
+          await this.#dispatchLocalAgentMentions(member, prepared.localTargets, pkt.text, ids[0]);
+        }
       }
       replyPackets = [];
       sawFinalReply = false;
@@ -3798,6 +3970,798 @@ export class CarbonDonHub {
       await this.#transport.unreact?.(p.channelId, p.messageId, '⚡');
       await this.#transport.unreact?.(p.channelId, p.messageId, '⏳');
       await this.#transport.unreact?.(p.channelId, p.messageId, '👀');
+    }
+  }
+
+  getCollabTrustSnapshot(): CollabTrustSnapshot {
+    this.#prunePendingCollabConfirms();
+    const collabChannelId = this.#transport.getCollabChannelId?.();
+    const collabGuildId = this.#transport.getCollabGuildId?.();
+    return {
+      enabled: Boolean(collabChannelId),
+      collabChannelId,
+      collabGuildId,
+      collabAliasPrefix: this.collabTrust.getRoom()?.aliasPrefix,
+      policy: this.collabTrust.getPolicy(),
+      autoHopCount: this.#collabAutoHops,
+      pendingConfirmCount: this.#pendingCollabConfirms.size,
+      trusted: this.collabTrust.listTrusted(),
+      blocked: this.collabTrust.listBlocked(),
+      collabMembers: this.registry.listByScope('collab'),
+    };
+  }
+
+  async bindCollabChannel(args: {
+    guildId?: string;
+    channelId: string;
+    aliasPrefix?: string;
+  }): Promise<{ ok: boolean; notice: string; snapshot: CollabTrustSnapshot }> {
+    if (!this.#transport.bindCollabChannel) {
+      return {
+        ok: false,
+        notice: '❌ 当前传输层不支持动态绑定共享协作频道。',
+        snapshot: this.getCollabTrustSnapshot(),
+      };
+    }
+
+    const prevChannelId = this.#transport.getCollabChannelId?.();
+    const switchingChannel = Boolean(prevChannelId && prevChannelId !== args.channelId);
+    let recalledCount = 0;
+
+    if (switchingChannel) {
+      const existingCollabs = this.registry.listByScope('collab');
+      for (const m of existingCollabs) {
+        const sw = await this.switchMemberScope(m.id, 'group');
+        if (sw.ok && sw.changed) recalledCount++;
+      }
+      for (const c of [...this.#pendingCollabConfirms.values()]) {
+        if (c.cardMessageId) {
+          await this.#transport.deleteMessage?.(c.sourceChannelId, c.cardMessageId).catch(() => {});
+        }
+      }
+      this.#pendingCollabConfirms.clear();
+    }
+
+    const res = await this.#transport.bindCollabChannel(args);
+    if (!res.ok) {
+      return {
+        ok: false,
+        notice: `❌ 绑定共享协作频道失败：${res.error}`,
+        snapshot: this.getCollabTrustSnapshot(),
+      };
+    }
+
+    const cleanPrefix = args.aliasPrefix?.trim() || undefined;
+    this.collabTrust.setRoom({
+      guildId: res.guildId,
+      channelId: res.channelId,
+      aliasPrefix: cleanPrefix,
+    });
+    this.#collabAutoHops = 0;
+
+    const prefixHint = cleanPrefix ? `（前缀 \`${cleanPrefix}\`）` : '';
+    const recallHint =
+      recalledCount > 0 ? `\n↩️ 已自动将原协作群的 ${recalledCount} 位小弟撤回主群。` : '';
+    return {
+      ok: true,
+      notice:
+        `✅ 已将 <#${res.channelId}>（**${res.guildName}** / \`#${res.channelName}\`）绑定为共享协作群${prefixHint}！热生效且重启自动保留。` +
+        `\n💡 现在回主群点小弟卡片的「🤝 派入协作群」或敲 \`/collab join\` 即可派驻小弟。${recallHint}`,
+      snapshot: this.getCollabTrustSnapshot(),
+    };
+  }
+
+  async unbindCollabChannel(): Promise<{ ok: boolean; notice: string; snapshot: CollabTrustSnapshot }> {
+    const curChannelId = this.#transport.getCollabChannelId?.() ?? this.collabTrust.getRoom()?.channelId;
+    if (!curChannelId) {
+      return {
+        ok: false,
+        notice: 'ℹ️ 当前尚未绑定共享协作频道。',
+        snapshot: this.getCollabTrustSnapshot(),
+      };
+    }
+
+    let recalledCount = 0;
+    for (const m of this.registry.listByScope('collab')) {
+      const sw = await this.switchMemberScope(m.id, 'group');
+      if (sw.ok && sw.changed) recalledCount++;
+    }
+    for (const c of [...this.#pendingCollabConfirms.values()]) {
+      if (c.cardMessageId) {
+        await this.#transport.deleteMessage?.(c.sourceChannelId, c.cardMessageId).catch(() => {});
+      }
+    }
+    this.#pendingCollabConfirms.clear();
+    this.#collabAutoHops = 0;
+
+    await this.#transport.unbindCollabChannel?.();
+    this.collabTrust.clearRoom();
+
+    const recallHint =
+      recalledCount > 0 ? `（已自动将 ${recalledCount} 位协作小弟撤回主群）` : '';
+    return {
+      ok: true,
+      notice: `🔌 已解绑共享协作频道 <#${curChannelId}>${recallHint}。随时可在任意目标频道敲 \`/collab bind\` 重新绑定。`,
+      snapshot: this.getCollabTrustSnapshot(),
+    };
+  }
+
+  async handleCollabTrustAdd(
+    peers: { id: string; kind: CollabPeerKind; discordId: string; label: string }[],
+  ): Promise<{ ok: boolean; notice: string; snapshot: CollabTrustSnapshot }> {
+    const added: string[] = [];
+    for (const p of peers) {
+      if (!p.id || !p.discordId) continue;
+      const entry = this.collabTrust.trust(p, this.collabTrust.getPolicy().defaultTrustMode);
+      added.push(`${entry.kind === 'user' ? '👤' : '🤖'} ${entry.label}`);
+    }
+    return {
+      ok: added.length > 0,
+      notice: added.length
+        ? `✅ 已加入信任（自动互通）：${added.join('、')}`
+        : '⚠️ 未选择任何可信任对象。',
+      snapshot: this.getCollabTrustSnapshot(),
+    };
+  }
+
+  async handleCollabTrustAction(args: {
+    action:
+      | 'toggle_mode'
+      | 'remove'
+      | 'unblock'
+      | 'set_hops'
+      | 'toggle_unknown'
+      | 'reset_hops'
+      | 'clear_confirms';
+    peerId?: string;
+    hops?: number;
+  }): Promise<{ ok: boolean; notice: string; snapshot: CollabTrustSnapshot }> {
+    switch (args.action) {
+      case 'toggle_mode': {
+        if (!args.peerId) {
+          return { ok: false, notice: '缺少目标 ID。', snapshot: this.getCollabTrustSnapshot() };
+        }
+        const cur = this.collabTrust.listTrusted().find((p) => p.id === args.peerId);
+        if (!cur) {
+          return { ok: false, notice: '该信任记录已不存在。', snapshot: this.getCollabTrustSnapshot() };
+        }
+        const nextMode = cur.mode === 'auto' ? 'confirm' : 'auto';
+        this.collabTrust.setPeerMode(cur.id, nextMode);
+        return {
+          ok: true,
+          notice: `✅ **${cur.label}** 已切换为：${
+            nextMode === 'auto' ? '🤝 自动互通' : '🛂 每次手动确认'
+          }`,
+          snapshot: this.getCollabTrustSnapshot(),
+        };
+      }
+      case 'remove': {
+        if (!args.peerId) {
+          return { ok: false, notice: '缺少目标 ID。', snapshot: this.getCollabTrustSnapshot() };
+        }
+        const ok = this.collabTrust.revoke(args.peerId);
+        return {
+          ok,
+          notice: ok ? '🗑️ 已撤销该来源的信任。' : '该信任记录已不存在。',
+          snapshot: this.getCollabTrustSnapshot(),
+        };
+      }
+      case 'unblock': {
+        if (!args.peerId) {
+          return { ok: false, notice: '缺少目标 ID。', snapshot: this.getCollabTrustSnapshot() };
+        }
+        const ok = this.collabTrust.unblock(args.peerId);
+        return {
+          ok,
+          notice: ok ? '✅ 已移出忽略名单。' : '该忽略记录已不存在。',
+          snapshot: this.getCollabTrustSnapshot(),
+        };
+      }
+      case 'set_hops': {
+        const hops = typeof args.hops === 'number' && Number.isInteger(args.hops) && args.hops >= 0 ? args.hops : 4;
+        this.collabTrust.setMaxAutoHops(hops);
+        return {
+          ok: true,
+          notice:
+            hops === 0
+              ? '♾️ 自动互通熔断已设为「不限轮数」。'
+              : `✅ 自动互通连续熔断上限已设为 **${hops} 轮**。`,
+          snapshot: this.getCollabTrustSnapshot(),
+        };
+      }
+      case 'toggle_unknown': {
+        const cur = this.collabTrust.getPolicy().unknownPolicy;
+        const next = cur === 'confirm' ? 'ignore' : 'confirm';
+        this.collabTrust.setUnknownPolicy(next);
+        return {
+          ok: true,
+          notice:
+            next === 'confirm'
+              ? '🛂 未信任来源已切换为「弹确认卡」。'
+              : '🔇 未信任来源已切换为「静默忽略」。',
+          snapshot: this.getCollabTrustSnapshot(),
+        };
+      }
+      case 'reset_hops': {
+        this.#collabAutoHops = 0;
+        this.#localAutoHops.clear();
+        return {
+          ok: true,
+          notice: '🔄 已重置连续自动互通轮数计数。',
+          snapshot: this.getCollabTrustSnapshot(),
+        };
+      }
+      case 'clear_confirms': {
+        const count = this.#pendingCollabConfirms.size;
+        for (const c of [...this.#pendingCollabConfirms.values()]) {
+          if (c.cardMessageId) {
+            await this.#transport.deleteMessage?.(c.sourceChannelId, c.cardMessageId).catch(() => {});
+          }
+        }
+        this.#pendingCollabConfirms.clear();
+        return {
+          ok: true,
+          notice: count ? `🧹 已清空 ${count} 条待确认外部请求。` : '当前没有待确认请求。',
+          snapshot: this.getCollabTrustSnapshot(),
+        };
+      }
+    }
+  }
+
+  async handleCollabConfirmAction(args: {
+    confirmId: string;
+    action: CollabConfirmAction;
+  }): Promise<{ ok: boolean; notice: string }> {
+    this.#prunePendingCollabConfirms();
+    const pending = this.#pendingCollabConfirms.get(args.confirmId);
+    if (!pending) {
+      return { ok: false, notice: '⚠️ 该确认请求已处理或已过期。' };
+    }
+    this.#pendingCollabConfirms.delete(args.confirmId);
+
+    const activeTargets = pending.targetIds
+      .map((id) => this.registry.get(id))
+      .filter((m): m is Member => Boolean(m && m.scope === 'collab'));
+
+    const senderLabel = pending.peer.personaName || pending.peer.displayName;
+    const peerLabel = pending.peer.displayName;
+
+    if (args.action === 'reject') {
+      await this.#transport.react(pending.sourceChannelId, pending.sourceMessageId, '🚫');
+      return { ok: true, notice: `❌ 已拒绝来自 **${senderLabel}** 的请求。` };
+    }
+
+    if (args.action === 'block') {
+      this.collabTrust.block({ id: pending.peer.id, displayName: peerLabel });
+      await this.#transport.react(pending.sourceChannelId, pending.sourceMessageId, '🚫');
+      return { ok: true, notice: `🚫 已拒绝并忽略来源 **${peerLabel}**（可在 /collab trust 解除）。` };
+    }
+
+    if (args.action === 'trust_auto') {
+      this.collabTrust.trust(pending.peer, 'auto');
+      this.#collabAutoHops = 1;
+    } else if (args.action === 'trust_confirm') {
+      this.collabTrust.trust(pending.peer, 'confirm');
+    } else if (args.action === 'continue_hops') {
+      this.#collabAutoHops = 1;
+      await this.#transport.unreact?.(pending.sourceChannelId, pending.sourceMessageId, '🛑');
+    } else if (args.action === 'set_unlimited') {
+      this.collabTrust.setMaxAutoHops(0);
+      this.#collabAutoHops = 0;
+      await this.#transport.unreact?.(pending.sourceChannelId, pending.sourceMessageId, '🛑');
+    }
+
+    if (!activeTargets.length) {
+      return { ok: false, notice: '⚠️ 目标小弟已离开协作群，消息未投递。' };
+    }
+
+    const readOnly = args.action === 'allow_ro';
+    await this.#deliverExternalCollabMessage({
+      peer: pending.peer,
+      targets: activeTargets,
+      text: pending.text,
+      attachments: pending.attachments,
+      channelId: pending.sourceChannelId,
+      messageId: pending.sourceMessageId,
+      guildId: pending.sourceGuildId,
+      readOnly,
+    });
+
+    const targetNames = activeTargets.map((m) => `@${m.alias}`).join('、');
+    switch (args.action) {
+      case 'allow_ro':
+        return { ok: true, notice: `👁️ 已按只读核对模式放行给 ${targetNames}。` };
+      case 'trust_auto':
+        return { ok: true, notice: `🤝 已永久信任 **${peerLabel}**（自动互通）并放行给 ${targetNames}。` };
+      case 'trust_confirm':
+        return { ok: true, notice: `🛂 已信任 **${peerLabel}**（每次手动确认）并放行给 ${targetNames}。` };
+      case 'continue_hops':
+        return { ok: true, notice: `▶️ 已重置轮数并放行给 ${targetNames}。` };
+      case 'set_unlimited':
+        return { ok: true, notice: `♾️ 已切换为不限自动轮数并放行给 ${targetNames}。` };
+      case 'allow_once':
+      default:
+        return { ok: true, notice: `✅ 已放行给 ${targetNames}。` };
+    }
+  }
+
+  async #handleExternalCollabInbound(ev: InboundMessage): Promise<void> {
+    const peer = ev.senderPeer;
+    if (!peer) return;
+
+    const decision = routeInboundMessage(ev, this.registry, { allowCommands: false });
+    if (decision.kind !== 'deliver') return;
+
+    const collabTargets = decision.targets.filter((m) => m.scope === 'collab');
+    if (!collabTargets.length) return;
+
+    if (this.collabTrust.isBlocked(peer)) return;
+
+    const trusted = this.collabTrust.findTrusted(peer);
+    const policy = this.collabTrust.getPolicy();
+
+    if (trusted && trusted.mode === 'auto') {
+      if (policy.maxAutoHops === 0 || this.#collabAutoHops < policy.maxAutoHops) {
+        this.#collabAutoHops++;
+        await this.#deliverExternalCollabMessage({
+          peer,
+          targets: collabTargets,
+          text: decision.text,
+          attachments: ev.attachments,
+          channelId: ev.channelId,
+          messageId: ev.messageId,
+          guildId: ev.guildId,
+          readOnly: false,
+        });
+        return;
+      }
+      await this.#transport.react(ev.channelId, ev.messageId, '🛑');
+      await this.#openCollabConfirmCard({
+        reason: 'hop_limit',
+        peer,
+        targets: collabTargets,
+        text: decision.text,
+        attachments: ev.attachments,
+        sourceChannelId: ev.channelId,
+        sourceMessageId: ev.messageId,
+        sourceGuildId: ev.guildId,
+      });
+      return;
+    }
+
+    if (trusted && trusted.mode === 'confirm') {
+      await this.#openCollabConfirmCard({
+        reason: 'peer_confirm',
+        peer,
+        targets: collabTargets,
+        text: decision.text,
+        attachments: ev.attachments,
+        sourceChannelId: ev.channelId,
+        sourceMessageId: ev.messageId,
+        sourceGuildId: ev.guildId,
+      });
+      return;
+    }
+
+    // 未信任来源
+    if (policy.unknownPolicy === 'ignore') return;
+
+    this.#prunePendingCollabConfirms();
+    let pendingForPeer = 0;
+    for (const c of this.#pendingCollabConfirms.values()) {
+      if (c.peer.id === peer.id) pendingForPeer++;
+    }
+    if (pendingForPeer >= MAX_PENDING_CONFIRMS_PER_PEER) {
+      log.debug('跳过超限的未信任确认请求（防刷屏）', { peerId: peer.id });
+      return;
+    }
+
+    await this.#openCollabConfirmCard({
+      reason: 'untrusted',
+      peer,
+      targets: collabTargets,
+      text: decision.text,
+      attachments: ev.attachments,
+      sourceChannelId: ev.channelId,
+      sourceMessageId: ev.messageId,
+      sourceGuildId: ev.guildId,
+    });
+  }
+
+  async #openCollabConfirmCard(args: {
+    reason: CollabConfirmReason;
+    peer: CollabPeerIdentity;
+    targets: Member[];
+    text: string;
+    attachments: InboundAttachment[];
+    sourceChannelId: string;
+    sourceMessageId: string;
+    sourceGuildId?: string;
+  }): Promise<void> {
+    const confirmId = `cc_${randomBytes(4).toString('hex')}`;
+    const policy = this.collabTrust.getPolicy();
+    const targetAliases = args.targets.map((m) => m.alias);
+    const cardMessageId = await this.#transport.postCollabConfirmCard?.({
+      confirmId,
+      reason: args.reason,
+      peer: args.peer,
+      targetAliases,
+      text: args.text,
+      maxAutoHops: policy.maxAutoHops,
+      autoHopCount: this.#collabAutoHops,
+      sourceChannelId: args.sourceChannelId,
+      sourceMessageId: args.sourceMessageId,
+      sourceGuildId: args.sourceGuildId,
+    });
+    this.#pendingCollabConfirms.set(confirmId, {
+      confirmId,
+      cardMessageId,
+      reason: args.reason,
+      peer: args.peer,
+      targetIds: args.targets.map((m) => m.id),
+      targetAliases,
+      text: args.text,
+      attachments: args.attachments,
+      sourceChannelId: args.sourceChannelId,
+      sourceMessageId: args.sourceMessageId,
+      sourceGuildId: args.sourceGuildId,
+      createdAt: Date.now(),
+    });
+  }
+
+  async #deliverExternalCollabMessage(args: {
+    peer: CollabPeerIdentity;
+    targets: Member[];
+    text: string;
+    attachments: InboundAttachment[];
+    channelId: string;
+    messageId: string;
+    guildId?: string;
+    readOnly: boolean;
+  }): Promise<void> {
+    const senderName = (args.peer.personaName || args.peer.displayName).trim() || '外部协作者';
+    const prefix = args.readOnly
+      ? `[协作群 @${senderName} → 你（仅只读核对，请只查阅代码回答，不要修改文件或执行写命令）]`
+      : `[协作群 @${senderName} → 你]`;
+    const bodyWithHeader = args.text.trim() ? `${prefix} ${args.text.trim()}` : prefix;
+
+    const localFormatted = formatInboundWithAttachments(bodyWithHeader, args.attachments);
+    if (!localFormatted.text) return;
+
+    let anyOk = false;
+    let okCount = 0;
+    let queuedCount = 0;
+    const nodeAttachmentCache = new Map<string, InboundAttachment[]>();
+    const promptSummary = this.#formatDiscordPromptSummary(args.text, args.attachments);
+    const promptRef: OutboundReplyRef = {
+      text: promptSummary || bodyWithHeader,
+      source: 'peer',
+      fromAlias: senderName,
+      guildId: args.guildId,
+      channelId: args.channelId,
+      messageId: args.messageId,
+    };
+
+    for (const target of args.targets) {
+      if (target.nodeId && !this.#cluster?.isOnline(target.nodeId)) continue;
+
+      let targetText = localFormatted.text;
+      if (target.nodeId && args.attachments.length) {
+        const remoteAtts = await this.#resolveAttachmentsForMember(
+          target,
+          args.attachments,
+          nodeAttachmentCache,
+        );
+        const remoteFormatted = formatInboundWithAttachments(bodyWithHeader, remoteAtts);
+        if (!remoteFormatted.text) continue;
+        targetText = remoteFormatted.text;
+      }
+
+      await this.#serializeMemberDelivery(target.id, async () => {
+        const wasBusy = this.#isMemberBusy(target.id);
+        const shouldDefer = wasBusy && !this.#hasPendingQuestion(target.id);
+
+        if (shouldDefer) {
+          anyOk = true;
+          okCount++;
+          queuedCount++;
+          const entry: PendingTurn = {
+            id: `q_${++this.#queueSeq}`,
+            channelId: args.channelId,
+            messageId: args.messageId,
+            stage: 'queued',
+            watching: false,
+            prompt: promptRef,
+            normalizedText: normalizeEchoText(targetText),
+            deferredText: targetText,
+            createdAt: Date.now(),
+          };
+          const q = this.#prunePendingQueue(target.id);
+          q.push(entry);
+          this.#pendingQueue.set(target.id, q);
+          await this.#syncLiveQueueView(target);
+          this.registry.patch(target.id, { lastActiveAt: new Date().toISOString() });
+          return;
+        }
+
+        const res = await injectToMember(target, targetText, {
+          echoGuard: this.echoGuard,
+          verifyPresence: (m) => this.#verifyPresenceForMember(m),
+          sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(target, t, opts),
+        });
+        if (res.ok) {
+          anyOk = true;
+          okCount++;
+          const now = Date.now();
+          const entry: PendingTurn = {
+            id: `q_${++this.#queueSeq}`,
+            channelId: args.channelId,
+            messageId: args.messageId,
+            stage: 'sent',
+            watching: false,
+            prompt: promptRef,
+            normalizedText: normalizeEchoText(targetText),
+            createdAt: now,
+            injectedAt: now,
+          };
+          if (wasBusy) {
+            const q = this.#prunePendingQueue(target.id);
+            const firstDeferredIdx = q.findIndex((e) => e.stage === 'queued');
+            if (firstDeferredIdx >= 0) q.splice(firstDeferredIdx, 0, entry);
+            else q.push(entry);
+            this.#pendingQueue.set(target.id, q);
+          } else {
+            this.#queuePaused.delete(target.id);
+            const remainingDeferred = this.#prunePendingQueue(target.id).filter(
+              (e) => e.stage === 'queued' && e.deferredText !== undefined,
+            );
+            this.#pendingQueue.set(target.id, [entry, ...remainingDeferred]);
+            this.#setCurrentPrompt(target.id, promptRef);
+            this.liveProgress.beginTurn(target.id, {
+              active: target.notifyMode === 'verbose',
+              prompt: promptRef,
+              queuedItems: this.#getDeferredPreviews(target.id),
+              queuePaused: false,
+            });
+            if (target.notifyMode === 'verbose') {
+              await this.liveProgress.flush(target, this.#liveIo());
+            }
+          }
+          this.registry.patch(target.id, { lastActiveAt: new Date().toISOString() });
+        } else if (res.code !== 'send_failed' && res.code !== 'node_offline') {
+          await this.dismissMember(target.id, `💤 ${res.error}，自动回收`);
+        }
+      });
+    }
+
+    if (anyOk) {
+      const emoji = okCount > 0 && queuedCount === okCount ? '⏳' : '📨';
+      await this.#transport.react(args.channelId, args.messageId, emoji);
+    }
+  }
+
+  async #prepareOutboundMentions(
+    member: Member,
+    rawText: string,
+  ): Promise<{
+    textForDiscord: string;
+    mentionContent?: string;
+    allowedMentionIds?: { roles?: string[]; users?: string[] };
+    localTargets: Member[];
+  }> {
+    if (member.scope !== 'group' && member.scope !== 'collab') {
+      return { textForDiscord: rawText, localTargets: [] };
+    }
+
+    const names = extractMentions(rawText);
+    if (!names.length) {
+      return { textForDiscord: rawText, localTargets: [] };
+    }
+
+    const sameScopePeers = this.registry
+      .listByScope(member.scope)
+      .filter((m) => m.id !== member.id);
+
+    const localTargets: Member[] = [];
+    const localMap = new Map<string, string>();
+    const externalNames: string[] = [];
+
+    for (const name of names) {
+      const lower = name.toLowerCase();
+      if (lower === member.alias.toLowerCase()) continue; // 严禁自 @
+      const hit = sameScopePeers.find((m) => m.alias.toLowerCase() === lower);
+      if (hit) {
+        if (!localTargets.some((x) => x.id === hit.id)) {
+          localTargets.push(hit);
+        }
+        if (hit.roleId) {
+          localMap.set(lower, `<@&${hit.roleId}>`);
+        }
+      } else if (member.scope === 'collab') {
+        externalNames.push(name);
+      }
+    }
+
+    const externalMap = new Map<string, string>();
+    const roleIds: string[] = [];
+    const userIds: string[] = [];
+    const mentionTags: string[] = [];
+    let hasExternalBotUser = false;
+
+    if (member.scope === 'collab' && externalNames.length && this.#transport.resolveCollabMentions) {
+      try {
+        const resolved = await this.#transport.resolveCollabMentions(
+          externalNames,
+          this.registry.activeRoleIds(),
+        );
+        for (const r of resolved) {
+          externalMap.set(r.query.toLowerCase(), r.mention);
+          if (!mentionTags.includes(r.mention)) mentionTags.push(r.mention);
+          if (r.kind === 'role') {
+            if (!roleIds.includes(r.id)) roleIds.push(r.id);
+          } else {
+            if (!userIds.includes(r.id)) userIds.push(r.id);
+            if (r.kind === 'bot') hasExternalBotUser = true;
+          }
+        }
+      } catch (err) {
+        log.debug('解析协作群外部 @ 失败（忽略）', { alias: member.alias, err: String(err) });
+      }
+    }
+
+    const textForDiscord = replaceMentionsForDiscord(rawText, (name) => {
+      const lower = name.toLowerCase();
+      return localMap.get(lower) ?? externalMap.get(lower);
+    });
+
+    let mentionContent: string | undefined;
+    let allowedMentionIds: { roles?: string[]; users?: string[] } | undefined;
+    if (mentionTags.length) {
+      if (hasExternalBotUser) {
+        const summary = rawText.replace(/\s+/g, ' ').trim().slice(0, 1800);
+        mentionContent = `${mentionTags.join(' ')} ${summary}`.slice(0, 1950);
+      } else {
+        mentionContent = mentionTags.join(' ');
+      }
+      allowedMentionIds = {
+        ...(roleIds.length ? { roles: roleIds } : {}),
+        ...(userIds.length ? { users: userIds } : {}),
+      };
+    }
+
+    return { textForDiscord, mentionContent, allowedMentionIds, localTargets };
+  }
+
+  async #dispatchLocalAgentMentions(
+    sender: Member,
+    targets: Member[],
+    rawText: string,
+    sourceMessageId: string,
+  ): Promise<void> {
+    const channelId =
+      sender.scope === 'collab'
+        ? this.#transport.getCollabChannelId?.()
+        : this.#transport.getMainChannelId?.();
+    const guildId = sender.scope === 'collab' ? this.#transport.getCollabGuildId?.() : undefined;
+
+    const maxHops = this.collabTrust.getPolicy().maxAutoHops;
+    const used = this.#localAutoHops.get(sender.scope) ?? 0;
+    if (maxHops > 0 && used >= maxHops) {
+      if (channelId) {
+        await this.#transport.react(channelId, sourceMessageId, '🛑');
+      }
+      return;
+    }
+    this.#localAutoHops.set(sender.scope, used + 1);
+
+    const injectedText = `[群聊 @${sender.alias} → 你] ${rawText.trim()}`;
+    const promptRef: OutboundReplyRef = {
+      text: rawText.trim(),
+      source: 'agent',
+      fromAlias: sender.alias,
+      guildId,
+      channelId,
+      messageId: sourceMessageId,
+    };
+
+    let anyDelivered = false;
+    for (const target of targets) {
+      if (target.nodeId && !this.#cluster?.isOnline(target.nodeId)) continue;
+      await this.#serializeMemberDelivery(target.id, async () => {
+        const wasBusy = this.#isMemberBusy(target.id);
+        const shouldDefer = wasBusy && !this.#hasPendingQuestion(target.id);
+        if (shouldDefer) {
+          anyDelivered = true;
+          const entry: PendingTurn = {
+            id: `q_${++this.#queueSeq}`,
+            channelId: channelId ?? '',
+            messageId: sourceMessageId,
+            stage: 'queued',
+            watching: false,
+            prompt: promptRef,
+            normalizedText: normalizeEchoText(injectedText),
+            deferredText: injectedText,
+            createdAt: Date.now(),
+          };
+          const q = this.#prunePendingQueue(target.id);
+          q.push(entry);
+          this.#pendingQueue.set(target.id, q);
+          await this.#syncLiveQueueView(target);
+          this.registry.patch(target.id, { lastActiveAt: new Date().toISOString() });
+          return;
+        }
+
+        const res = await injectToMember(target, injectedText, {
+          echoGuard: this.echoGuard,
+          verifyPresence: (m) => this.#verifyPresenceForMember(m),
+          sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(target, t, opts),
+        });
+        if (res.ok) {
+          anyDelivered = true;
+          const now = Date.now();
+          const entry: PendingTurn = {
+            id: `q_${++this.#queueSeq}`,
+            channelId: channelId ?? '',
+            messageId: sourceMessageId,
+            stage: 'sent',
+            watching: false,
+            prompt: promptRef,
+            normalizedText: normalizeEchoText(injectedText),
+            createdAt: now,
+            injectedAt: now,
+          };
+          if (wasBusy) {
+            const q = this.#prunePendingQueue(target.id);
+            const firstDeferredIdx = q.findIndex((e) => e.stage === 'queued');
+            if (firstDeferredIdx >= 0) q.splice(firstDeferredIdx, 0, entry);
+            else q.push(entry);
+            this.#pendingQueue.set(target.id, q);
+          } else {
+            this.#queuePaused.delete(target.id);
+            const remainingDeferred = this.#prunePendingQueue(target.id).filter(
+              (e) => e.stage === 'queued' && e.deferredText !== undefined,
+            );
+            this.#pendingQueue.set(target.id, [entry, ...remainingDeferred]);
+            this.#setCurrentPrompt(target.id, promptRef);
+            this.liveProgress.beginTurn(target.id, {
+              active: target.notifyMode === 'verbose',
+              prompt: promptRef,
+              queuedItems: this.#getDeferredPreviews(target.id),
+              queuePaused: false,
+            });
+            if (target.notifyMode === 'verbose') {
+              await this.liveProgress.flush(target, this.#liveIo());
+            }
+          }
+          this.registry.patch(target.id, { lastActiveAt: new Date().toISOString() });
+        }
+      });
+    }
+
+    if (anyDelivered && channelId) {
+      await this.#transport.react(channelId, sourceMessageId, '🔁');
+    }
+  }
+
+  #prunePendingCollabConfirms(now = Date.now()): void {
+    for (const [id, c] of [...this.#pendingCollabConfirms.entries()]) {
+      if (now - c.createdAt > COLLAB_CONFIRM_STALE_MS) {
+        this.#pendingCollabConfirms.delete(id);
+      }
+    }
+  }
+
+  async #clearCollabConfirmsForMember(memberId: string): Promise<void> {
+    for (const [id, c] of [...this.#pendingCollabConfirms.entries()]) {
+      const remaining = c.targetIds.filter((tid) => tid !== memberId);
+      if (!remaining.length) {
+        this.#pendingCollabConfirms.delete(id);
+        if (c.cardMessageId) {
+          await this.#transport.deleteMessage?.(c.sourceChannelId, c.cardMessageId).catch(() => {});
+        }
+      } else if (remaining.length !== c.targetIds.length) {
+        c.targetIds = remaining;
+      }
     }
   }
 }

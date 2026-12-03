@@ -129,6 +129,10 @@ chmod 600 ~/.config/carbon-don/.env ~/.config/carbon-don/.env.local
 | `HUB_URL` | Node | 节点必填 | 远端节点连接主 Hub 的 WS 地址（如 `ws://100.64.0.10:7391/ws/node`） |
 | `SESSION_ALLOWLIST` | Hub & Node | 否 | 限制允许被发现/注入的 tmux session 名（逗号分隔，空表示不限） |
 | `AVATAR_POOL_URLS` | Hub | 否 | 自定义随机头像公网 URL（逗号分隔；也可直接把图片放进 `~/.config/carbon-don/avatars/`） |
+| `COLLAB_CHANNEL_ID` | Hub | 否 | 共享协作频道 ID（`#agent-collab`），仅显式派入的小弟可在此与朋友/外部 Bot 互 `@` |
+| `COLLAB_GUILD_ID` | Hub | 否 | 共享协作频道所在服务器 ID（留空默认同主服；填独立共享服务器 ID 可与私人 `#warroom` 物理隔离） |
+| `COLLAB_MAX_HOPS` | Hub | 否 | 协作群连续自动互 `@` 熔断轮数（默认 `4`；`0` 表示不限轮数，也可在 `/collab trust` 实时调整） |
+| `COLLAB_ALIAS_PREFIX` | Hub | 否 | 派驻进协作群时的 Role 名称前缀（可选，防止与朋友的小弟重名） |
 | `CARBON_DON_CLAUDE_DIRS` | Hub & Node | 否 | 显式指定要接入的 Claude 配置目录（冒号或逗号分隔，用于排除不需要的 `~/.claude-*`） |
 | `CARBON_DON_HOME` | Hub & Node | 否 | 覆盖默认配置与状态目录（默认 `~/.config/carbon-don`） |
 
@@ -206,6 +210,7 @@ carbon-don doctor
 | `/keys [target] [key]` | 打开遥控面板：热切模型与思考强度、发送快捷键（聊天直接发 `!esc`、`!alt-m` 同样生效） |
 | `/mode <level> [target]` | 切换推送级别（选完 `/mode` 直接弹 3 档下拉列表：`verbose` 实时过程 / `reply` 仅推答复 / `quiet` 静音；单聊内默认锁定当前小弟） |
 | `/crew` | 查看当前在场小弟花名册与快捷退场按钮 |
+| `/collab bind\|unbind\|join\|back\|trust\|status` | 在 Discord 内直接热绑定/解绑共享协作频道（免改 `.env`、免重启）、派驻/撤回小弟、原生下拉框点选信任朋友/Bot 与调熔断轮数 |
 | `/end` | 在单聊频道/子区一键结束当前单聊并清理房间（不杀终端进程；也可直接发 `结束`） |
 | `/rename` / `/leave` / `/history` / `/all` / `/clear` / `/ping` | 改名、请出、拉取原生历史、群聊广播、清屏、集群健康检查 |
 

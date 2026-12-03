@@ -11,7 +11,7 @@ import type {
   ProviderShortcut,
 } from '../providers/types.ts';
 
-export type MemberScope = 'group' | 'solo';
+export type MemberScope = 'group' | 'solo' | 'collab';
 export type NotifyMode = 'reply' | 'verbose' | 'quiet';
 
 export type Member = {
@@ -41,6 +41,9 @@ export type Member = {
   threadId?: string;
   /** 单聊房间形态：'channel' 为独立文字频道（退场自动删除），'thread' 为子区（缺管理频道权限时自动降级） */
   soloRoomKind?: 'channel' | 'thread';
+  /** 仅 scope === 'collab' 时存在：所在协作频道与服务器 ID */
+  collabChannelId?: string;
+  collabGuildId?: string;
   joinMessageId?: string;
   /** 最近一轮触发本小弟响应的老大原消息引用（持久化防重启或半路唤醒丢失） */
   lastPrompt?: OutboundReplyRef;
@@ -68,11 +71,14 @@ export type QuestionPromptPayload = {
 };
 
 export type OutboundReplyRef = {
-  /** 触发本轮进展/答复的老大原始消息内容 */
+  /** 触发本轮进展/答复的原始消息内容 */
   text: string;
-  /** 消息来源：Discord 群/单聊、本地终端输入、或交互选择题回答 */
-  source: 'discord' | 'terminal' | 'question';
-  /** 仅来自 Discord 时存在：用于生成点击直达原消息的链接 */
+  /** 消息来源：Discord 群/单聊、本地终端输入、交互选择题回答、本地队友互 @ 或协作群外部来源 */
+  source: 'discord' | 'terminal' | 'question' | 'agent' | 'peer';
+  /** 来源展示名（source === 'agent' | 'peer' 时用于显示「来自 @xxx」） */
+  fromAlias?: string;
+  /** 仅来自 Discord 时存在：用于生成点击直达原消息的链接（跨服协作群会带对应 guildId） */
+  guildId?: string;
   channelId?: string;
   messageId?: string;
 };
@@ -125,6 +131,7 @@ export type SwitchScopeResult =
       changed: boolean;
       oldScope: MemberScope;
       mainChannelId?: string;
+      collabChannelId?: string;
     }
   | { ok: false; error: string };
 
@@ -150,6 +157,101 @@ export type OutboundMessage = {
   files?: OutboundFile[];
   /** 可选：本轮回复结束时采到的上下文与额度快照（供卡片 Footer 紧凑展示） */
   usage?: UsageSnapshot;
+  /** 可选：Webhook 顶层 content（用于发送真实 Discord `<@&roleId>` / `<@userId>` mention，让外部 Bot/用户收到通知） */
+  mentionContent?: string;
+  /** 可选：精确控制顶层 content 允许触发的 mention IDs，防止误触发 @everyone */
+  allowedMentionIds?: { roles?: string[]; users?: string[] };
+};
+
+export type CollabPeerKind = 'user' | 'bot' | 'webhook';
+
+export type CollabPeerIdentity = {
+  /** 稳定键：'user:<userId>' | 'bot:<botUserId>' | 'webhook:<webhookId>' */
+  id: string;
+  kind: CollabPeerKind;
+  discordId: string;
+  displayName: string;
+  /** 若通过 Webhook 发言，记录具体马甲显示名（如「🟠 后端」） */
+  personaName?: string;
+};
+
+export type TrustedPeerMode = 'auto' | 'confirm';
+
+export type TrustedPeer = {
+  id: string;
+  kind: CollabPeerKind;
+  discordId: string;
+  label: string;
+  mode: TrustedPeerMode;
+  addedAt: string;
+};
+
+export type BlockedPeer = {
+  id: string;
+  label: string;
+  blockedAt: string;
+};
+
+export type CollabPolicy = {
+  /** 连续自动互 @ 熔断上限：默认 4；0 表示不限轮数 */
+  maxAutoHops: number;
+  /** 未信任来源触发时的策略：'confirm' 弹确认卡（默认）| 'ignore' 静默忽略 */
+  unknownPolicy: 'confirm' | 'ignore';
+  /** 新点信任时的默认放行模式（默认 'auto'） */
+  defaultTrustMode: TrustedPeerMode;
+};
+
+export type CollabRoomBinding = {
+  guildId: string;
+  channelId: string;
+  aliasPrefix?: string;
+  boundAt: string;
+};
+
+export type CollabTrustSnapshot = {
+  enabled: boolean;
+  collabChannelId?: string;
+  collabGuildId?: string;
+  collabAliasPrefix?: string;
+  policy: CollabPolicy;
+  autoHopCount: number;
+  pendingConfirmCount: number;
+  trusted: TrustedPeer[];
+  blocked: BlockedPeer[];
+  collabMembers: Member[];
+};
+
+export type CollabConfirmReason = 'untrusted' | 'peer_confirm' | 'hop_limit';
+
+export type CollabConfirmCardPayload = {
+  confirmId: string;
+  reason: CollabConfirmReason;
+  peer: CollabPeerIdentity;
+  targetAliases: string[];
+  text: string;
+  maxAutoHops: number;
+  autoHopCount: number;
+  sourceChannelId: string;
+  sourceMessageId: string;
+  sourceGuildId?: string;
+};
+
+export type CollabConfirmAction =
+  | 'allow_once'
+  | 'allow_ro'
+  | 'trust_auto'
+  | 'trust_confirm'
+  | 'continue_hops'
+  | 'set_unlimited'
+  | 'reject'
+  | 'block';
+
+export type ResolvedCollabMention = {
+  query: string;
+  kind: 'role' | 'user' | 'bot';
+  id: string;
+  mention: string;
+  displayName: string;
 };
 
 export type InboundAttachment = {
@@ -165,6 +267,14 @@ export type InboundMessage = {
   channelId: string;
   /** 若消息发在子区（Thread）中，这里为子区 ID；主群消息则 undefined */
   threadId?: string;
+  /** 若消息来自共享协作频道，为 true */
+  isCollab?: boolean;
+  /** 所在 Discord Server ID（跨服协作群与主服不同） */
+  guildId?: string;
+  /** 若来自外部用户 / 外部 Bot / 外部 Webhook，记录归一化后的对端身份 */
+  senderPeer?: CollabPeerIdentity;
+  /** 可选：Discord Role/User ID → 可读名称映射，用于把非路由目标的 `<@&id>`/`<@id>` 翻译成人话 */
+  mentionNames?: { roles: Record<string, string>; users: Record<string, string> };
   messageId: string;
   replyToMessageId?: string;
   mentionedRoleIds: string[];
@@ -375,6 +485,33 @@ export type TransportHandlers = {
     action: QueueActionKind;
     itemId?: string;
   }): Promise<QueueActionResult>;
+  getCollabTrustSnapshot?(): CollabTrustSnapshot;
+  getCollabRoomBinding?(): CollabRoomBinding | undefined;
+  onCollabBind?(args: {
+    guildId?: string;
+    channelId: string;
+    aliasPrefix?: string;
+  }): Promise<{ ok: boolean; notice: string; snapshot?: CollabTrustSnapshot }>;
+  onCollabUnbind?(): Promise<{ ok: boolean; notice: string; snapshot?: CollabTrustSnapshot }>;
+  onCollabConfirmAction?(args: {
+    confirmId: string;
+    action: CollabConfirmAction;
+  }): Promise<{ ok: boolean; notice: string }>;
+  onCollabTrustAdd?(
+    peers: { id: string; kind: CollabPeerKind; discordId: string; label: string }[],
+  ): Promise<{ ok: boolean; notice: string; snapshot: CollabTrustSnapshot }>;
+  onCollabTrustAction?(args: {
+    action:
+      | 'toggle_mode'
+      | 'remove'
+      | 'unblock'
+      | 'set_hops'
+      | 'toggle_unknown'
+      | 'reset_hops'
+      | 'clear_confirms';
+    peerId?: string;
+    hops?: number;
+  }): Promise<{ ok: boolean; notice: string; snapshot: CollabTrustSnapshot }>;
   getHealthSummary(): Promise<{
     members: number;
     panes: number;
@@ -418,6 +555,30 @@ export interface ChatTransport {
   syncSoloRoomName?(member: Member): Promise<void>;
   /** 可选：返回主群频道 ID（供跨房跳转提示渲染 <#channelId> 链接）。 */
   getMainChannelId?(): string;
+  /** 可选：返回共享协作频道 ID（未配置时返回 undefined）。 */
+  getCollabChannelId?(): string | undefined;
+  /** 可选：返回共享协作频道所在服务器 ID。 */
+  getCollabGuildId?(): string | undefined;
+  /** 可选：在运行期热绑定共享协作频道（支持同服或跨服独立服务器）。 */
+  bindCollabChannel?(args: {
+    guildId?: string;
+    channelId: string;
+    aliasPrefix?: string;
+  }): Promise<
+    | { ok: true; guildId: string; channelId: string; guildName: string; channelName: string }
+    | { ok: false; error: string }
+  >;
+  /** 可选：在运行期热解绑共享协作频道。 */
+  unbindCollabChannel?(): Promise<void>;
+  /** 可选：按名称在协作频道所在服务器中解析外部可提及目标（Role / 成员 / 外部 Bot）。 */
+  resolveCollabMentions?(
+    names: string[],
+    excludeRoleIds: Set<string>,
+  ): Promise<ResolvedCollabMention[]>;
+  /** 可选：在协作频道发送仅老大可点的外部消息确认卡片，返回消息 ID。 */
+  postCollabConfirmCard?(payload: CollabConfirmCardPayload): Promise<string | undefined>;
+  /** 可选：删除 Bot 自己发出的指定消息（如已处理完的确认卡片）。 */
+  deleteMessage?(channelId: string, messageId: string): Promise<void>;
   postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
   /** 可选：原地编辑小弟发出的某条消息卡片（用于单张实时进展卡片滚动刷新） */
   editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;

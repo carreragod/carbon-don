@@ -31,6 +31,16 @@ export type Config = {
   httpsProxy?: string;
   reaperIntervalMs: number;
   watcherIntervalMs: number;
+  /** 可选：共享协作频道所在服务器 ID（缺省复用 discordGuildId，填独立服务器 ID 可实现跨服完全隔离） */
+  collabGuildId?: string;
+  /** 可选：共享协作频道 ID（#agent-collab，配置后启用跨人/跨 Bot 协作群） */
+  collabChannelId?: string;
+  /** 协作群连续自动互 @ 熔断上限（默认 4；0 表示不限轮数） */
+  collabMaxHops: number;
+  /** 可选：派驻到协作群时的 Role / 展示名前缀（防止双方重名混淆） */
+  collabAliasPrefix?: string;
+  /** 可选：预置信任的外部 Discord User/Bot ID（逗号分隔；日常无需手填，可在 Discord 点按钮动态信任） */
+  collabTrustedPeers: string[];
 };
 
 export function resolveHomeDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -97,6 +107,12 @@ function parseMs(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
+function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw.trim());
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const { homeDir, values: v } = loadMergedEnv(env);
   return {
@@ -118,6 +134,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     httpsProxy: v.HTTPS_PROXY?.trim() || v.https_proxy?.trim() || undefined,
     reaperIntervalMs: parseMs(v.REAPER_INTERVAL_MS, 30_000),
     watcherIntervalMs: parseMs(v.WATCHER_INTERVAL_MS, 20_000),
+    collabGuildId: v.COLLAB_GUILD_ID?.trim() || undefined,
+    collabChannelId: v.COLLAB_CHANNEL_ID?.trim() || undefined,
+    collabMaxHops: parseNonNegativeInt(v.COLLAB_MAX_HOPS, 4),
+    collabAliasPrefix: v.COLLAB_ALIAS_PREFIX?.trim() || undefined,
+    collabTrustedPeers: splitCsv(v.COLLAB_TRUSTED_PEERS),
   };
 }
 

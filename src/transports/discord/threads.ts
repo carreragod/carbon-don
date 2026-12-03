@@ -104,6 +104,7 @@ export async function createSoloChannel(
   guild: Guild,
   member: Member,
   defaultNodeName?: string,
+  opts?: { privateForUsers?: string[]; botUserId?: string },
 ): Promise<TextChannel | null> {
   if (!(await hasManageChannelsPerm(guild))) {
     log.info('Bot 暂未拥有 ManageChannels 权限，单聊自动降级为子区（开启管理频道权限后自动升级为独立频道）', {
@@ -113,16 +114,67 @@ export async function createSoloChannel(
   }
 
   const category = await ensureSoloCategory(guild);
+  const overwrites =
+    opts?.privateForUsers?.length
+      ? [
+          {
+            id: guild.roles.everyone.id,
+            deny: [PermissionFlagsBits.ViewChannel],
+          },
+          ...(opts.botUserId
+            ? [
+                {
+                  id: opts.botUserId,
+                  allow: [
+                    PermissionFlagsBits.ViewChannel,
+                    PermissionFlagsBits.SendMessages,
+                    PermissionFlagsBits.ReadMessageHistory,
+                    PermissionFlagsBits.ManageWebhooks,
+                    PermissionFlagsBits.ManageChannels,
+                  ],
+                },
+              ]
+            : []),
+          ...opts.privateForUsers.map((uid) => ({
+            id: uid,
+            allow: [
+              PermissionFlagsBits.ViewChannel,
+              PermissionFlagsBits.SendMessages,
+              PermissionFlagsBits.ReadMessageHistory,
+            ],
+          })),
+        ]
+      : undefined;
+
   try {
     const ch = await guild.channels.create({
       name: formatSoloChannelName(member, defaultNodeName),
       type: ChannelType.GuildText,
       parent: category?.id,
       topic: formatSoloChannelTopic(member),
+      ...(overwrites ? { permissionOverwrites: overwrites } : {}),
       reason: `carbon-don solo channel for ${member.alias} (${member.paneDisplay})`,
     });
     return ch;
   } catch (err) {
+    if (overwrites) {
+      log.warn('设置私有单聊频道权限失败，回退普通单聊频道创建', {
+        alias: member.alias,
+        err: String(err),
+      });
+      try {
+        return await guild.channels.create({
+          name: formatSoloChannelName(member, defaultNodeName),
+          type: ChannelType.GuildText,
+          parent: category?.id,
+          topic: formatSoloChannelTopic(member),
+          reason: `carbon-don solo channel for ${member.alias} (${member.paneDisplay})`,
+        });
+      } catch (err2) {
+        log.warn('创建独立单聊频道失败，回退为子区', { alias: member.alias, err: String(err2) });
+        return null;
+      }
+    }
     log.warn('创建独立单聊频道失败，回退为子区', { alias: member.alias, err: String(err) });
     return null;
   }

@@ -9,6 +9,7 @@
  *  P4: 主群无指定目标 → 恰有 1 个在场群聊小弟时直通；多人时提示请 Reply/@
  */
 import type { InboundMessage, Member } from '../transports/types.ts';
+import { extractMentions, resolveDiscordMentionTokens } from './mentions.ts';
 import type { MemberRegistry } from './registry.ts';
 
 export type RouteDecision =
@@ -39,112 +40,181 @@ function matchQuickKey(text: string): string | null {
   return spec ? spec : null;
 }
 
-/** 剥离路由用的 Discord `<@&roleId>` 提及标签。 */
-function stripRoleMentions(text: string, roleIds: string[]): string {
-  let out = text;
-  for (const rid of roleIds) {
-    out = out.replace(new RegExp(`<@&${rid}>`, 'g'), '');
-  }
-  return out.trim();
+/** 剥离路由用的 Discord `<@&roleId>` 提及标签，并将非目标的 `<@&id>`/`<@id>` 翻译为可读 `@名称`。 */
+function cleanMessageText(
+  text: string,
+  stripRoleIds: string[],
+  mentionNames?: { roles: Record<string, string>; users: Record<string, string> },
+): string {
+  return resolveDiscordMentionTokens(text, {
+    stripRoleIds,
+    roleNames: mentionNames?.roles,
+    userNames: mentionNames?.users,
+  });
 }
 
-export function routeInboundMessage(msg: InboundMessage, registry: MemberRegistry): RouteDecision {
+function decideForTargets(
+  targets: Member[],
+  cleaned: string,
+  hasAttachments: boolean,
+  allowCommands: boolean,
+): RouteDecision {
+  if (allowCommands) {
+    if (targets.length === 1 && !hasAttachments && QUICK_DISMISS_RE.test(cleaned)) {
+      return { kind: 'dismiss', target: targets[0]! };
+    }
+    const rn = targets.length === 1 && !hasAttachments ? matchQuickRename(cleaned) : null;
+    if (rn) return { kind: 'rename', target: targets[0]!, newName: rn };
+    const keySpec = !hasAttachments ? matchQuickKey(cleaned) : null;
+    if (keySpec) return { kind: 'send_key', targets, keySpec };
+  }
+  if (!cleaned && !hasAttachments) return { kind: 'ignore' };
+  return { kind: 'deliver', targets, text: cleaned };
+}
+
+export function routeInboundMessage(
+  msg: InboundMessage,
+  registry: MemberRegistry,
+  opts?: { allowCommands?: boolean },
+): RouteDecision {
   const rawText = msg.text.trim();
   const hasAttachments = msg.attachments.length > 0;
+  const allowCommands = opts?.allowCommands ?? !msg.senderPeer;
+
+  // 共享协作频道（#agent-collab）：严格只匹配 scope === 'collab'，绝不走 P4 无目标直通或刷屏提示
+  if (msg.isCollab) {
+    // P1: Reply 我方协作群小弟发出的消息
+    if (msg.replyToMessageId) {
+      const hit = registry.lookupMessage(msg.replyToMessageId);
+      if (hit.active && hit.active.scope === 'collab') {
+        const cleaned = cleanMessageText(
+          rawText,
+          hit.active.roleId ? [hit.active.roleId] : [],
+          msg.mentionNames,
+        );
+        return decideForTargets([hit.active], cleaned, hasAttachments, allowCommands);
+      }
+      if (hit.dismissedAlias && allowCommands) {
+        return { kind: 'dismissed_reply', alias: hit.dismissedAlias };
+      }
+    }
+
+    // P2: @Role 提及（仅命中 scope === 'collab' 的我方小弟，混合提及时自动剥离非协作小弟）
+    if (msg.mentionedRoleIds.length) {
+      const matched: Member[] = [];
+      const matchedRoleIds: string[] = [];
+      for (const rid of msg.mentionedRoleIds) {
+        const m = registry.findByRole(rid);
+        if (m && m.scope === 'collab' && !matched.some((x) => x.id === m.id)) {
+          matched.push(m);
+          matchedRoleIds.push(rid);
+        }
+      }
+      if (matched.length) {
+        const cleaned = cleanMessageText(rawText, matchedRoleIds, msg.mentionNames);
+        return decideForTargets(matched, cleaned, hasAttachments, allowCommands);
+      }
+    }
+
+    // P3: 文本 @alias（支持行首前缀 `@alias ...` 或句中显式 `@alias`，仅命中 scope === 'collab'）
+    const translated = cleanMessageText(rawText, [], msg.mentionNames);
+    const atMatch = /^@([\p{L}\p{N}_-]+)(?:\s+([\s\S]*))?$/u.exec(translated);
+    if (atMatch) {
+      const alias = atMatch[1] ?? '';
+      const rest = (atMatch[2] ?? '').trim();
+      const m = registry.findByTarget(alias);
+      if (m && m.scope === 'collab') {
+        return decideForTargets([m], rest, hasAttachments, allowCommands);
+      }
+    }
+
+    const mentionedNames = extractMentions(translated);
+    if (mentionedNames.length) {
+      const matched: Member[] = [];
+      for (const name of mentionedNames) {
+        const m = registry.findByTarget(name);
+        if (m && m.scope === 'collab' && !matched.some((x) => x.id === m.id)) {
+          matched.push(m);
+        }
+      }
+      if (matched.length) {
+        return decideForTargets(matched, translated, hasAttachments, allowCommands);
+      }
+    }
+
+    return { kind: 'ignore' };
+  }
 
   // P0: 单聊专属子区/频道
   if (msg.threadId) {
     const solo = registry.findByThread(msg.threadId);
     if (!solo) return { kind: 'ignore' };
-    if (!hasAttachments && SOLO_QUICK_DISMISS_RE.test(rawText)) {
-      return { kind: 'dismiss', target: solo };
-    }
-    const rn = !hasAttachments ? matchQuickRename(rawText) : null;
-    if (rn) return { kind: 'rename', target: solo, newName: rn };
-    const keySpec = !hasAttachments ? matchQuickKey(rawText) : null;
-    if (keySpec) return { kind: 'send_key', targets: [solo], keySpec };
-    if (!rawText && !hasAttachments) return { kind: 'ignore' };
-    return { kind: 'deliver', targets: [solo], text: rawText };
-  }
-
-  // P1: Reply 某条历史消息
-  if (msg.replyToMessageId) {
-    const hit = registry.lookupMessage(msg.replyToMessageId);
-    if (hit.active) {
-      const cleaned = stripRoleMentions(rawText, hit.active.roleId ? [hit.active.roleId] : []);
-      if (!hasAttachments && QUICK_DISMISS_RE.test(cleaned)) {
-        return { kind: 'dismiss', target: hit.active };
+    const cleaned = cleanMessageText(rawText, [], msg.mentionNames);
+    if (allowCommands) {
+      if (!hasAttachments && SOLO_QUICK_DISMISS_RE.test(cleaned)) {
+        return { kind: 'dismiss', target: solo };
       }
       const rn = !hasAttachments ? matchQuickRename(cleaned) : null;
-      if (rn) return { kind: 'rename', target: hit.active, newName: rn };
+      if (rn) return { kind: 'rename', target: solo, newName: rn };
       const keySpec = !hasAttachments ? matchQuickKey(cleaned) : null;
-      if (keySpec) return { kind: 'send_key', targets: [hit.active], keySpec };
-      if (!cleaned && !hasAttachments) return { kind: 'ignore' };
-      return { kind: 'deliver', targets: [hit.active], text: cleaned };
+      if (keySpec) return { kind: 'send_key', targets: [solo], keySpec };
+    }
+    if (!cleaned && !hasAttachments) return { kind: 'ignore' };
+    return { kind: 'deliver', targets: [solo], text: cleaned };
+  }
+
+  // P1: Reply 某条历史消息（主群内只匹配 group 小弟）
+  if (msg.replyToMessageId) {
+    const hit = registry.lookupMessage(msg.replyToMessageId);
+    if (hit.active && hit.active.scope === 'group') {
+      const cleaned = cleanMessageText(
+        rawText,
+        hit.active.roleId ? [hit.active.roleId] : [],
+        msg.mentionNames,
+      );
+      return decideForTargets([hit.active], cleaned, hasAttachments, allowCommands);
     }
     if (hit.dismissedAlias) {
       return { kind: 'dismissed_reply', alias: hit.dismissedAlias };
     }
   }
 
-  // P2: @Role 提及（支持一次点名多个小弟）
+  // P2: @Role 提及（支持一次点名多个主群小弟）
   if (msg.mentionedRoleIds.length) {
     const matched: Member[] = [];
     const matchedRoleIds: string[] = [];
     for (const rid of msg.mentionedRoleIds) {
       const m = registry.findByRole(rid);
-      if (m && !matched.some((x) => x.id === m.id)) {
+      if (m && m.scope === 'group' && !matched.some((x) => x.id === m.id)) {
         matched.push(m);
         matchedRoleIds.push(rid);
       }
     }
     if (matched.length) {
-      const cleaned = stripRoleMentions(rawText, matchedRoleIds);
-      if (matched.length === 1 && !hasAttachments && QUICK_DISMISS_RE.test(cleaned)) {
-        return { kind: 'dismiss', target: matched[0]! };
-      }
-      const rn = matched.length === 1 && !hasAttachments ? matchQuickRename(cleaned) : null;
-      if (rn) return { kind: 'rename', target: matched[0]!, newName: rn };
-      const keySpec = !hasAttachments ? matchQuickKey(cleaned) : null;
-      if (keySpec) return { kind: 'send_key', targets: matched, keySpec };
-      if (!cleaned && !hasAttachments) return { kind: 'ignore' };
-      return { kind: 'deliver', targets: matched, text: cleaned };
+      const cleaned = cleanMessageText(rawText, matchedRoleIds, msg.mentionNames);
+      return decideForTargets(matched, cleaned, hasAttachments, allowCommands);
     }
   }
 
   // P3: 文本前缀 @alias（兼容无 Role 降级或手打）
-  const atMatch = /^@([\p{L}\p{N}_-]+)(?:\s+([\s\S]*))?$/u.exec(rawText);
+  const translated = cleanMessageText(rawText, [], msg.mentionNames);
+  const atMatch = /^@([\p{L}\p{N}_-]+)(?:\s+([\s\S]*))?$/u.exec(translated);
   if (atMatch) {
     const alias = atMatch[1] ?? '';
     const rest = (atMatch[2] ?? '').trim();
     const m = registry.findByTarget(alias);
-    if (m) {
-      if (!hasAttachments && QUICK_DISMISS_RE.test(rest)) {
-        return { kind: 'dismiss', target: m };
-      }
-      const rn = !hasAttachments ? matchQuickRename(rest) : null;
-      if (rn) return { kind: 'rename', target: m, newName: rn };
-      const keySpec = !hasAttachments ? matchQuickKey(rest) : null;
-      if (keySpec) return { kind: 'send_key', targets: [m], keySpec };
-      if (!rest && !hasAttachments) return { kind: 'ignore' };
-      return { kind: 'deliver', targets: [m], text: rest };
+    if (m && m.scope === 'group') {
+      return decideForTargets([m], rest, hasAttachments, allowCommands);
     }
   }
 
   // P4: 主群无指定目标
-  if (!rawText && !hasAttachments) return { kind: 'ignore' };
+  if (!translated && !hasAttachments) return { kind: 'ignore' };
   const groupMembers = registry.listByScope('group');
   if (groupMembers.length === 0) return { kind: 'no_members' };
   if (groupMembers.length === 1) {
     const only = groupMembers[0]!;
-    if (!hasAttachments && QUICK_DISMISS_RE.test(rawText)) {
-      return { kind: 'dismiss', target: only };
-    }
-    const rn = !hasAttachments ? matchQuickRename(rawText) : null;
-    if (rn) return { kind: 'rename', target: only, newName: rn };
-    const keySpec = !hasAttachments ? matchQuickKey(rawText) : null;
-    if (keySpec) return { kind: 'send_key', targets: [only], keySpec };
-    return { kind: 'deliver', targets: [only], text: rawText };
+    return decideForTargets([only], translated, hasAttachments, allowCommands);
   }
   return { kind: 'ambiguous', groupMembers };
 }
