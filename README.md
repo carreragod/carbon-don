@@ -201,7 +201,7 @@ carbon-don doctor
 | `/agents` | 浏览集群所有运行中的 Agent，按机器 + session 筛选、预览上下文、一键拉入群聊/单聊或退下 |
 | `/tmux list\|new-session\|new-window\|run\|kill` | 跨机远程操控任意节点的 tmux 会话、窗口、执行命令与实时看屏 |
 | `/keys [target] [key]` | 打开遥控面板：热切模型与思考强度、发送快捷键（聊天直接发 `!esc`、`!alt-m` 同样生效） |
-| `/mode [target] [level]` | 切换推送级别：`verbose`（实时进展单卡）、`reply`（仅推答复，点 👀 临时追看）、`quiet` |
+| `/mode [level] [target]` | 切换推送级别：`verbose`（实时进展单卡）、`reply`（仅推答复，点 👀 临时追看）、`quiet`；单聊频道内默认自动锁定当前小弟 |
 | `/crew` | 查看当前在场小弟花名册与快捷退场按钮 |
 | `/end` | 在单聊频道/子区一键结束当前单聊并清理房间（不杀终端进程；也可直接发 `结束`） |
 | `/rename` / `/leave` / `/history` / `/all` / `/clear` / `/ping` | 改名、请出、拉取原生历史、群聊广播、清屏、集群健康检查 |

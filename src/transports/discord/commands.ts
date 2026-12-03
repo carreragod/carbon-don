@@ -1221,9 +1221,14 @@ export function buildModePanel(
   const list = filtered.length ? filtered : members;
   const visible = list.slice(0, 5);
 
+  const headerTitle =
+    opts.filterTarget && filtered.length === 1
+      ? `### 🎛️ 推送级别 · ${filtered[0]!.alias}`
+      : `### 🎛️ 推送级别管理（${members.length} 位在场）`;
+
   container.addTextDisplayComponents(
     new TextDisplayBuilder().setContent(
-      `### 🎛️ 推送级别管理（${members.length} 位在场）\n` +
+      `${headerTitle}\n` +
         '-# 🔍 过程(verbose，默认)：实时单卡刷新思考与工具｜💬 答复(reply)：仅推最终答复｜🔇 静音(quiet)：仅报错\n' +
         '-# 💡 切到答复模式后，如某轮想临时监工，点你消息下的 👀 即可追看，取消 👀 停看',
     ),
@@ -1787,22 +1792,22 @@ export function buildSlashCommands() {
 
     new SlashCommandBuilder()
       .setName('mode')
-      .setDescription('查看或切换在场小弟的推送级别（不填参数直接打开可视化切换面板）')
-      .addStringOption((opt) =>
-        opt
-          .setName('target')
-          .setDescription('可选：指定小弟（不填则列出全部在场小弟与当前级别）')
-          .setAutocomplete(true),
-      )
+      .setDescription('查看或切换推送级别（单聊内自动锁定当前小弟，不填参数打开切换面板）')
       .addStringOption((opt) =>
         opt
           .setName('level')
-          .setDescription('可选：直接切换为指定级别')
+          .setDescription('可选：直接切换为指定级别（单聊内可不填 target 直接切）')
           .addChoices(
             { name: 'verbose（默认：实时单卡刷新执行过程）', value: 'verbose' },
             { name: 'reply（仅推最终答复，按需点 👀 追看）', value: 'reply' },
             { name: 'quiet（静音：仅报错）', value: 'quiet' },
           ),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('target')
+          .setDescription('可选：指定小弟（单聊频道内默认锁定当前小弟；主群不填则列出全部）')
+          .setAutocomplete(true),
       ),
 
     new SlashCommandBuilder()
@@ -2239,18 +2244,32 @@ export async function handleSlashCommand(
     }
 
     case 'mode': {
-      const target = interaction.options.getString('target') ?? undefined;
-      const mode = (interaction.options.getString('level') as NotifyMode | null) ?? undefined;
-      if (target && mode) {
-        const msg = await handlers.onModeCommand({ target, mode });
-        await interaction.editReply(msg);
-        return;
-      }
       const members = handlers.listActiveMembers();
+      const explicitTarget = interaction.options.getString('target') ?? undefined;
+      const mode = (interaction.options.getString('level') as NotifyMode | null) ?? undefined;
+      const roomSolo = members.find(
+        (m) => m.scope === 'solo' && m.threadId === interaction.channelId,
+      );
+      const resolvedTarget = explicitTarget ?? roomSolo?.id;
+
+      if (mode) {
+        if (resolvedTarget) {
+          const msg = await handlers.onModeCommand({ target: resolvedTarget, mode });
+          await interaction.editReply(msg);
+          return;
+        }
+        const groupMembers = members.filter((m) => m.scope === 'group');
+        if (groupMembers.length === 1) {
+          const msg = await handlers.onModeCommand({ target: groupMembers[0]!.id, mode });
+          await interaction.editReply(msg);
+          return;
+        }
+      }
+
       const sent = await interaction.editReply(
         buildModePanel(members, {
           providerIcons: extras?.providerIcons,
-          filterTarget: target,
+          filterTarget: resolvedTarget,
         }),
       );
       extras?.onPanelSent?.(sent.id, true);

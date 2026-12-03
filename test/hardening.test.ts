@@ -964,4 +964,89 @@ describe('Solo UX: recent 1-2 history replay on join & /end / 结束', () => {
     assert.match(leaveMsg, /单仔2/);
     assert.equal(reg.get(solo2.id), undefined);
   });
+
+  it('auto-targets current solo channel in /mode (direct level switch & focused panel)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cd-solo-mode-'));
+    const reg = new MemberRegistry(join(dir, 'state.json'));
+    const grp = reg.upsert(
+      makeMember({ id: 'm_grp_1', alias: '群仔1', paneId: '%1', scope: 'group', notifyMode: 'verbose' }),
+    );
+    const solo = reg.upsert(
+      makeMember({
+        id: 'm_solo_mode',
+        alias: '单聊仔',
+        paneId: '%2',
+        scope: 'solo',
+        soloRoomKind: 'channel',
+        threadId: 'ch_solo_mode',
+        notifyMode: 'verbose',
+      }),
+    );
+
+    const transport = new SimpleMockTransport();
+    const hub = new CarbonDonHub({
+      config: {
+        allowedUsers: ['u1'],
+        sessionAllowlist: [],
+        reaperIntervalMs: 0,
+        watcherIntervalMs: 0,
+      },
+      registry: reg,
+      transport,
+      verifyPresence: async () => 'ok',
+    });
+    const handlers = hub.transportHandlers();
+
+    let lastReply: unknown;
+    const makeModeInteraction = (channelId: string, opts: { level?: string; target?: string } = {}) =>
+      ({
+        commandName: 'mode',
+        channelId,
+        user: { id: 'u1' },
+        options: {
+          getString: (name: string) => (name === 'level' ? (opts.level ?? null) : name === 'target' ? (opts.target ?? null) : null),
+          getBoolean: () => null,
+        },
+        deferReply: async () => {},
+        editReply: async (payload: unknown) => {
+          lastReply = payload;
+          return { id: 'mode_reply_1' };
+        },
+      }) as unknown as import('discord.js').ChatInputCommandInteraction;
+
+    try {
+      // 1. 单聊频道内直接 /mode level:reply（不填 target）→ 立即切换当前单聊小弟
+      await handleSlashCommand(makeModeInteraction('ch_solo_mode', { level: 'reply' }), handlers);
+      assert.equal(typeof lastReply, 'string');
+      assert.match(String(lastReply), /单聊仔.*reply/);
+      assert.equal(reg.get(solo.id)?.notifyMode, 'reply');
+      assert.equal(reg.get(grp.id)?.notifyMode, 'verbose');
+
+      // 2. 单聊频道内无参 /mode → 仅展示当前单聊小弟的聚焦面板
+      await handleSlashCommand(makeModeInteraction('ch_solo_mode'), handlers);
+      assert.equal(typeof lastReply, 'object');
+      const soloPanelJson = JSON.stringify((lastReply as { components: { toJSON(): unknown }[] }).components.map((c) => c.toJSON()));
+      assert.match(soloPanelJson, /推送级别 · 单聊仔/);
+      assert.ok(soloPanelJson.includes(`cd:mode:set:${solo.id}:verbose`));
+      assert.ok(!soloPanelJson.includes(`cd:mode:set:${grp.id}:`));
+
+      // 3. 主群无 target 但只有 1 个群聊小弟时，/mode level:quiet 直接切该群聊小弟
+      await handleSlashCommand(makeModeInteraction('ch_main', { level: 'quiet' }), handlers);
+      assert.equal(reg.get(grp.id)?.notifyMode, 'quiet');
+
+      // 4. 主群有多个群聊小弟且无 target 时，/mode level:reply 弹出全员面板而非误切
+      const grp2 = reg.upsert(
+        makeMember({ id: 'm_grp_2', alias: '群仔2', paneId: '%3', scope: 'group', notifyMode: 'verbose' }),
+      );
+      await handleSlashCommand(makeModeInteraction('ch_main', { level: 'reply' }), handlers);
+      assert.equal(reg.get(grp.id)?.notifyMode, 'quiet');
+      assert.equal(reg.get(grp2.id)?.notifyMode, 'verbose');
+      const allPanelJson = JSON.stringify((lastReply as { components: { toJSON(): unknown }[] }).components.map((c) => c.toJSON()));
+      assert.ok(allPanelJson.includes(`cd:mode:set:${grp.id}:reply`));
+      assert.ok(allPanelJson.includes(`cd:mode:set:${grp2.id}:reply`));
+      assert.ok(allPanelJson.includes(`cd:mode:set:${solo.id}:reply`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

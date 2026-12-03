@@ -1147,8 +1147,14 @@ export class DiscordTransport implements ChatTransport {
         try {
           await this.#handlers.onModeCommand({ target: memberId, mode: level });
           const members = this.#handlers.listActiveMembers();
+          const roomSolo = members.find(
+            (m) => m.scope === 'solo' && m.threadId === interaction.channelId,
+          );
           await interaction.update(
-            buildModePanel(members, { providerIcons: this.#providerIcons }),
+            buildModePanel(members, {
+              providerIcons: this.#providerIcons,
+              filterTarget: roomSolo?.id === memberId ? roomSolo.id : undefined,
+            }),
           );
         } catch (err) {
           log.warn('切换推送级别失败', String(err));
