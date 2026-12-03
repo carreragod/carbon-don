@@ -78,6 +78,7 @@ import {
   loadAvatarPool,
   loadCustomAvatarUrls,
   pickRandomAvatar,
+  resolveEmojiForAvatarUrl,
 } from './avatars.ts';
 import {
   detectPaneFrom,
@@ -1319,14 +1320,24 @@ export class CarbonDonHub {
     const useBaseUrl = Boolean(this.#cfg.avatarBaseUrl && !this.#cfg.avatarPoolUrls?.length);
 
     for (const m of this.registry.list()) {
+      let current = m;
       const memberPoolSet = new Set(this.#resolveAvatarPool(m.providerId));
       const needsRefresh =
         !m.avatarUrl || (!useBaseUrl && memberPoolSet.size > 0 && !memberPoolSet.has(m.avatarUrl));
-      if (needsRefresh) {
-        this.registry.patch(m.id, { avatarUrl: this.#pickAvatar(m.providerId) });
+      const nextAvatarUrl = needsRefresh ? this.#pickAvatar(m.providerId) : m.avatarUrl;
+      const matchedEmoji = resolveEmojiForAvatarUrl(this.#syncedAvatarEntries, nextAvatarUrl);
+      const patch: Partial<Member> = {};
+      if (needsRefresh && nextAvatarUrl !== m.avatarUrl) {
+        patch.avatarUrl = nextAvatarUrl;
       }
-      if (m.scope === 'solo' && m.threadId) {
-        await this.#transport.syncSoloRoomName?.(m).catch(() => {});
+      if (matchedEmoji && matchedEmoji !== m.emoji) {
+        patch.emoji = matchedEmoji;
+      }
+      if (Object.keys(patch).length > 0) {
+        current = this.registry.patch(m.id, patch) ?? m;
+      }
+      if (current.scope === 'solo' && current.threadId) {
+        await this.#transport.syncSoloRoomName?.(current).catch(() => {});
       }
     }
     this.watcher.kick();
@@ -1682,13 +1693,14 @@ export class CarbonDonHub {
         provider?.emoji ?? '🤖',
       );
       const avatarUrl = this.#pickAvatar(providerId);
+      const emoji = resolveEmojiForAvatarUrl(this.#syncedAvatarEntries, avatarUrl) ?? appearance.emoji;
       const now = new Date().toISOString();
       const member: Member = {
         id,
         alias,
         providerId,
         displayName: provider?.displayName ?? detected.providerLabel ?? providerId,
-        emoji: appearance.emoji,
+        emoji,
         roleColor: appearance.roleColor,
         avatarUrl,
         scope,
@@ -1802,6 +1814,7 @@ export class CarbonDonHub {
       provider?.emoji ?? '🤖',
     );
     const avatarUrl = this.#pickAvatar(providerId);
+    const emoji = resolveEmojiForAvatarUrl(this.#syncedAvatarEntries, avatarUrl) ?? appearance.emoji;
 
     const now = new Date().toISOString();
     const member: Member = {
@@ -1809,7 +1822,7 @@ export class CarbonDonHub {
       alias,
       providerId,
       displayName: provider?.displayName ?? providerId,
-      emoji: appearance.emoji,
+      emoji,
       roleColor: appearance.roleColor,
       avatarUrl,
       scope,

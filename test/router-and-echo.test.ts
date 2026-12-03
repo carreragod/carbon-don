@@ -4,11 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  AVATAR_KEY_EMOJI,
   DEFAULT_AVATAR_POOL,
   filterAvatarPoolByProvider,
   listLocalAvatarFiles,
   loadAvatarPool,
   pickRandomAvatar,
+  resolveAvatarEmoji,
+  resolveEmojiForAvatarUrl,
 } from '../src/core/avatars.ts';
 import { EchoGuard } from '../src/core/echo-guard.ts';
 import { MemberRegistry } from '../src/core/registry.ts';
@@ -285,6 +288,32 @@ describe('Avatar pool', () => {
       'https://cdn.test/cl1.png',
       'https://cdn.test/cl2.png',
     ]);
+  });
+
+  it('maps every bundled avatar key to a unique single-codepoint full-color emoji and resolves by URL', () => {
+    const bundled = listLocalAvatarFiles({});
+    assert.equal(bundled.length, 12);
+    const seen = new Set<string>();
+    for (const file of bundled) {
+      const emoji = resolveAvatarEmoji(file.key);
+      assert.ok(emoji, `missing emoji mapping for bundled avatar ${file.key}`);
+      assert.ok(!emoji.includes('\uFE0F'), `emoji for ${file.key} must not depend on U+FE0F`);
+      assert.equal([...emoji].length, 1, `emoji for ${file.key} should be a single codepoint`);
+      assert.ok(!seen.has(emoji), `duplicate emoji ${emoji} for ${file.key}`);
+      seen.add(emoji);
+    }
+    assert.equal(Object.keys(AVATAR_KEY_EMOJI).length, 12);
+
+    const synced = [
+      { key: 'agy-04-detective', url: 'https://cdn.test/detective.png' },
+      { key: 'claude-05-clawd', url: 'https://cdn.test/clawd.png' },
+      { key: 'custom-unknown', url: 'https://cdn.test/custom.png' },
+    ];
+    assert.equal(resolveEmojiForAvatarUrl(synced, 'https://cdn.test/detective.png'), '🔍');
+    assert.equal(resolveEmojiForAvatarUrl(synced, 'https://cdn.test/clawd.png'), '🦀');
+    assert.equal(resolveEmojiForAvatarUrl(synced, 'https://cdn.test/custom.png'), undefined);
+    assert.equal(resolveEmojiForAvatarUrl(synced, 'https://cdn.test/missing.png'), undefined);
+    assert.equal(resolveAvatarEmoji('nonexistent'), undefined);
   });
 
   it('builds valid content-hashed Discord emoji names for local avatars', () => {

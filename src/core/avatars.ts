@@ -136,6 +136,36 @@ export function loadAvatarPool(opts: {
   return [...DEFAULT_AVATAR_POOL];
 }
 
+export const AVATAR_KEY_EMOJI: Readonly<Record<string, string>> = {
+  'agy-01-peace': '✨',
+  'agy-02-coding': '💻',
+  'agy-03-coffee': '☕',
+  'agy-04-detective': '🔍',
+  'agy-05-music': '🎧',
+  'agy-06-sleepy': '🌙',
+  'claude-01-tome': '📖',
+  'claude-02-typing': '💡',
+  'claude-03-tea': '🍵',
+  'claude-04-review': '📝',
+  'claude-05-clawd': '🦀',
+  'claude-06-approve': '🌻',
+};
+
+export function resolveAvatarEmoji(key?: string): string | undefined {
+  const normalized = key?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return AVATAR_KEY_EMOJI[normalized];
+}
+
+export function resolveEmojiForAvatarUrl(
+  entries: readonly { key: string; url: string }[],
+  avatarUrl?: string,
+): string | undefined {
+  if (!avatarUrl || !entries.length) return undefined;
+  const hit = entries.find((e) => e.url === avatarUrl);
+  return hit ? resolveAvatarEmoji(hit.key) : undefined;
+}
+
 export function filterAvatarPoolByProvider(
   entries: readonly { key: string; url: string }[],
   providerId?: string,
