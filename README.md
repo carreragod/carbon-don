@@ -2,6 +2,8 @@
 
 > **One carbon boss, a crew of silicon agents.**
 
+🌐 **项目主页 / Landing Page**：[https://fingergohappy.github.io/carbon-don/](https://fingergohappy.github.io/carbon-don/)
+
 把运行在单台或多台机器 `tmux` 里的编码 Agent（**Claude Code** / **`agy`**）统一接入私人 Discord 作战室（Warroom），随时随地在手机或桌面端远程指挥、监工、切模型、传图和操控 `tmux`。
 
 ## 核心特性
