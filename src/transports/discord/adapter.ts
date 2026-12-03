@@ -39,10 +39,12 @@ import type {
   OutboundMessage,
   PaneContextPreview,
   QueueActionKind,
+  SyncedAvatarAsset,
   TmuxPaneView,
   TransportHandlers,
 } from '../types.ts';
 import {
+  syncDiscordAvatarAssetEntries,
   syncDiscordAvatarAssets,
   syncDiscordProviderIcons,
   type ProviderIconMap,
@@ -696,6 +698,10 @@ export class DiscordTransport implements ChatTransport {
 
   async syncAvatarAssets(files: AvatarAssetFile[]): Promise<string[]> {
     return syncDiscordAvatarAssets(this.#client, files);
+  }
+
+  async syncAvatarAssetEntries(files: AvatarAssetFile[]): Promise<SyncedAvatarAsset[]> {
+    return syncDiscordAvatarAssetEntries(this.#client, files);
   }
 
   getConnectionHealth(): { status: string; pingMs?: number } {

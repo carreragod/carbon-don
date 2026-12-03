@@ -385,10 +385,15 @@ export type TransportHandlers = {
 };
 
 export type AvatarAssetFile = {
-  /** 稳定标识（通常为不含扩展名的文件名，如 01-fedora-cyan） */
+  /** 稳定标识（通常为不含扩展名的文件名，如 agy-01-wave / claude-01-book） */
   key: string;
   /** 本机图片文件绝对路径 */
   path: string;
+};
+
+export type SyncedAvatarAsset = {
+  key: string;
+  url: string;
 };
 
 export interface ChatTransport {
@@ -433,6 +438,8 @@ export interface ChatTransport {
   ): Promise<string[]>;
   /** 可选：将本机头像库文件托管到平台 CDN，返回永久公网直链 */
   syncAvatarAssets?(files: AvatarAssetFile[]): Promise<string[]>;
+  /** 可选：将本机头像库文件托管到平台 CDN，返回带 key 标识的永久直链（用于按 provider 匹配专属头像池） */
+  syncAvatarAssetEntries?(files: AvatarAssetFile[]): Promise<SyncedAvatarAsset[]>;
   /** 可选：返回传输层实时连接状态与心跳延迟（供 /health 与 doctor 诊断） */
   getConnectionHealth?(): { status: string; pingMs?: number };
 }

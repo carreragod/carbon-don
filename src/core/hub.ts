@@ -66,12 +66,14 @@ import type {
   SendKeyResult,
   SwitchModelResult,
   SwitchScopeResult,
+  SyncedAvatarAsset,
   TmuxActionResult,
   TmuxPaneView,
   TransportHandlers,
   UsageSnapshot,
 } from '../transports/types.ts';
 import {
+  filterAvatarPoolByProvider,
   listLocalAvatarFiles,
   loadAvatarPool,
   loadCustomAvatarUrls,
@@ -166,6 +168,7 @@ export class CarbonDonHub {
   #switchingScope = new Set<string>();
   #joining = new Map<string, Promise<JoinOutcome>>();
   #syncedAvatarUrls: string[] = [];
+  #syncedAvatarEntries: SyncedAvatarAsset[] = [];
   /** 按成员 FIFO 队列跟踪老大发来的消息，驱动 📨/⏳/⚡ → 👀 → ✅/❌ 反应流转，以及 Hub 托管待发队列 */
   #pendingQueue = new Map<string, PendingTurn[]>();
   #queueSeq = 0;
@@ -1313,12 +1316,12 @@ export class CarbonDonHub {
     await this.cleanupOrphanSoloChannels();
     await this.#syncLocalAvatarPool();
 
-    const pool = this.#resolveAvatarPool();
-    const poolSet = new Set(pool);
     const useBaseUrl = Boolean(this.#cfg.avatarBaseUrl && !this.#cfg.avatarPoolUrls?.length);
 
     for (const m of this.registry.list()) {
-      const needsRefresh = !m.avatarUrl || (!useBaseUrl && poolSet.size > 0 && !poolSet.has(m.avatarUrl));
+      const memberPoolSet = new Set(this.#resolveAvatarPool(m.providerId));
+      const needsRefresh =
+        !m.avatarUrl || (!useBaseUrl && memberPoolSet.size > 0 && !memberPoolSet.has(m.avatarUrl));
       if (needsRefresh) {
         this.registry.patch(m.id, { avatarUrl: this.#pickAvatar(m.providerId) });
       }
@@ -1330,7 +1333,7 @@ export class CarbonDonHub {
   }
 
   async #syncLocalAvatarPool(): Promise<void> {
-    if (!this.#transport.syncAvatarAssets) return;
+    if (!this.#transport.syncAvatarAssetEntries && !this.#transport.syncAvatarAssets) return;
     const customUrls = loadCustomAvatarUrls({
       homeDir: this.#cfg.homeDir,
       envUrls: this.#cfg.avatarPoolUrls,
@@ -1341,13 +1344,27 @@ export class CarbonDonHub {
     const files = listLocalAvatarFiles({ homeDir: this.#cfg.homeDir });
     if (!files.length) return;
     try {
-      this.#syncedAvatarUrls = await this.#transport.syncAvatarAssets(files);
+      if (this.#transport.syncAvatarAssetEntries) {
+        this.#syncedAvatarEntries = await this.#transport.syncAvatarAssetEntries(files);
+        this.#syncedAvatarUrls = this.#syncedAvatarEntries.map((e) => e.url);
+      } else if (this.#transport.syncAvatarAssets) {
+        this.#syncedAvatarUrls = await this.#transport.syncAvatarAssets(files);
+        this.#syncedAvatarEntries = [];
+      }
     } catch (err) {
       log.warn('同步本机头像库失败，回退默认头像池', String(err));
     }
   }
 
-  #resolveAvatarPool(): string[] {
+  #resolveAvatarPool(providerId?: string): string[] {
+    const custom = loadCustomAvatarUrls({
+      homeDir: this.#cfg.homeDir,
+      envUrls: this.#cfg.avatarPoolUrls,
+    });
+    if (custom.length) return custom;
+    if (this.#syncedAvatarEntries.length) {
+      return filterAvatarPoolByProvider(this.#syncedAvatarEntries, providerId);
+    }
     return loadAvatarPool({
       homeDir: this.#cfg.homeDir,
       envUrls: this.#cfg.avatarPoolUrls,
@@ -1356,7 +1373,7 @@ export class CarbonDonHub {
   }
 
   #pickAvatar(providerId: string): string | undefined {
-    const pool = this.#resolveAvatarPool();
+    const pool = this.#resolveAvatarPool(providerId);
     if (this.#cfg.avatarBaseUrl && !this.#cfg.avatarPoolUrls?.length) {
       return `${this.#cfg.avatarBaseUrl.replace(/\/$/, '')}/${providerId}.png`;
     }

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   DEFAULT_AVATAR_POOL,
+  filterAvatarPoolByProvider,
   listLocalAvatarFiles,
   loadAvatarPool,
   pickRandomAvatar,
@@ -261,6 +262,29 @@ describe('Avatar pool', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('filters synced avatars by provider prefix and falls back to full pool for unknown providers', () => {
+    const entries = [
+      { key: 'agy-01-wave', url: 'https://cdn.test/agy1.png' },
+      { key: 'agy-02-typing', url: 'https://cdn.test/agy2.png' },
+      { key: 'claude-01-book', url: 'https://cdn.test/cl1.png' },
+      { key: 'claude-02-tea', url: 'https://cdn.test/cl2.png' },
+    ];
+    assert.deepEqual(filterAvatarPoolByProvider(entries, 'agy'), [
+      'https://cdn.test/agy1.png',
+      'https://cdn.test/agy2.png',
+    ]);
+    assert.deepEqual(filterAvatarPoolByProvider(entries, 'claude'), [
+      'https://cdn.test/cl1.png',
+      'https://cdn.test/cl2.png',
+    ]);
+    assert.deepEqual(filterAvatarPoolByProvider(entries, 'codex'), [
+      'https://cdn.test/agy1.png',
+      'https://cdn.test/agy2.png',
+      'https://cdn.test/cl1.png',
+      'https://cdn.test/cl2.png',
+    ]);
   });
 
   it('builds valid content-hashed Discord emoji names for local avatars', () => {

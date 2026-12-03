@@ -136,6 +136,24 @@ export function loadAvatarPool(opts: {
   return [...DEFAULT_AVATAR_POOL];
 }
 
+export function filterAvatarPoolByProvider(
+  entries: readonly { key: string; url: string }[],
+  providerId?: string,
+): string[] {
+  if (!entries.length) return [];
+  const prefix = providerId?.trim().toLowerCase();
+  if (prefix) {
+    const matched = entries.filter((e) => {
+      const k = e.key.toLowerCase();
+      return k.startsWith(`${prefix}-`) || k.startsWith(`${prefix}_`);
+    });
+    if (matched.length) {
+      return [...new Set(matched.map((e) => e.url))];
+    }
+  }
+  return [...new Set(entries.map((e) => e.url))];
+}
+
 export function pickRandomAvatar(
   usedUrls: Set<string>,
   pool: readonly string[],

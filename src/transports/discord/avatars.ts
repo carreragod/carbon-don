@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Client } from 'discord.js';
 import { logger } from '../../infra/logger.ts';
-import type { AvatarAssetFile } from '../types.ts';
+import type { AvatarAssetFile, SyncedAvatarAsset } from '../types.ts';
 
 const log = logger('discord:avatars');
 
@@ -46,10 +46,10 @@ export function buildProviderEmojiName(providerId: string, buf: Buffer): string 
   return buildPrefixedEmojiName(PROVIDER_EMOJI_PREFIX, providerId, buf);
 }
 
-export async function syncDiscordAvatarAssets(
+export async function syncDiscordAvatarAssetEntries(
   client: Client,
   files: AvatarAssetFile[],
-): Promise<string[]> {
+): Promise<SyncedAvatarAsset[]> {
   if (!files.length) return [];
   const app = client.application;
   if (!app) {
@@ -64,7 +64,7 @@ export async function syncDiscordAvatarAssets(
   }
 
   const wantedNames = new Set<string>();
-  const urls: string[] = [];
+  const entries: SyncedAvatarAsset[] = [];
   let uploaded = 0;
 
   for (const file of files) {
@@ -88,13 +88,13 @@ export async function syncDiscordAvatarAssets(
 
     const hit = byName.get(name);
     if (hit) {
-      urls.push(hit.imageURL({ extension: 'png', size: 256 }));
+      entries.push({ key: file.key, url: hit.imageURL({ extension: 'png', size: 256 }) });
       continue;
     }
 
     try {
       const created = await app.emojis.create({ name, attachment: buf });
-      urls.push(created.imageURL({ extension: 'png', size: 256 }));
+      entries.push({ key: file.key, url: created.imageURL({ extension: 'png', size: 256 }) });
       uploaded++;
     } catch (err) {
       log.warn('上传头像到 Discord CDN 失败，跳过', { key: file.key, err: String(err) });
@@ -102,7 +102,7 @@ export async function syncDiscordAvatarAssets(
   }
 
   // 仅当至少有一个有效头像成功同步时，才清理已下线的旧 cd_av_* 资产
-  if (urls.length > 0) {
+  if (entries.length > 0) {
     let removed = 0;
     for (const emoji of existing.values()) {
       if (emoji.name?.startsWith(EMOJI_PREFIX) && !wantedNames.has(emoji.name)) {
@@ -115,13 +115,20 @@ export async function syncDiscordAvatarAssets(
       }
     }
     if (uploaded > 0 || removed > 0) {
-      log.info('已同步本机头像库到 Discord CDN', { total: urls.length, uploaded, removed });
+      log.info('已同步本机头像库到 Discord CDN', { total: entries.length, uploaded, removed });
     } else {
-      log.info('已复用 Discord CDN 头像库', { total: urls.length });
+      log.info('已复用 Discord CDN 头像库', { total: entries.length });
     }
   }
 
-  return urls;
+  return entries;
+}
+
+export async function syncDiscordAvatarAssets(
+  client: Client,
+  files: AvatarAssetFile[],
+): Promise<string[]> {
+  return (await syncDiscordAvatarAssetEntries(client, files)).map((e) => e.url);
 }
 
 /** 将各 Agent Provider 品牌图标（claude.png / agy.png 等）托管为 Application Emoji，供面板与卡片复用。 */
