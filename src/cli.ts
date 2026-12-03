@@ -121,7 +121,7 @@ function usage(): void {
 用法:
   carbon-don daemon                        前台启动主 Hub（连接 Discord、本机与集群节点）
   carbon-don node                          前台启动远端轻量节点（无需 Discord Token，连往主 Hub）
-  carbon-don join [--name <代号>] [--solo|--group] [--task <备注>] [--mode reply|verbose|quiet] [--pane %N]  接入或原地切换群聊/单聊
+  carbon-don join [--name <代号>] [--solo|--group|--collab] [--task <备注>] [--mode reply|verbose|quiet] [--pane %N]  接入或原地切换群聊/单聊/协作群
   carbon-don rename <新名字> [--target <代号|%N>]
   carbon-don leave [--target <代号|%N>] [--note <退场备注>]
   carbon-don send <文件路径...> [--text <说明>] [--target <代号|%N>]   向 Discord 发送本地图片或文件
@@ -221,6 +221,10 @@ async function main(): Promise<void> {
     } else {
       console.log(
         `配置项: token=${cfg.discordBotToken ? 'OK' : 'MISSING'}, guild=${cfg.discordGuildId || 'MISSING'}, channel=${cfg.discordChannelId || 'MISSING'}, users=${cfg.allowedUsers.length}, secret=${cfg.hubSecret ? 'OK' : 'MISSING'}${
+          cfg.collabChannelId
+            ? `, collab=${cfg.collabGuildId && cfg.collabGuildId !== cfg.discordGuildId ? `${cfg.collabGuildId}/` : ''}${cfg.collabChannelId}(maxHops=${cfg.collabMaxHops === 0 ? '∞' : cfg.collabMaxHops})`
+            : ''
+        }${
           cfg.clusterHost ? `, cluster=${cfg.clusterHost}:${cfg.clusterPort}` : ''
         }`,
       );
@@ -275,7 +279,7 @@ async function main(): Promise<void> {
       console.error('❌ 未检测到所在 tmux pane（请确保在 tmux 中运行，或显式传 --pane %N）');
       process.exit(1);
     }
-    const scope: MemberScope = flags.solo ? 'solo' : 'group';
+    const scope: MemberScope = flags.solo ? 'solo' : flags.collab ? 'collab' : 'group';
     const mode = strFlag(flags, 'mode') as NotifyMode | undefined;
     const { status, data } = await callHub<
       | { ok: true; member: Member; updated: boolean; switchedScope?: boolean }
@@ -296,7 +300,9 @@ async function main(): Promise<void> {
     const where =
       m.scope === 'solo'
         ? `${m.soloRoomKind === 'channel' ? '专属单聊频道' : '专属单聊子区'} (${m.threadId})`
-        : '主群 #warroom';
+        : m.scope === 'collab'
+          ? `共享协作群 (${m.collabChannelId ?? 'collab'})`
+          : '主群 #warroom';
     const verb = data.switchedScope ? '切换至' : data.updated ? '更新并接入' : '接入';
     console.log(`✅ ${m.emoji} ${m.alias} 已${verb} Discord ${where}（pane ${m.paneId}）`);
     return;

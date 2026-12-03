@@ -5,12 +5,16 @@ import type { Member } from '../types.ts';
 
 const log = logger('discord:roles');
 
-export async function createMemberRole(guild: Guild, member: Member): Promise<string | undefined> {
+export async function createMemberRole(
+  guild: Guild,
+  member: Member,
+  opts?: { mentionable?: boolean; roleName?: string },
+): Promise<string | undefined> {
   try {
     const role = await guild.roles.create({
-      name: member.alias,
+      name: (opts?.roleName ?? member.alias).slice(0, 100),
       colors: { primaryColor: member.roleColor },
-      mentionable: true,
+      mentionable: opts?.mentionable ?? true,
       reason: `carbon-don member ${member.alias} (${member.paneId})`,
     });
     return role.id;
@@ -53,20 +57,32 @@ export async function deleteMemberRole(guild: Guild, roleId: string | undefined)
 }
 
 export async function cleanupOrphanGuildRoles(
-  guild: Guild,
+  guildsOrGuild: Guild | Guild[],
   activeRoleIds: Set<string>,
   knownRoleIds: Set<string>,
 ): Promise<string[]> {
+  const guilds = Array.isArray(guildsOrGuild) ? guildsOrGuild : [guildsOrGuild];
   const resolved: string[] = [];
   for (const roleId of knownRoleIds) {
     if (activeRoleIds.has(roleId)) continue;
-    try {
-      const role = guild.roles.cache.get(roleId) ?? (await guild.roles.fetch(roleId).catch(() => null));
-      if (!role) {
-        resolved.push(roleId);
-        continue;
+    let foundGuild: Guild | null = null;
+    for (const g of guilds) {
+      try {
+        const role = g.roles.cache.get(roleId) ?? (await g.roles.fetch(roleId).catch(() => null));
+        if (role) {
+          foundGuild = g;
+          break;
+        }
+      } catch {
+        /* 继续查下一个服务器 */
       }
-      const ok = await deleteMemberRole(guild, roleId);
+    }
+    if (!foundGuild) {
+      resolved.push(roleId);
+      continue;
+    }
+    try {
+      const ok = await deleteMemberRole(foundGuild, roleId);
       if (ok) resolved.push(roleId);
     } catch (err) {
       log.debug('清理孤儿 Role 跳过', { roleId, err: String(err) });

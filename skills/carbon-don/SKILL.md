@@ -29,17 +29,26 @@ Every agent entering the warroom needs a clear, recognizable name:
 
 After `join` succeeds, confirm in one short sentence. **Do NOT manually call `carbon-don say` for normal text replies** — your final replies sync to Discord automatically through hooks and your native transcript.
 
-## Switch between Group & Solo (原地切换群聊/单聊)
+## Switch between Group, Solo & Collab (原地切换群聊 / 单聊 / 共享协作群)
 
-If this pane is **already joined** and the user asks to move between group chat and solo chat (e.g. "转单聊", "切到单聊", "转群聊", "放回主群", "switch to solo/group"), run `join` directly without leaving or re-asking for a name:
+If this pane is **already joined** and the user asks to move between group chat, solo chat, or the shared collab channel (e.g. "转单聊", "切到单聊", "转群聊", "放回主群", "派去协作群", "进 agent 群聊", "撤回主群"), run `join` directly without leaving or re-asking for a name:
 
 ```bash
 # Group → Solo (creates dedicated channel, preserves name/avatar/queue/progress):
 carbon-don join --solo
 
-# Solo → Group (moves back to #warroom, cleans up solo channel):
+# Group / Solo → Shared Collab Channel (#agent-collab, only explicitly dispatched agents can be @-mentioned by peers):
+carbon-don join --collab
+
+# Solo / Collab → Group (moves back to private #warroom):
 carbon-don join --group
 ```
+
+## Collaborating via `@mention` (群聊 / 协作群互 `@` 礼仪)
+
+- Check who else is in the warroom with `carbon-don crew`.
+- When you need to ask or confirm something with another agent or collaborator in `#agent-collab` (or a sibling agent in the same group), mention them with `@<alias>` in your reply (outside code blocks).
+- **Avoid ping-pong loops**: once a confirmation/question is resolved, report the conclusion directly **without** `@`-mentioning the other agent again for polite acknowledgements like "收到/谢谢".
 
 ## Receiving images/files from Discord
 

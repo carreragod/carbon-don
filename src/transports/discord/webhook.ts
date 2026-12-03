@@ -57,14 +57,23 @@ export function formatReplyQuoteBanner(replyTo?: OutboundReplyRef, guildId?: str
   const cleaned = cleanDiscordMarkdown(replyTo.text).replace(/\s+/g, ' ').trim();
   if (!cleaned) return '';
   const clipped = cleaned.length > 88 ? `${cleaned.slice(0, 87)}…` : cleaned;
+  const effectiveGuildId = replyTo.guildId ?? guildId;
   if (replyTo.source === 'terminal') {
     return `> ⌨️ 终端提问：${clipped}`;
   }
   if (replyTo.source === 'question') {
     return `> ❓ 选择回答：${clipped}`;
   }
-  if (guildId && replyTo.channelId && replyTo.messageId) {
-    const url = `https://discord.com/channels/${guildId}/${replyTo.channelId}/${replyTo.messageId}`;
+  if (replyTo.source === 'agent' || replyTo.source === 'peer') {
+    const who = replyTo.fromAlias ? `@${replyTo.fromAlias}` : '队友';
+    if (effectiveGuildId && replyTo.channelId && replyTo.messageId) {
+      const url = `https://discord.com/channels/${effectiveGuildId}/${replyTo.channelId}/${replyTo.messageId}`;
+      return `> 🔁 [来自 ${who}](${url})：${clipped}`;
+    }
+    return `> 🔁 来自 ${who}：${clipped}`;
+  }
+  if (effectiveGuildId && replyTo.channelId && replyTo.messageId) {
+    const url = `https://discord.com/channels/${effectiveGuildId}/${replyTo.channelId}/${replyTo.messageId}`;
     return `> ↩️ [响应消息](${url})：${clipped}`;
   }
   return `> ↩️ 响应消息：${clipped}`;
@@ -212,6 +221,16 @@ export async function sendViaWebhook(
 
   const resolvedComponents = resolveOutboundComponents(member, msg, components);
   const withComponents = Boolean(resolvedComponents?.length);
+  const mentionPayload = msg.mentionContent
+    ? {
+        content: msg.mentionContent.slice(0, 2000),
+        allowedMentions: {
+          parse: [] as ('roles' | 'users' | 'everyone')[],
+          roles: msg.allowedMentionIds?.roles ?? [],
+          users: msg.allowedMentionIds?.users ?? [],
+        },
+      }
+    : {};
   const text = cleanDiscordMarkdown(msg.text ?? '');
   const providerIconUrl = providerIcons?.get(member.providerId.toLowerCase())?.url;
   const quoteBanner =
@@ -253,6 +272,7 @@ export async function sendViaWebhook(
           username,
           avatarURL: member.avatarUrl,
           threadId,
+          ...(i === 0 ? mentionPayload : {}),
           embeds: [embed],
           ...(isLast ? { files: builders } : {}),
           ...(isLast && withComponents
@@ -275,6 +295,7 @@ export async function sendViaWebhook(
       username,
       avatarURL: member.avatarUrl,
       threadId,
+      ...mentionPayload,
       embeds: [embed],
       files: builders,
       ...(withComponents ? { components: resolvedComponents, withComponents: true } : {}),
@@ -300,6 +321,7 @@ export async function sendViaWebhook(
       username,
       avatarURL: member.avatarUrl,
       threadId,
+      ...mentionPayload,
       embeds: [embed],
       files: [file],
       ...(withComponents ? { components: resolvedComponents, withComponents: true } : {}),
@@ -323,6 +345,7 @@ export async function sendViaWebhook(
       username,
       avatarURL: member.avatarUrl,
       threadId,
+      ...(i === 0 ? mentionPayload : {}),
       embeds: [embed],
       ...(isLast && withComponents
         ? { components: resolvedComponents, withComponents: true }

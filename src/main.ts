@@ -30,6 +30,9 @@ export async function runDaemon(): Promise<void> {
     allowedUsers: cfg.allowedUsers,
     homeDir: cfg.homeDir,
     nodeName: localNodeName,
+    collabGuildId: cfg.collabGuildId,
+    collabChannelId: cfg.collabChannelId,
+    collabAliasPrefix: cfg.collabAliasPrefix,
   });
 
   const hub = new CarbonDonHub({
@@ -43,6 +46,16 @@ export async function runDaemon(): Promise<void> {
       reaperIntervalMs: cfg.reaperIntervalMs,
       watcherIntervalMs: cfg.watcherIntervalMs,
       cursorFile: join(cfg.homeDir, 'cursors.json'),
+      collabTrustFile: join(cfg.homeDir, 'collab-trust.json'),
+      collabMaxHops: cfg.collabMaxHops,
+      collabTrustedPeers: cfg.collabTrustedPeers,
+      collabDefaultRoom: cfg.collabChannelId
+        ? {
+            guildId: cfg.collabGuildId || cfg.discordGuildId,
+            channelId: cfg.collabChannelId,
+            aliasPrefix: cfg.collabAliasPrefix,
+          }
+        : undefined,
     },
     registry,
     transport,

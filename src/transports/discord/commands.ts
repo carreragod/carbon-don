@@ -7,6 +7,7 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   ContainerBuilder,
   EmbedBuilder,
   LabelBuilder,
@@ -19,6 +20,7 @@ import {
   TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
+  UserSelectMenuBuilder,
   type AutocompleteInteraction,
   type ChatInputCommandInteraction,
   type Guild,
@@ -29,6 +31,8 @@ import { formatUsageCompact, formatUsageDetailLine } from '../../core/usage.ts';
 import type { ProviderShortcut } from '../../providers/types.ts';
 import type {
   ClusterNodeSummary,
+  CollabConfirmCardPayload,
+  CollabTrustSnapshot,
   DiscoveredPane,
   Member,
   MemberKeysView,
@@ -96,6 +100,15 @@ export const TMUX_NEWSESS_BTN_PREFIX = 'cd:tmux:nsess:';
 export const TMUX_NEWSESS_MODAL_PREFIX = 'cd:tmux:nsessm:';
 export const TMUX_NEWWIN_BTN_PREFIX = 'cd:tmux:nwin:';
 export const TMUX_NEWWIN_MODAL_PREFIX = 'cd:tmux:nwinm:';
+export const COLLAB_CONFIRM_PREFIX = 'cd:cc:';
+export const COLLAB_TRUST_SELECT_ID = 'cd:ct:add';
+export const COLLAB_TRUST_BTN_PREFIX = 'cd:ct:';
+
+function formatScopeLabel(scope?: MemberScope): string {
+  if (scope === 'solo') return '单聊';
+  if (scope === 'collab') return '协作群';
+  return '群聊';
+}
 
 const MODE_LABELS: Record<NotifyMode, string> = {
   reply: '💬 仅答复 (reply)',
@@ -416,7 +429,7 @@ export function buildAgentsPanel(
         ? `${nodePrefix}**${p.windowName}** \`${p.paneId}\``
         : `${nodePrefix}**${p.session} · ${p.windowName}** \`${p.paneId}\``;
       const metaLine = p.alreadyJoined
-        ? `-# 🟢 **${p.memberAlias}**（${p.memberScope === 'solo' ? '单聊' : '群聊'}） · 📁 ${shortDir(p.cwd)}`
+        ? `-# 🟢 **${p.memberAlias}**（${formatScopeLabel(p.memberScope)}） · 📁 ${shortDir(p.cwd)}`
         : `-# 📁 ${shortDir(p.cwd)}`;
 
       container.addTextDisplayComponents(
@@ -1182,10 +1195,11 @@ export function buildJoinModal(scope: MemberScope, paneRef: string): ModalBuilde
   const modal = new ModalBuilder()
     .setCustomId(`${AGENTS_MODAL_PREFIX}${scope}:${paneRef}`)
     .setTitle(
-      (scope === 'solo' ? `💬 给单聊小弟赐名 (${label})` : `🎩 给进群小弟赐名 (${label})`).slice(
-        0,
-        45,
-      ),
+      (scope === 'solo'
+        ? `💬 给单聊小弟赐名 (${label})`
+        : scope === 'collab'
+          ? `🤝 给协作群小弟赐名 (${label})`
+          : `🎩 给进群小弟赐名 (${label})`).slice(0, 45),
     );
 
   const nameInput = new TextInputBuilder()
@@ -1218,29 +1232,408 @@ export function formatSwitchScopeResult(res: SwitchScopeResult): string {
     if (m.scope === 'solo') {
       return `ℹ️ **${m.alias}** 已经在单聊中${m.threadId ? `（<#${m.threadId}>）` : ''}。`;
     }
+    if (m.scope === 'collab') {
+      const ch = m.collabChannelId ?? res.collabChannelId;
+      return `ℹ️ **${m.alias}** 已经在共享协作群中${ch ? `（<#${ch}>）` : ''}。`;
+    }
     return `ℹ️ **${m.alias}** 已经在主群中${res.mainChannelId ? `（<#${res.mainChannelId}>）` : ''}。`;
   }
   if (m.scope === 'solo') {
     return `💬 **${m.alias}** 已转入专属单聊${m.threadId ? ` <#${m.threadId}>` : ''}（保留原代号、实时进度与待发队列）。`;
   }
+  if (m.scope === 'collab') {
+    const ch = m.collabChannelId ?? res.collabChannelId;
+    const roleHint = m.roleId ? `（<@&${m.roleId}>）` : '';
+    return `🤝 **${m.alias}** 已派驻至共享协作群${ch ? ` <#${ch}>` : ''}${roleHint}（切入前的私人历史不会同步过去）。`;
+  }
   const roleHint = m.roleId ? `（<@&${m.roleId}>）` : '';
   return `👥 **${m.alias}** 已转回主群${res.mainChannelId ? ` <#${res.mainChannelId}>` : ''}${roleHint}。`;
 }
 
-export function buildDismissRow(member: Member): ActionRowBuilder<ButtonBuilder> {
+export function buildDismissRow(
+  member: Member,
+  opts?: { collabEnabled?: boolean },
+): ActionRowBuilder<ButtonBuilder> {
+  if (member.scope === 'collab') {
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${member.id}`)
+        .setLabel('撤回主群')
+        .setEmoji('↩️')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`${DISMISS_BTN_PREFIX}${member.id}`)
+        .setLabel(`让 ${member.alias} 退下`)
+        .setEmoji('🚪')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
   const toSolo = member.scope !== 'solo';
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}${toSolo ? 's' : 'g'}:${member.id}`)
       .setLabel(toSolo ? '转单聊' : '转群聊')
       .setEmoji(toSolo ? '💬' : '👥')
       .setStyle(ButtonStyle.Primary),
+  );
+  if (member.scope === 'group' && opts?.collabEnabled) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${member.id}`)
+        .setLabel('派入协作群')
+        .setEmoji('🤝')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+  row.addComponents(
     new ButtonBuilder()
       .setCustomId(`${DISMISS_BTN_PREFIX}${member.id}`)
       .setLabel(`让 ${member.alias} 退下`)
       .setEmoji('🚪')
       .setStyle(ButtonStyle.Secondary),
   );
+  return row;
+}
+
+/** 渲染协作群外部消息待确认卡片（仅白名单老大可点按钮）。 */
+export function buildCollabConfirmCard(payload: CollabConfirmCardPayload): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<ButtonBuilder>[];
+} {
+  const peerIcon = payload.peer.kind === 'user' ? '👤' : '🤖';
+  const senderDesc =
+    payload.peer.personaName && payload.peer.personaName !== payload.peer.displayName
+      ? `${peerIcon} **${payload.peer.personaName}**（来自 \`${payload.peer.displayName}\`）`
+      : `${peerIcon} **${payload.peer.displayName}**`;
+  const targetsDesc = payload.targetAliases.map((a) => `\`@${a}\``).join('、');
+  const jumpUrl =
+    payload.sourceGuildId && payload.sourceChannelId && payload.sourceMessageId
+      ? `https://discord.com/channels/${payload.sourceGuildId}/${payload.sourceChannelId}/${payload.sourceMessageId}`
+      : undefined;
+  const bodyClipped =
+    payload.text.length > 760 ? `${payload.text.slice(0, 759)}…` : payload.text || '（仅附件）';
+
+  let title: string;
+  let color: number;
+  let hint: string;
+  if (payload.reason === 'hop_limit') {
+    title = `🛑 自动互通已达 ${payload.autoHopCount}/${payload.maxAutoHops} 轮上限 → ${payload.targetAliases.join('、')}`;
+    color = 0xf0b132;
+    hint = '为防止两台机器人无限互 @ 烧额度已暂停；点「放行并再续」可重置计数继续，或切换为不限轮数。';
+  } else if (payload.reason === 'peer_confirm') {
+    title = `🛂 待确认（已信任 · 手动确认模式）→ ${payload.targetAliases.join('、')}`;
+    color = 0x58a6ff;
+    hint = '该来源当前处于「每次手动确认」模式，仅老大可操作。';
+  } else {
+    title = `🛂 外部请求待确认 → ${payload.targetAliases.join('、')}`;
+    color = 0xf0b132;
+    hint = '该来源尚未加入信任名单，不会自动注入你的终端（仅老大可操作）。';
+  }
+
+  const lines = [
+    `来源：${senderDesc}`,
+    `目标：${targetsDesc}${jumpUrl ? ` · [查看原消息](${jumpUrl})` : ''}`,
+    '',
+    `>>> ${bodyClipped}`,
+  ];
+
+  const embed = new EmbedBuilder()
+    .setColor(color)
+    .setTitle(title.slice(0, 256))
+    .setDescription(lines.join('\n').slice(0, 4000))
+    .setFooter({ text: hint });
+
+  const cid = payload.confirmId;
+  const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+
+  if (payload.reason === 'hop_limit') {
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}continue_hops:${cid}`)
+          .setLabel(`放行并再续 ${payload.maxAutoHops} 轮`)
+          .setEmoji('▶️')
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}allow_once:${cid}`)
+          .setLabel('仅放行本次')
+          .setEmoji('✅')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}allow_ro:${cid}`)
+          .setLabel('只读放行')
+          .setEmoji('👁️')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}set_unlimited:${cid}`)
+          .setLabel('切换不限轮数')
+          .setEmoji('♾️')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}reject:${cid}`)
+          .setLabel('停止')
+          .setEmoji('❌')
+          .setStyle(ButtonStyle.Danger),
+      ),
+    );
+  } else if (payload.reason === 'peer_confirm') {
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}allow_once:${cid}`)
+          .setLabel('放行')
+          .setEmoji('✅')
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}allow_ro:${cid}`)
+          .setLabel('只读放行')
+          .setEmoji('👁️')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}trust_auto:${cid}`)
+          .setLabel('改回自动互通')
+          .setEmoji('🤝')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}reject:${cid}`)
+          .setLabel('拒绝')
+          .setEmoji('❌')
+          .setStyle(ButtonStyle.Danger),
+      ),
+    );
+  } else {
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}allow_once:${cid}`)
+          .setLabel('放行一次')
+          .setEmoji('✅')
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}allow_ro:${cid}`)
+          .setLabel('只读放行')
+          .setEmoji('👁️')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}trust_auto:${cid}`)
+          .setLabel('信任并自动互通')
+          .setEmoji('🤝')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}reject:${cid}`)
+          .setLabel('拒绝')
+          .setEmoji('❌')
+          .setStyle(ButtonStyle.Danger),
+      ),
+    );
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}trust_confirm:${cid}`)
+          .setLabel('信任（每次确认）')
+          .setEmoji('🛂')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_CONFIRM_PREFIX}block:${cid}`)
+          .setLabel('忽略此来源')
+          .setEmoji('🚫')
+          .setStyle(ButtonStyle.Secondary),
+      ),
+    );
+  }
+
+  return { embeds: [embed], components: rows };
+}
+
+/** 使用 Components V2 渲染 `/collab trust` 私密信任与熔断管理面板（总组件数严格 ≤ 40）。 */
+export function buildCollabTrustPanel(
+  snapshot: CollabTrustSnapshot,
+  opts?: { statusNote?: string },
+): {
+  components: ContainerBuilder[];
+  flags: MessageFlags.IsComponentsV2;
+} {
+  const container = new ContainerBuilder().setAccentColor(0x5865f2);
+  const hopDesc =
+    snapshot.policy.maxAutoHops === 0
+      ? '♾️ 不限轮数'
+      : `${snapshot.autoHopCount}/${snapshot.policy.maxAutoHops} 轮`;
+  const unkDesc =
+    snapshot.policy.unknownPolicy === 'confirm' ? '🛂 弹确认卡' : '🔇 静默忽略';
+  const chDesc = snapshot.collabChannelId
+    ? `<#${snapshot.collabChannelId}>${snapshot.collabAliasPrefix ? `（前缀 \`${snapshot.collabAliasPrefix}\`）` : ''}`
+    : '未绑定（在目标协作频道直接敲 `/collab bind` 即可热绑定，免改 .env）';
+  const memberList = snapshot.collabMembers.length
+    ? snapshot.collabMembers.map((m) => `\`@${m.alias}\``).join('、')
+    : '暂无（用 `/collab join` 或点卡片「🤝 派入协作群」）';
+
+  const headerLines = [
+    `### 🤝 协作群与信任管理`,
+    `-# 频道：${chDesc} · 派驻小弟：${memberList}`,
+    `-# 自动互通熔断：**${hopDesc}** · 未信任来源：**${unkDesc}** · 待确认：${snapshot.pendingConfirmCount}`,
+  ];
+  if (opts?.statusNote) {
+    headerLines.push(`> ${opts.statusNote}`);
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerLines.join('\n')));
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+
+  // 原生 Discord 用户/机器人选择器（免抄 18 位 ID）
+  container.addActionRowComponents(
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new UserSelectMenuBuilder()
+        .setCustomId(COLLAB_TRUST_SELECT_ID)
+        .setPlaceholder('➕ 点选朋友或朋友的 Bot 加入信任（支持多选）…')
+        .setMinValues(1)
+        .setMaxValues(5),
+    ),
+  );
+
+  // 熔断轮数 + 未信任策略快捷切换栏
+  const curHops = snapshot.policy.maxAutoHops;
+  container.addActionRowComponents(
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}hops:4`)
+        .setLabel('4 轮')
+        .setStyle(curHops === 4 ? ButtonStyle.Primary : ButtonStyle.Secondary)
+        .setDisabled(curHops === 4),
+      new ButtonBuilder()
+        .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}hops:8`)
+        .setLabel('8 轮')
+        .setStyle(curHops === 8 ? ButtonStyle.Primary : ButtonStyle.Secondary)
+        .setDisabled(curHops === 8),
+      new ButtonBuilder()
+        .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}hops:16`)
+        .setLabel('16 轮')
+        .setStyle(curHops === 16 ? ButtonStyle.Primary : ButtonStyle.Secondary)
+        .setDisabled(curHops === 16),
+      new ButtonBuilder()
+        .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}hops:0`)
+        .setLabel('不限')
+        .setEmoji('♾️')
+        .setStyle(curHops === 0 ? ButtonStyle.Primary : ButtonStyle.Secondary)
+        .setDisabled(curHops === 0),
+      new ButtonBuilder()
+        .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}unk`)
+        .setLabel(snapshot.policy.unknownPolicy === 'confirm' ? '未信任:弹卡' : '未信任:忽略')
+        .setEmoji(snapshot.policy.unknownPolicy === 'confirm' ? '🛂' : '🔇')
+        .setStyle(ButtonStyle.Secondary),
+    ),
+  );
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+
+  if (!snapshot.trusted.length) {
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        '目前信任名单为空。可在上方下拉框直接选朋友或朋友的 Bot，或首次被 `@` 时点确认卡上的「🤝 信任并自动互通」。',
+      ),
+    );
+  } else {
+    const visible = snapshot.trusted.slice(0, 4);
+    for (const p of visible) {
+      const icon = p.kind === 'user' ? '👤' : '🤖';
+      const modeText = p.mode === 'auto' ? '🤝 自动互通' : '🛂 每次手动确认';
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `${icon} **${p.label}** \`${p.discordId}\` · 当前：**${modeText}**`,
+        ),
+      );
+      container.addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}mode:${p.id}`)
+            .setLabel(p.mode === 'auto' ? '切为每次确认' : '切为自动互通')
+            .setEmoji(p.mode === 'auto' ? '🛂' : '🤝')
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}rm:${p.id}`)
+            .setLabel('撤销信任')
+            .setEmoji('🗑️')
+            .setStyle(ButtonStyle.Danger),
+        ),
+      );
+    }
+    if (snapshot.trusted.length > visible.length) {
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `-# …还有 ${snapshot.trusted.length - visible.length} 个已信任来源未展开`,
+        ),
+      );
+    }
+  }
+
+  if (snapshot.blocked.length) {
+    const firstBlocked = snapshot.blocked[0]!;
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+    );
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `🚫 已忽略来源（${snapshot.blocked.length}）：${snapshot.blocked
+          .slice(0, 4)
+          .map((b) => `**${b.label}**`)
+          .join('、')}`,
+      ),
+    );
+    container.addActionRowComponents(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}unblock:${firstBlocked.id}`)
+          .setLabel(`解除忽略: ${firstBlocked.label}`.slice(0, 80))
+          .setEmoji('🔓')
+          .setStyle(ButtonStyle.Secondary),
+      ),
+    );
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+
+  const footerBtns = [
+    new ButtonBuilder()
+      .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}reset`)
+      .setLabel('重置轮数')
+      .setEmoji('🔄')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}clear`)
+      .setLabel(`清待确认 (${snapshot.pendingConfirmCount})`)
+      .setEmoji('🧹')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(snapshot.pendingConfirmCount === 0),
+  ];
+  if (snapshot.enabled) {
+    footerBtns.push(
+      new ButtonBuilder()
+        .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}unbind`)
+        .setLabel('解绑协作群')
+        .setEmoji('🔌')
+        .setStyle(ButtonStyle.Danger),
+    );
+  }
+  footerBtns.push(
+    new ButtonBuilder()
+      .setCustomId(PEEK_CLOSE_ID)
+      .setLabel('关闭')
+      .setEmoji('✖️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+  container.addActionRowComponents(
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(...footerBtns),
+  );
+
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+  };
 }
 
 /**
@@ -1300,7 +1693,7 @@ export function buildModePanel(
       }
 
       const icon = providerMention(m.providerId, m.emoji, opts.providerIcons);
-      const scopeTag = m.scope === 'solo' ? '单聊' : '群聊';
+      const scopeTag = formatScopeLabel(m.scope);
       const coord = encodePaneRef(m.paneId, m.nodeId);
       container.addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
@@ -1889,7 +2282,7 @@ export function buildKeysPanel(
   if (opts.allMembers.length > 1) {
     const memberOptions = opts.allMembers.slice(0, 25).map((m) => ({
       label: `${m.alias} (${m.displayName} · ${encodePaneRef(m.paneId, m.nodeId)})`.slice(0, 100),
-      description: `${m.scope === 'solo' ? '单聊' : '群聊'} · ${m.paneDisplay}`.slice(0, 100),
+      description: `${formatScopeLabel(m.scope)} · ${m.paneDisplay}`.slice(0, 100),
       value: m.id,
       emoji: providerSelectEmoji(m.providerId, m.emoji, opts.providerIcons),
       default: m.id === member.id,
@@ -2005,6 +2398,73 @@ export function buildKeysPanel(
     components: [container],
     flags: MessageFlags.IsComponentsV2,
   };
+}
+
+function buildCollabSlashCommand() {
+  return new SlashCommandBuilder()
+    .setName('collab')
+    .setDescription('管理共享协作群（绑定/解绑频道、派入/撤回小弟、点选信任朋友与 Bot）')
+    .addSubcommand((sub) =>
+      sub
+        .setName('bind')
+        .setDescription('将当前频道（或指定频道）绑定为共享协作群（热生效，免改 .env / 免重启）')
+        .addChannelOption((opt) =>
+          opt
+            .setName('channel')
+            .setDescription('可选：指定本服务器内的文字频道（留空则直接绑定当前所在频道）')
+            .addChannelTypes(ChannelType.GuildText),
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('prefix')
+            .setDescription('可选：我方小弟在协作群的 Role 前缀（防与朋友重名，如 finger-）')
+            .setMaxLength(16),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('unbind')
+        .setDescription('解绑当前共享协作群（若有已派驻小弟会自动撤回主群）'),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('join')
+        .setDescription('显式指定一个在场小弟派驻进共享协作群 #agent-collab')
+        .addStringOption((opt) =>
+          opt
+            .setName('target')
+            .setDescription('要派入协作群的小弟（仅被派入的小弟可被朋友/外部 Bot @）')
+            .setRequired(true)
+            .setAutocomplete(true),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('back')
+        .setDescription('把协作群里的小弟撤回私人主群 #warroom')
+        .addStringOption((opt) =>
+          opt
+            .setName('target')
+            .setDescription('要撤回的小弟（协作群仅 1 人时可省略）')
+            .setAutocomplete(true),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('trust')
+        .setDescription('打开信任与熔断管理面板（点选朋友/Bot 加入信任、切换自动互通/每次确认、设轮数）'),
+    )
+    .addSubcommand((sub) =>
+      sub.setName('status').setDescription('查看当前共享协作群状态、派驻小弟与信任概况'),
+    );
+}
+
+export function buildCollabGuildCommands() {
+  return [buildCollabSlashCommand().toJSON()];
+}
+
+export async function registerCollabGuildCommands(guild: Guild): Promise<void> {
+  await guild.commands.set(buildCollabGuildCommands());
 }
 
 export function buildSlashCommands() {
@@ -2226,6 +2686,8 @@ export function buildSlashCommands() {
           ),
       ),
 
+    buildCollabSlashCommand(),
+
     new SlashCommandBuilder().setName('ping').setDescription('检查本机 carbon-don 服务与 tmux 状态'),
   ].map((c) => c.toJSON());
 }
@@ -2315,10 +2777,16 @@ export async function handleAutocomplete(
 
   if (focused.name === 'target') {
     const allMembers = handlers.listActiveMembers();
+    const collabSub =
+      interaction.commandName === 'collab' ? interaction.options.getSubcommand(false) : null;
     const members =
       interaction.commandName === 'solo'
         ? allMembers.filter((m) => m.scope === 'group')
-        : allMembers;
+        : collabSub === 'join'
+          ? allMembers.filter((m) => m.scope !== 'collab')
+          : collabSub === 'back'
+            ? allMembers.filter((m) => m.scope === 'collab')
+            : allMembers;
     const choices = members
       .filter((m) => {
         if (!query) return true;
@@ -2336,7 +2804,7 @@ export async function handleAutocomplete(
           interaction.commandName === 'mode' ? ` [当前: ${MODE_SHORT[m.notifyMode]}]` : '';
         const coord = encodePaneRef(m.paneId, m.nodeId);
         return {
-          name: `${m.emoji} ${m.alias}${modeHint} (${m.scope === 'solo' ? '单聊' : '群聊'} · ${coord})`.slice(
+          name: `${m.emoji} ${m.alias}${modeHint} (${formatScopeLabel(m.scope)} · ${coord})`.slice(
             0,
             100,
           ),
@@ -2371,6 +2839,8 @@ export async function handleSlashCommand(
     }): Promise<string>;
     providerIcons?: ProviderIconMap;
     mainChannelId?: string;
+    collabEnabled?: boolean;
+    collabChannelId?: string;
     onPanelSent?(messageId: string, isV2: boolean): void;
   },
 ): Promise<void> {
@@ -2528,7 +2998,12 @@ export async function handleSlashCommand(
           members
             .map((m) => {
               const icon = providerMention(m.providerId, m.emoji, extras?.providerIcons);
-              const modeTag = m.scope === 'solo' ? `单聊 <#${m.threadId}>` : `群聊 ${m.roleId ? `<@&${m.roleId}>` : `@${m.alias}`}`;
+              const modeTag =
+                m.scope === 'solo'
+                  ? `单聊 <#${m.threadId}>`
+                  : m.scope === 'collab'
+                    ? `🤝 协作群${m.collabChannelId ? ` <#${m.collabChannelId}>` : ''} ${m.roleId ? `<@&${m.roleId}>` : `@${m.alias}`}`
+                    : `群聊 ${m.roleId ? `<@&${m.roleId}>` : `@${m.alias}`}`;
               const coord = encodePaneRef(m.paneId, m.nodeId);
               const taskPart = m.task ? ` — ${m.task}` : '';
               const usageStr = formatUsageCompact(usageMap[m.id]);
@@ -2539,16 +3014,51 @@ export async function handleSlashCommand(
         );
 
       const rows: ActionRowBuilder<ButtonBuilder>[] = [];
-      if (members.length <= 8) {
-        for (let i = 0; i < members.length; i += 2) {
+      if (extras?.collabEnabled && members.length <= 4) {
+        for (const m of members) {
           const row = new ActionRowBuilder<ButtonBuilder>();
-          for (const m of members.slice(i, i + 2)) {
+          if (m.scope === 'collab') {
+            row.addComponents(
+              new ButtonBuilder()
+                .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${m.id}`)
+                .setLabel(`撤回主群: ${m.alias}`.slice(0, 80))
+                .setEmoji('↩️')
+                .setStyle(ButtonStyle.Primary),
+            );
+          } else {
             const toSolo = m.scope !== 'solo';
             row.addComponents(
               new ButtonBuilder()
                 .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}${toSolo ? 's' : 'g'}:${m.id}`)
                 .setLabel(`${toSolo ? '转单聊' : '转群聊'}: ${m.alias}`.slice(0, 80))
                 .setEmoji(toSolo ? '💬' : '👥')
+                .setStyle(ButtonStyle.Primary),
+              new ButtonBuilder()
+                .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${m.id}`)
+                .setLabel(`派协作群: ${m.alias}`.slice(0, 80))
+                .setEmoji('🤝')
+                .setStyle(ButtonStyle.Secondary),
+            );
+          }
+          row.addComponents(
+            new ButtonBuilder()
+              .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
+              .setLabel(`退下: ${m.alias}`.slice(0, 80))
+              .setEmoji('🚪')
+              .setStyle(ButtonStyle.Secondary),
+          );
+          rows.push(row);
+        }
+      } else if (members.length <= 8) {
+        for (let i = 0; i < members.length; i += 2) {
+          const row = new ActionRowBuilder<ButtonBuilder>();
+          for (const m of members.slice(i, i + 2)) {
+            const toSolo = m.scope === 'group';
+            row.addComponents(
+              new ButtonBuilder()
+                .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}${toSolo ? 's' : 'g'}:${m.id}`)
+                .setLabel(`${toSolo ? '转单聊' : m.scope === 'collab' ? '撤回主群' : '转群聊'}: ${m.alias}`.slice(0, 80))
+                .setEmoji(toSolo ? '💬' : m.scope === 'collab' ? '↩️' : '👥')
                 .setStyle(ButtonStyle.Primary),
               new ButtonBuilder()
                 .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
@@ -2794,6 +3304,107 @@ export async function handleSlashCommand(
           return;
         }
         await interaction.editReply(res.summary);
+        return;
+      }
+      return;
+    }
+
+    case 'collab': {
+      const sub = interaction.options.getSubcommand(true);
+      if (sub === 'bind') {
+        if (!handlers.onCollabBind) {
+          await interaction.editReply('❌ 当前版本未启用协作群热绑定能力。');
+          return;
+        }
+        const picked = interaction.options.getChannel('channel');
+        const channelId = picked?.id ?? interaction.channelId;
+        const guildId = interaction.guildId ?? undefined;
+        const aliasPrefix = interaction.options.getString('prefix')?.trim() || undefined;
+        const res = await handlers.onCollabBind({ guildId, channelId, aliasPrefix });
+        await interaction.editReply(res.notice).catch(() => {});
+        return;
+      }
+      if (sub === 'unbind') {
+        if (!handlers.onCollabUnbind) {
+          await interaction.editReply('❌ 当前版本未启用协作群解绑能力。');
+          return;
+        }
+        const res = await handlers.onCollabUnbind();
+        await interaction.editReply(res.notice).catch(() => {});
+        return;
+      }
+      if (sub === 'join') {
+        const target = interaction.options.getString('target', true);
+        if (!handlers.onSwitchScopeCommand) {
+          await interaction.editReply('❌ 当前版本未启用房间切换能力。');
+          return;
+        }
+        const res = await handlers.onSwitchScopeCommand({
+          target,
+          targetScope: 'collab',
+          channelId: interaction.channelId,
+        });
+        await interaction.editReply(formatSwitchScopeResult(res)).catch(() => {});
+        return;
+      }
+      if (sub === 'back') {
+        const target = interaction.options.getString('target') ?? undefined;
+        if (!handlers.onSwitchScopeCommand) {
+          await interaction.editReply('❌ 当前版本未启用房间切换能力。');
+          return;
+        }
+        const res = await handlers.onSwitchScopeCommand({
+          target,
+          targetScope: 'group',
+          channelId: interaction.channelId,
+        });
+        await interaction.editReply(formatSwitchScopeResult(res)).catch(() => {});
+        return;
+      }
+      if (sub === 'trust') {
+        const snapshot = handlers.getCollabTrustSnapshot?.();
+        if (!snapshot) {
+          await interaction.editReply('❌ 当前版本未启用协作信任管理。');
+          return;
+        }
+        const sent = await interaction.editReply(buildCollabTrustPanel(snapshot));
+        extras?.onPanelSent?.(sent.id, true);
+        return;
+      }
+      if (sub === 'status') {
+        const snap = handlers.getCollabTrustSnapshot?.();
+        if (!snap || !snap.enabled) {
+          await interaction.editReply(
+            '⚠️ 尚未绑定共享协作频道。请把 Bot 拉进目标协作服务器（或新建一个协作频道），在频道内直接敲 `/collab bind` 即可一键热绑定（免改 `.env`、免重启）。',
+          );
+          return;
+        }
+        const hopDesc =
+          snap.policy.maxAutoHops === 0
+            ? '♾️ 不限轮数'
+            : `${snap.autoHopCount}/${snap.policy.maxAutoHops} 轮`;
+        const membersDesc = snap.collabMembers.length
+          ? snap.collabMembers
+              .map((m) => `${m.emoji} **${m.alias}** ${m.roleId ? `(<@&${m.roleId}>)` : ''}`)
+              .join('、')
+          : '暂无（用 `/collab join` 派驻）';
+        const trustedDesc = snap.trusted.length
+          ? snap.trusted
+              .map(
+                (t) =>
+                  `${t.kind === 'user' ? '👤' : '🤖'} **${t.label}** (${t.mode === 'auto' ? '自动' : '每次确认'})`,
+              )
+              .join('、')
+          : '暂无（可在 `/collab trust` 点选或首次确认卡一键加入）';
+        await interaction.editReply(
+          [
+            `🤝 **共享协作群状态**`,
+            `• 频道：<#${snap.collabChannelId}>`,
+            `• 我方派驻小弟：${membersDesc}`,
+            `• 已信任来源：${trustedDesc}`,
+            `• 自动互通熔断：${hopDesc} · 未信任来源：${snap.policy.unknownPolicy === 'confirm' ? '弹确认卡' : '静默忽略'} · 待确认：${snap.pendingConfirmCount}`,
+          ].join('\n'),
+        );
         return;
       }
       return;
