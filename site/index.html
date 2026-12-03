@@ -126,14 +126,10 @@
             </p>
 
             <div class="hero-cta">
-              <a href="#quickstart" class="btn btn-gold" data-i18n="hero.ctaStart">
+              <button type="button" class="btn btn-gold" id="openDeployModalBtn" data-i18n="hero.ctaStart">
                 <span>3 分钟部署作战室</span>
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <line x1="5" y1="12" x2="19" y2="12" />
-                  <polyline points="12 5 19 12 12 19" />
-                </svg>
-              </a>
-              <a href="#harness" class="btn btn-cyan" data-i18n="hero.ctaHarness">为什么选原生 Harness</a>
+              </button>
+              <a href="#cluster" class="btn btn-emerald" data-i18n="hero.ctaTopology">查看指挥拓扑</a>
               <a
                 href="https://github.com/fingergohappy/carbon-don/releases"
                 target="_blank"
@@ -178,7 +174,10 @@
 
             <div class="sim-topbar">
               <div class="warroom-tabs" role="tablist">
-                <button type="button" class="wtab active" role="tab" aria-selected="true" data-view="warroom">
+                <button type="button" class="wtab active" role="tab" aria-selected="true" data-view="video" data-i18n="demo.tabVideo">
+                  ▶ 同步视频
+                </button>
+                <button type="button" class="wtab" role="tab" aria-selected="false" data-view="warroom">
                   # warroom
                 </button>
                 <button type="button" class="wtab" role="tab" aria-selected="false" data-view="solo" data-i18n="demo.tabSolo">
@@ -191,7 +190,7 @@
                   /keys
                 </button>
               </div>
-              <button type="button" class="btn-replay" id="replaySyncBtn" title="Replay live sync pulse">
+              <button type="button" class="btn-replay" id="replaySyncBtn" title="Replay live sync video">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <polygon points="5 3 19 12 5 21 5 3" />
                 </svg>
@@ -199,6 +198,49 @@
               </button>
             </div>
 
+            <!-- Live Sync Video Stage (Default Active View: Left Discord ⇄ Right Native tmux) -->
+            <div class="sim-video-stage" id="simVideoStage">
+              <div class="video-viewport">
+                <video
+                  id="syncDemoVideo"
+                  class="sync-video"
+                  autoplay
+                  muted
+                  loop
+                  playsinline
+                  preload="metadata"
+                  poster="./media/sync-demo-poster.jpg"
+                >
+                  <source src="./media/sync-demo.mp4" type="video/mp4" />
+                </video>
+              </div>
+              <div class="video-hud">
+                <button type="button" class="v-btn" id="videoPlayBtn" aria-label="Play or pause demo video" aria-pressed="true">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                    <rect x="6" y="4" width="4" height="16" rx="1" />
+                    <rect x="14" y="4" width="4" height="16" rx="1" />
+                  </svg>
+                </button>
+                <div class="v-chapters" role="group" aria-label="Jump to video chapter">
+                  <button type="button" class="v-chapter active" data-seek="0" data-i18n="demo.ch1">01 发令</button>
+                  <button type="button" class="v-chapter" data-seek="4.6" data-i18n="demo.ch2">02 回传</button>
+                  <button type="button" class="v-chapter" data-seek="9.6" data-i18n="demo.ch3">03 镜像</button>
+                  <button type="button" class="v-chapter" data-seek="14.1" data-i18n="demo.ch4">04 /mode</button>
+                </div>
+                <button type="button" class="v-btn v-expand" id="videoExpandBtn">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <polyline points="15 3 21 3 21 9" />
+                    <polyline points="9 21 3 21 3 15" />
+                    <line x1="21" y1="3" x2="14" y2="10" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                  <span data-i18n="demo.expand">放大</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Interactive Discord + tmux Mockup Tabs -->
+            <div class="sim-interactive" id="simInteractive" hidden>
             <!-- Discord Warroom Window -->
             <div class="discord-frame">
               <aside class="dc-rail" aria-hidden="true">
@@ -449,6 +491,7 @@
                 <div class="tmux-line t-cyan">● mcp::sentry.search_issues() → 1 issue · patched · 70/70 pass</div>
                 <div class="tmux-statusline">Gemini 4 Neon (XHigh) │ MCP: 4 active │ Skills: 12 │ Hook → Discord</div>
               </div>
+            </div>
             </div>
           </div>
         </div>
@@ -1293,6 +1336,139 @@ carbon-don doctor</code></pre>
         </div>
       </div>
     </footer>
+
+    <!-- In-Place Quick Deploy Modal (zero jarring scroll jump) -->
+    <div class="deploy-modal" id="deployModal" hidden role="dialog" aria-modal="true" aria-labelledby="deployModalTitle">
+      <div class="deploy-modal-backdrop" id="deployModalBackdrop"></div>
+      <div class="deploy-modal-dialog hud-frame">
+        <div class="deploy-modal-head">
+          <div>
+            <strong id="deployModalTitle" data-i18n="deploy.modalTitle">⚡ 3 分钟部署你的私人作战室</strong>
+            <p class="deploy-modal-sub" data-i18n="deploy.modalSub">原地查看安装命令 · 纯 HTTPS 直装，免登录 npm</p>
+          </div>
+          <button type="button" class="v-btn" id="deployModalClose" data-i18n="demo.modalClose">关闭</button>
+        </div>
+
+        <div class="deploy-modal-body">
+          <div class="qs-tabs" role="tablist">
+            <button type="button" class="mtab active" role="tab" aria-selected="true" data-mtab="hub" data-i18n="qs.tabHub">
+              1. 主控台部署 (Hub)
+            </button>
+            <button type="button" class="mtab" role="tab" aria-selected="false" data-mtab="node" data-i18n="qs.tabNode">
+              2. 接入第二台机器 (Node)
+            </button>
+            <button type="button" class="mtab" role="tab" aria-selected="false" data-mtab="cmds" data-i18n="qs.tabCmds">
+              3. 高频指令速查
+            </button>
+          </div>
+
+          <div class="m-panel active" data-mpanel="hub">
+            <div class="code-card">
+              <div class="code-head">
+                <span data-i18n="qs.hubStep1">安装预构建包并初始化（自动装 Hook、Skill 与开机自启）</span>
+                <button type="button" class="btn-copy" data-copy-target="mCodeHub1" data-i18n="common.copy">复制</button>
+              </div>
+              <pre><code id="mCodeHub1">npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.1/carbon-don-0.1.1.tgz
+carbon-don setup --autostart</code></pre>
+            </div>
+            <div class="code-card">
+              <div class="code-head">
+                <span data-i18n="qs.hubStep2">填写配置（基础项放 .env，Token 与代理放 .env.local）并启动自检</span>
+                <button type="button" class="btn-copy" data-copy-target="mCodeHub2" data-i18n="common.copy">复制</button>
+              </div>
+              <pre><code id="mCodeHub2"># ~/.config/carbon-don/.env
+DISCORD_GUILD_ID=你的服务器ID
+DISCORD_CHANNEL_ID=你的warroom频道ID
+ALLOWED_USERS=你的Discord用户ID
+
+# ~/.config/carbon-don/.env.local (chmod 600)
+DISCORD_BOT_TOKEN=你的BotToken
+
+carbon-don service install && carbon-don doctor</code></pre>
+            </div>
+          </div>
+
+          <div class="m-panel" data-mpanel="node">
+            <div class="code-card">
+              <div class="code-head">
+                <span data-i18n="qs.nodeStep1">在第二台机器（macOS / Linux）安装并初始化 Node 模式（无需 Bot Token）</span>
+                <button type="button" class="btn-copy" data-copy-target="mCodeNode1" data-i18n="common.copy">复制</button>
+              </div>
+              <pre><code id="mCodeNode1">npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.1/carbon-don-0.1.1.tgz
+carbon-don setup --node --autostart</code></pre>
+            </div>
+            <div class="code-card">
+              <div class="code-head">
+                <span data-i18n="qs.nodeStep2">填写主 Hub Tailscale WS 地址与共享 HUB_SECRET，加载自启</span>
+                <button type="button" class="btn-copy" data-copy-target="mCodeNode2" data-i18n="common.copy">复制</button>
+              </div>
+              <pre><code id="mCodeNode2"># ~/.config/carbon-don/.env
+NODE_NAME=mbp
+HUB_URL=ws://100.64.0.10:7391/ws/node
+
+# ~/.config/carbon-don/.env.local
+HUB_SECRET=你的共享HUB_SECRET
+
+carbon-don service install --node</code></pre>
+            </div>
+          </div>
+
+          <div class="m-panel" data-mpanel="cmds">
+            <div class="cmd-grid">
+              <div class="cmd-item">
+                <code>/agents</code>
+                <span data-i18n="qs.cmdAgents">按机器 + session 筛选全部原生 Agent，预览上下文、一键拉入群聊/单聊或退下</span>
+              </div>
+              <div class="cmd-item">
+                <code>/keys</code>
+                <span data-i18n="qs.cmdKeys">遥控面板：热切原生模型与思考强度、发 Esc / Alt+M / S-Tab / Ctrl+C</span>
+              </div>
+              <div class="cmd-item">
+                <code>/mode level:*</code>
+                <span data-i18n="qs.cmdMode">选完命令直接弹 3 档列表（verbose / reply / quiet），单聊内自动锁定当前小弟</span>
+              </div>
+              <div class="cmd-item">
+                <code>/end</code>
+                <span data-i18n="qs.cmdEnd">在单聊频道一键收工并清理频道（也可直接发「结束」，绝不杀终端进程）</span>
+              </div>
+              <div class="cmd-item">
+                <code>/tmux list|run|kill</code>
+                <span data-i18n="qs.cmdTmux">跨机新建 tmux session / window、执行命令看屏、发 Ctrl+C 或关闭窗格</span>
+              </div>
+              <div class="cmd-item">
+                <code>carbon-don join / send</code>
+                <span data-i18n="qs.cmdCli">在终端对 Agent 说「加入 don」「单聊加入 don」「把这张图发到 don」即可触发</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="deploy-modal-foot">
+          <a href="#quickstart" id="deployJumpFull" class="deploy-jump-link" data-i18n="deploy.jumpFull">或跳至页底完整说明 ↓</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cinema Lightbox Modal for Sync Demo Video -->
+    <div class="video-modal" id="videoModal" hidden role="dialog" aria-modal="true" aria-label="Sync demo video">
+      <div class="video-modal-backdrop" id="videoModalBackdrop"></div>
+      <div class="video-modal-dialog hud-frame">
+        <div class="video-modal-head">
+          <strong data-i18n="demo.modalTitle">Discord ⇄ 原生 tmux 实时双向同步演示</strong>
+          <button type="button" class="v-btn" id="videoModalClose" data-i18n="demo.modalClose">关闭</button>
+        </div>
+        <video
+          id="syncDemoModalVideo"
+          class="sync-modal-video"
+          controls
+          playsinline
+          loop
+          poster="./media/sync-demo-poster.jpg"
+        >
+          <source src="./media/sync-demo.mp4" type="video/mp4" />
+        </video>
+      </div>
+    </div>
 
     <script src="./app.js"></script>
   </body>

@@ -14,11 +14,22 @@
       'hero.sub':
         '把运行在单台或多台机器 <code>tmux</code> 里的活体编码 Agent 接入你的私人 Discord 作战室。出门用手机指挥监工、热切模型、批复提问、收发截图，回到桌前继续在原终端无缝接力。',
       'hero.ctaStart': '<span>3 分钟部署作战室</span>',
-      'hero.ctaHarness': '为什么选原生 Harness',
+      'hero.ctaTopology': '查看指挥拓扑',
+      'deploy.modalTitle': '⚡ 3 分钟部署你的私人作战室',
+      'deploy.modalSub': '原地查看安装命令 · 纯 HTTPS 直装，免登录 npm',
+      'deploy.jumpFull': '或跳至页底完整说明 ↓',
       'common.copy': '复制',
       'common.copied': '已复制 ✓',
+      'demo.tabVideo': '▶ 同步视频',
       'demo.tabSolo': '单聊 + /mode',
       'demo.replay': '重放同步',
+      'demo.ch1': '01 发令',
+      'demo.ch2': '02 回传',
+      'demo.ch3': '03 镜像',
+      'demo.ch4': '04 /mode',
+      'demo.expand': '放大',
+      'demo.modalTitle': 'Discord ⇄ 原生 tmux 实时双向同步演示',
+      'demo.modalClose': '关闭',
       'demo.catLobby': '文字频道',
       'demo.catSolo': '💬 单聊',
       'demo.warroomTopic': '多小弟同屏 · Reply / @Role 精准路由',
@@ -137,11 +148,22 @@
       'hero.sub':
         'Bridge live <code>tmux</code> coding agents across one or many machines into your private Discord warroom. Command, monitor, switch models, and ship screenshots from your phone — then walk back to your desk and keep typing in the exact same terminal.',
       'hero.ctaStart': '<span>Deploy in 3 Minutes</span>',
-      'hero.ctaHarness': 'Why Native Harness',
+      'hero.ctaTopology': 'View Command Topology',
+      'deploy.modalTitle': '⚡ Deploy Your Warroom in 3 Minutes',
+      'deploy.modalSub': 'Stay right here · Direct HTTPS install, no npm login',
+      'deploy.jumpFull': 'Or jump to full section below ↓',
       'common.copy': 'Copy',
       'common.copied': 'Copied ✓',
+      'demo.tabVideo': '▶ Sync Video',
       'demo.tabSolo': 'Solo + /mode',
-      'demo.replay': 'Replay Sync',
+      'demo.replay': 'Replay Video',
+      'demo.ch1': '01 Order',
+      'demo.ch2': '02 Stream',
+      'demo.ch3': '03 Mirror',
+      'demo.ch4': '04 /mode',
+      'demo.expand': 'Expand',
+      'demo.modalTitle': 'Discord ⇄ Native tmux Live Sync Demo',
+      'demo.modalClose': 'Close',
       'demo.catLobby': 'TEXT CHANNELS',
       'demo.catSolo': '💬 SOLO',
       'demo.warroomTopic': 'Multi-agent lobby · Reply / @Role routing',
@@ -290,7 +312,13 @@
   };
 
   let currentLang = localStorage.getItem('cd-site-lang') === 'en' ? 'en' : 'zh';
-  let currentDemoView = 'warroom';
+  let currentDemoView = 'video';
+  const simVideoStage = document.getElementById('simVideoStage');
+  const simInteractive = document.getElementById('simInteractive');
+  const syncDemoVideo = document.getElementById('syncDemoVideo');
+  const videoPlayBtn = document.getElementById('videoPlayBtn');
+  const videoModal = document.getElementById('videoModal');
+  const syncDemoModalVideo = document.getElementById('syncDemoModalVideo');
 
   const TOPO_SVG_TEXT = {
     zh: {
@@ -341,15 +369,40 @@
     applyLang(currentLang === 'zh' ? 'en' : 'zh');
   });
 
-  // Dual-link simulator view switcher
+  function updatePlayBtnIcon() {
+    if (!videoPlayBtn || !syncDemoVideo) return;
+    const playing = !syncDemoVideo.paused;
+    videoPlayBtn.setAttribute('aria-pressed', String(playing));
+    videoPlayBtn.innerHTML = playing
+      ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>'
+      : '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4" /></svg>';
+  }
+
+  // Dual-link simulator view switcher (Video + 4 interactive Discord/tmux tabs)
   function switchDemoView(view, flash = true) {
-    if (!view || !TMUX_SCENES[view]) return;
+    if (!view || (view !== 'video' && !TMUX_SCENES[view])) return;
     currentDemoView = view;
     document.querySelectorAll('.wtab').forEach((btn) => {
       const active = btn.getAttribute('data-view') === view;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', String(active));
     });
+
+    if (view === 'video') {
+      if (simVideoStage) simVideoStage.hidden = false;
+      if (simInteractive) simInteractive.hidden = true;
+      if (syncDemoVideo && !prefersReducedMotion) {
+        syncDemoVideo.play().catch(() => {});
+      }
+      updatePlayBtnIcon();
+      return;
+    }
+
+    if (syncDemoVideo) syncDemoVideo.pause();
+    if (simVideoStage) simVideoStage.hidden = true;
+    if (simInteractive) simInteractive.hidden = false;
+    updatePlayBtnIcon();
+
     document.querySelectorAll('.dc-ch').forEach((ch) => {
       ch.classList.toggle('active', ch.getAttribute('data-view-jump') === view);
     });
@@ -381,13 +434,124 @@
     ch.addEventListener('click', () => switchDemoView(ch.getAttribute('data-view-jump')));
   });
   document.getElementById('replaySyncBtn')?.addEventListener('click', () => {
-    const order = ['warroom', 'solo', 'agents', 'keys'];
-    const next = order[(order.indexOf(currentDemoView) + 1) % order.length];
-    switchDemoView(next, true);
+    switchDemoView('video', false);
+    if (syncDemoVideo) {
+      syncDemoVideo.currentTime = 0;
+      syncDemoVideo.play().catch(() => {});
+      updatePlayBtnIcon();
+    }
+  });
+
+  // Video play/pause, chapter jump, timeupdate & Cinema Lightbox
+  if (syncDemoVideo) {
+    if (prefersReducedMotion) {
+      syncDemoVideo.removeAttribute('autoplay');
+      syncDemoVideo.pause();
+    }
+    syncDemoVideo.addEventListener('play', updatePlayBtnIcon);
+    syncDemoVideo.addEventListener('pause', updatePlayBtnIcon);
+    syncDemoVideo.addEventListener('timeupdate', () => {
+      const t = syncDemoVideo.currentTime || 0;
+      const idx = t < 4.5 ? 0 : t < 9.5 ? 1 : t < 14.0 ? 2 : 3;
+      document.querySelectorAll('.v-chapter').forEach((btn, i) => {
+        btn.classList.toggle('active', i === idx);
+      });
+    });
+    updatePlayBtnIcon();
+  }
+
+  videoPlayBtn?.addEventListener('click', () => {
+    if (!syncDemoVideo) return;
+    if (syncDemoVideo.paused) syncDemoVideo.play().catch(() => {});
+    else syncDemoVideo.pause();
+    updatePlayBtnIcon();
+  });
+
+  document.querySelectorAll('.v-chapter').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sec = Number(btn.getAttribute('data-seek') || '0');
+      switchDemoView('video', false);
+      if (syncDemoVideo) {
+        syncDemoVideo.currentTime = sec;
+        syncDemoVideo.play().catch(() => {});
+        updatePlayBtnIcon();
+      }
+    });
+  });
+
+  function openVideoModal() {
+    if (!videoModal || !syncDemoModalVideo) return;
+    const t = syncDemoVideo ? syncDemoVideo.currentTime : 0;
+    if (syncDemoVideo) syncDemoVideo.pause();
+    videoModal.hidden = false;
+    document.body.style.overflow = 'hidden';
+    syncDemoModalVideo.currentTime = t;
+    syncDemoModalVideo.play().catch(() => {});
+  }
+
+  function closeVideoModal() {
+    if (!videoModal || videoModal.hidden) return;
+    const t = syncDemoModalVideo ? syncDemoModalVideo.currentTime : 0;
+    if (syncDemoModalVideo) syncDemoModalVideo.pause();
+    videoModal.hidden = true;
+    document.body.style.overflow = '';
+    if (syncDemoVideo) {
+      syncDemoVideo.currentTime = t;
+      if (currentDemoView === 'video' && !prefersReducedMotion) {
+        syncDemoVideo.play().catch(() => {});
+      }
+      updatePlayBtnIcon();
+    }
+  }
+
+  document.getElementById('videoExpandBtn')?.addEventListener('click', openVideoModal);
+  syncDemoVideo?.addEventListener('click', openVideoModal);
+  document.getElementById('videoModalClose')?.addEventListener('click', closeVideoModal);
+  document.getElementById('videoModalBackdrop')?.addEventListener('click', closeVideoModal);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && videoModal && !videoModal.hidden) closeVideoModal();
+    if (e.key === 'Escape' && deployModal && !deployModal.hidden) closeDeployModal();
+  });
+
+  // In-Place Quick Deploy Modal
+  const deployModal = document.getElementById('deployModal');
+  function openDeployModal() {
+    if (!deployModal) return;
+    deployModal.hidden = false;
+    document.body.style.overflow = 'hidden';
+  }
+  function closeDeployModal() {
+    if (!deployModal || deployModal.hidden) return;
+    deployModal.hidden = true;
+    document.body.style.overflow = '';
+  }
+
+  document.getElementById('openDeployModalBtn')?.addEventListener('click', openDeployModal);
+  document.getElementById('deployModalClose')?.addEventListener('click', closeDeployModal);
+  document.getElementById('deployModalBackdrop')?.addEventListener('click', closeDeployModal);
+  document.getElementById('deployJumpFull')?.addEventListener('click', closeDeployModal);
+
+  document.querySelectorAll('.mtab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const target = tab.getAttribute('data-mtab');
+      document.querySelectorAll('.mtab').forEach((t) => {
+        const active = t.getAttribute('data-mtab') === target;
+        t.classList.toggle('active', active);
+        t.setAttribute('aria-selected', String(active));
+      });
+      document.querySelectorAll('.m-panel').forEach((p) => {
+        p.classList.toggle('active', p.getAttribute('data-mpanel') === target);
+      });
+    });
   });
 
   // Don Medallion easter-egg ping
   document.getElementById('donMedallion')?.addEventListener('click', () => {
+    if (currentDemoView === 'video' && syncDemoVideo) {
+      syncDemoVideo.currentTime = 0;
+      syncDemoVideo.play().catch(() => {});
+      return;
+    }
     const order = ['warroom', 'solo', 'agents', 'keys'];
     const next = order[(order.indexOf(currentDemoView) + 1) % order.length];
     switchDemoView(next, true);
