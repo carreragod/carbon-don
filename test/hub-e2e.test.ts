@@ -757,6 +757,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
           await new Promise((r) => setTimeout(r, 25));
           sendEvents.push(`end:${paneId}:${text}`);
         },
+        sendRawKeysFn: async () => {},
       });
 
       const agyMember: Member = {
@@ -804,7 +805,8 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       await hub.watcher.anchorNow(agyMember);
       await hub.watcher.anchorNow(claudeMember);
 
-      // 1) agy 连续发送：msg1 执行中，msg2 排队拿到 ⏳ 且不冲掉 msg1 的实况卡与引用
+      // 1) agy Hub 托管延迟队列：msg1 执行中，msg2 & msg3 留在 Hub 队列不提前 send-keys，
+      //    并在第一轮实况卡片里直接展示队列预览 + [📋 队列 (2)]，支持置顶/取消，本轮结束后自动发下一条！
       await hub.handleInboundMessage({
         userId: 'boss_1',
         channelId: 'ch_warroom',
@@ -822,6 +824,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       });
       const turn1CardCount = transport.posted.length;
       const turn1CardId = transport.posted[turn1CardCount - 1]!.messageId;
+      assert.equal(sendEvents.filter((e) => e.startsWith('start:%71:')).length, 1);
 
       await hub.handleInboundMessage({
         userId: 'boss_1',
@@ -831,14 +834,50 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         text: '<@&role_agy> 修完顺便跑测试',
         attachments: [],
       });
-      // msg2 应获得 ⏳，且不新发空白实况卡
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'agy_m3',
+        mentionedRoleIds: ['role_agy'],
+        text: '<@&role_agy> 顺手重启 mbp',
+        attachments: [],
+      });
+      // msg2 & msg3 应停留在 Hub 托管队列中（未提前 sendKeys），获得 ⏳，且实况卡原地更新展示 2 条待发队列
+      assert.equal(sendEvents.filter((e) => e.startsWith('start:%71:')).length, 1);
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'agy_m2').map((r) => r.emoji),
         ['⏳'],
       );
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'agy_m3').map((r) => r.emoji),
+        ['⏳'],
+      );
       assert.equal(transport.posted.length, turn1CardCount);
+      const liveAfterQueue = transport.edited[transport.edited.length - 1]!;
+      assert.equal(liveAfterQueue.messageId, turn1CardId);
+      assert.equal(liveAfterQueue.msg.queuedCount, 2);
+      assert.equal(liveAfterQueue.msg.quickActions, 'live_controls');
+      assert.match(liveAfterQueue.msg.text ?? '', /待发队列（2 条/);
+      assert.match(liveAfterQueue.msg.text ?? '', /1\. 修完顺便跑测试/);
+      assert.match(liveAfterQueue.msg.text ?? '', /2\. 顺手重启 mbp/);
 
-      // 第一轮结束（Stop hook 先于 transcript 落盘）：只把 agy_m1 标 ✅，不误 pop agy_m2
+      // 通过队列面板置顶 msg3 并取消 msg2 → msg2 得 🚫，实况卡刷新只剩 1 条 msg3
+      const qView0 = hub.getMemberQueueView('m_agy_q');
+      assert.equal(qView0?.items.length, 2);
+      const idM2 = qView0!.items[0]!.id;
+      const idM3 = qView0!.items[1]!.id;
+      const prom = await hub.handleQueueAction({ memberId: 'm_agy_q', action: 'promote', itemId: idM3 });
+      assert.equal(prom.ok, true);
+      assert.equal(prom.view?.items[0]?.id, idM3);
+      const canc = await hub.handleQueueAction({ memberId: 'm_agy_q', action: 'cancel', itemId: idM2 });
+      assert.equal(canc.ok, true);
+      assert.equal(canc.view?.items.length, 1);
+      assert.deepEqual(
+        transport.reactions.filter((r) => r.messageId === 'agy_m2').map((r) => r.emoji),
+        ['⏳', '🚫'],
+      );
+
+      // 第一轮结束（Stop hook 先于 transcript 落盘）：只把 agy_m1 标 ✅，不误 pop agy_m3
       await hub.handleHookIngress('agy', {
         hookEventName: 'Stop',
         paneId: '%71',
@@ -851,11 +890,11 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         ['📨', '👀', '✅'],
       );
       assert.deepEqual(
-        transport.reactions.filter((r) => r.messageId === 'agy_m2').map((r) => r.emoji),
+        transport.reactions.filter((r) => r.messageId === 'agy_m3').map((r) => r.emoji),
         ['⏳'],
       );
 
-      // 第一轮最终答复落盘 → 引用仍准确指向 agy_m1
+      // 第一轮最终答复落盘 → 引用仍准确指向 agy_m1，且 Hub 自动将队头 agy_m3 注入终端（⏳ → 📨）！
       appendFileSync(
         agyTranscript,
         [
@@ -876,14 +915,14 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       await hub.watcher.tick();
       const reply1 = transport.posted.find((p) => p.msg.text === '接口已修好！');
       assert.equal(reply1?.msg.replyTo?.messageId, 'agy_m1');
-      assert.ok(transport.edited.some((e) => e.messageId === turn1CardId));
-      // agy_m2 仍在排队，未误标 ✅
+      // Hub 已自动把 agy_m3 注入终端并把反应从 ⏳ 切为 📨
+      assert.ok(sendEvents.includes('end:%71:顺手重启 mbp'));
       assert.deepEqual(
-        transport.reactions.filter((r) => r.messageId === 'agy_m2').map((r) => r.emoji),
-        ['⏳'],
+        transport.reactions.filter((r) => r.messageId === 'agy_m3').map((r) => r.emoji),
+        ['⏳', '📨'],
       );
 
-      // 第二轮出队并完成 → agy_m2 从 ⏳ → 👀 → ✅，答复引用准确指向 agy_m2
+      // 第二轮执行并完成 → agy_m3 收到 👀 → ✅，答复引用准确指向 agy_m3
       appendFileSync(
         agyTranscript,
         [
@@ -891,25 +930,25 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
             step_index: 3,
             source: 'USER_EXPLICIT',
             type: 'USER_INPUT',
-            content: '<USER_REQUEST>\n修完顺便跑测试\n</USER_REQUEST>',
+            content: '<USER_REQUEST>\n顺手重启 mbp\n</USER_REQUEST>',
           }),
           JSON.stringify({
             step_index: 4,
             source: 'MODEL',
             type: 'PLANNER_RESPONSE',
-            content: '测试全绿！',
+            content: 'mbp 已重启上线！',
           }),
         ].join('\n') + '\n',
       );
       await hub.watcher.tick();
-      const reply2 = transport.posted.find((p) => p.msg.text === '测试全绿！');
-      assert.equal(reply2?.msg.replyTo?.messageId, 'agy_m2');
+      const reply2 = transport.posted.find((p) => p.msg.text === 'mbp 已重启上线！');
+      assert.equal(reply2?.msg.replyTo?.messageId, 'agy_m3');
       assert.deepEqual(
-        transport.reactions.filter((r) => r.messageId === 'agy_m2').map((r) => r.emoji),
-        ['⏳', '👀', '✅'],
+        transport.reactions.filter((r) => r.messageId === 'agy_m3').map((r) => r.emoji),
+        ['⏳', '📨', '👀', '✅'],
       );
 
-      // 2) Claude Code 极快连发串行化 + 中途插队（mid-turn steer）
+      // 2) Claude Code `!!` 快捷插队并发串行化 + 中途插队（mid-turn steer）
       sendEvents.length = 0;
       await Promise.all([
         hub.handleInboundMessage({
@@ -925,11 +964,11 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
           channelId: 'ch_warroom',
           messageId: 'cl_m2',
           mentionedRoleIds: ['role_claude'],
-          text: '<@&role_claude> 顺便看下内存占用',
+          text: '<@&role_claude> !! 顺便看下内存占用',
           attachments: [],
         }),
       ]);
-      // 严格串行：第一条完整 end 之后第二条才 start，绝不交错粘包
+      // 严格串行：`!!` 立即插队直达终端，且第一条完整 end 之后第二条才 start，绝不粘包
       assert.deepEqual(sendEvents, [
         'start:%72:查一下日志',
         'end:%72:查一下日志',
@@ -942,10 +981,10 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       );
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'cl_m2').map((r) => r.emoji),
-        ['⏳'],
+        ['⚡'],
       );
 
-      // Claude 在单轮中途直接吃进第二条追问（mid-turn steer），合并答复后两条都打 ✅
+      // Claude 在单轮中途直接吃进插队追问（mid-turn steer），合并答复后两条都打 ✅
       appendFileSync(
         claudeTranscript,
         [
@@ -976,13 +1015,48 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       );
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'cl_m2').map((r) => r.emoji),
-        ['⏳', '👀', '✅'],
+        ['⚡', '👀', '✅'],
       );
       // 两条都去重，不应出现误回显 user_echo
       assert.equal(
         transport.posted.filter((p) => p.member.id === 'm_claude_q' && p.msg.style === 'user_echo').length,
         0,
       );
+
+      // 3) Esc 中断暂停待发队列，不盲目自动发下一条；点 send_now 后立即放行
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'cl_m3',
+        mentionedRoleIds: ['role_claude'],
+        text: '<@&role_claude> 跑个长任务',
+        attachments: [],
+      });
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'cl_m4',
+        mentionedRoleIds: ['role_claude'],
+        text: '<@&role_claude> 跑完整理报告',
+        attachments: [],
+      });
+      sendEvents.length = 0;
+      const escRes = await hub.sendKeysToMember('m_claude_q', 'esc');
+      assert.equal(escRes.ok, true);
+      const pausedView = hub.getMemberQueueView('m_claude_q');
+      assert.equal(pausedView?.paused, true);
+      assert.equal(pausedView?.items.length, 1);
+      assert.equal(sendEvents.length, 0);
+
+      const sendNowRes = await hub.handleQueueAction({
+        memberId: 'm_claude_q',
+        action: 'send_now',
+        itemId: pausedView!.items[0]!.id,
+      });
+      assert.equal(sendNowRes.ok, true);
+      assert.equal(sendNowRes.view?.paused, false);
+      assert.equal(sendNowRes.view?.items.length, 0);
+      assert.ok(sendEvents.includes('end:%72:跑完整理报告'));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -6,8 +6,11 @@ import { agyProvider } from '../src/providers/agy/index.ts';
 import {
   buildAgentsPanel,
   buildKeysPanel,
+  buildLiveControlsRow,
+  buildLiveQueueOnlyRow,
   buildModePanel,
   buildPeekPanel,
+  buildQueuePanel,
   buildQuestionFormModal,
   buildQuestionPromptView,
   buildTmuxNewSessionModal,
@@ -640,5 +643,58 @@ describe('Discord Format', () => {
       'cd:tmux:nwinm:mbp',
     );
     assert.equal(buildTmuxRunModal('mbp@%20').toJSON().custom_id, 'cd:tmux:runm:mbp@%20');
+  });
+
+  it('renders live-card queue button and ephemeral queue management panel without any slash command', () => {
+    const rowEmpty = buildLiveControlsRow('m_1', 0).toJSON();
+    assert.equal(rowEmpty.components.length, 2);
+
+    const rowWithQueue = buildLiveControlsRow('m_1', 2).toJSON();
+    assert.equal(rowWithQueue.components.length, 3);
+    assert.equal((rowWithQueue.components[2] as { custom_id?: string }).custom_id, 'cd:live:queue:m_1');
+
+    const rowQueueOnly = buildLiveQueueOnlyRow('m_1', 2).toJSON();
+    assert.equal(rowQueueOnly.components.length, 1);
+    assert.equal((rowQueueOnly.components[0] as { custom_id?: string }).custom_id, 'cd:live:queue:m_1');
+
+    const panel = buildQueuePanel(
+      {
+        member: {
+          id: 'm_1',
+          alias: '基米',
+          providerId: 'agy',
+          displayName: 'agy',
+          emoji: '🔵',
+          roleColor: 0x58a6ff,
+          scope: 'group',
+          notifyMode: 'verbose',
+          paneId: '%31',
+          panePid: 1001,
+          paneTty: '/dev/pts/1',
+          paneDisplay: 'dev:0.0',
+          cwd: '/tmp',
+          joinedAt: new Date().toISOString(),
+          lastActiveAt: new Date().toISOString(),
+        },
+        activePrompt: { text: '先修登录接口', source: 'discord' },
+        paused: false,
+        items: [
+          { id: 'q_1', text: '修完跑全量测试', channelId: 'ch_1', messageId: 'msg_1', createdAt: Date.now() - 12_000 },
+          { id: 'q_2', text: '再看下拓扑图', channelId: 'ch_1', messageId: 'msg_2', createdAt: Date.now() - 4_000 },
+        ],
+      },
+      { guildId: 'g_1' },
+    );
+    const desc = panel.embeds[0]?.toJSON().description ?? '';
+    assert.match(desc, /先修登录接口/);
+    assert.match(desc, /修完跑全量测试/);
+    assert.match(desc, /再看下拓扑图/);
+    assert.match(desc, /https:\/\/discord\.com\/channels\/g_1\/ch_1\/msg_1/);
+    const serialized = JSON.stringify(panel.components.map((r) => r.toJSON()));
+    assert.ok(serialized.includes('cd:q:send_now:m_1:q_1'));
+    assert.ok(serialized.includes('cd:q:clear:m_1'));
+    assert.ok(serialized.includes('cd:q:cancel:m_1:q_1'));
+    assert.ok(serialized.includes('cd:q:cancel:m_1:q_2'));
+    assert.ok(serialized.includes('cd:q:promote:m_1:q_2'));
   });
 });

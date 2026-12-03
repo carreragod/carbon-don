@@ -77,6 +77,29 @@ export type OutboundReplyRef = {
   messageId?: string;
 };
 
+export type QueuedMessagePreview = {
+  id: string;
+  text: string;
+  channelId?: string;
+  messageId?: string;
+  createdAt: number;
+};
+
+export type MemberQueueView = {
+  member: Member;
+  activePrompt?: OutboundReplyRef;
+  paused: boolean;
+  items: QueuedMessagePreview[];
+};
+
+export type QueueActionKind = 'send_now' | 'promote' | 'cancel' | 'clear' | 'refresh';
+
+export type QueueActionResult = {
+  ok: boolean;
+  notice: string;
+  view: MemberQueueView | null;
+};
+
 export type OutboundMessage = {
   text?: string;
   /** 消息视觉样式：由传输层渲染成对应卡片配色与抬头，避免同群多条消息粘成一团 */
@@ -89,8 +112,10 @@ export type OutboundMessage = {
   accentColor?: number;
   /** 可选：标记本条过程卡片或正式答复所响应的老大原消息 */
   replyTo?: OutboundReplyRef;
-  /** 可选快捷按钮行为：live_controls = 实况卡片底部挂 [⏹️ Esc][🎮 遥控]；clear = 清空按钮 */
-  quickActions?: 'live_controls' | 'clear';
+  /** 可选快捷按钮行为：live_controls = 实况卡片底部挂 [⏹️ Esc][🎮 遥控]（有排队时附 [📋 队列 (N)]）；queue_only = 仅挂 [📋 队列 (N)]；clear = 清空按钮 */
+  quickActions?: 'live_controls' | 'queue_only' | 'clear';
+  /** 当前小弟待发队列条数（供实况卡片渲染 [📋 队列 (N)] 按钮） */
+  queuedCount?: number;
   /** 可选：来自 ask_question / AskUserQuestion 的交互选择题卡片 */
   questionPrompt?: QuestionPromptPayload;
   /** 支持一次随消息发送最多 10 个图片/文件附件 */
@@ -303,6 +328,12 @@ export type TransportHandlers = {
     kind: 'pane' | 'session';
     target: string;
   }): Promise<{ ok: true; summary: string } | { ok: false; error: string }>;
+  getMemberQueueView?(memberId: string): MemberQueueView | null;
+  onQueueAction?(args: {
+    memberId: string;
+    action: QueueActionKind;
+    itemId?: string;
+  }): Promise<QueueActionResult>;
   getHealthSummary(): Promise<{
     members: number;
     panes: number;

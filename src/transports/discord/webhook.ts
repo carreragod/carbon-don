@@ -15,7 +15,11 @@ import { isImageFile } from '../../core/media.ts';
 import { logger } from '../../infra/logger.ts';
 import type { Member, OutboundMessage, OutboundReplyRef, OutboundStyle } from '../types.ts';
 import type { ProviderIconMap } from './avatars.ts';
-import { buildLiveControlsRow, buildQuestionPromptView } from './commands.ts';
+import {
+  buildLiveControlsRow,
+  buildLiveQueueOnlyRow,
+  buildQuestionPromptView,
+} from './commands.ts';
 import {
   ATTACHMENT_THRESHOLD,
   cleanDiscordMarkdown,
@@ -172,7 +176,11 @@ export async function sendViaWebhook(
 
   const resolvedComponents: ActionRowBuilder<MessageActionRowComponentBuilder>[] | undefined =
     components ??
-    (msg.quickActions === 'live_controls' ? [buildLiveControlsRow(member.id)] : undefined);
+    (msg.quickActions === 'live_controls'
+      ? [buildLiveControlsRow(member.id, msg.queuedCount ?? 0)]
+      : msg.quickActions === 'queue_only' && (msg.queuedCount ?? 0) > 0
+        ? [buildLiveQueueOnlyRow(member.id, msg.queuedCount ?? 0)]
+        : undefined);
   const withComponents = Boolean(resolvedComponents?.length);
   const text = cleanDiscordMarkdown(msg.text ?? '');
   const providerIconUrl = providerIcons?.get(member.providerId.toLowerCase())?.url;
@@ -335,10 +343,12 @@ export async function editViaWebhook(
   });
   const quickComponents =
     msg.quickActions === 'live_controls'
-      ? { components: [buildLiveControlsRow(member.id)], withComponents: true }
-      : msg.quickActions === 'clear'
-        ? { components: [], withComponents: true }
-        : {};
+      ? { components: [buildLiveControlsRow(member.id, msg.queuedCount ?? 0)], withComponents: true }
+      : msg.quickActions === 'queue_only' && (msg.queuedCount ?? 0) > 0
+        ? { components: [buildLiveQueueOnlyRow(member.id, msg.queuedCount ?? 0)], withComponents: true }
+        : msg.quickActions === 'clear' || msg.quickActions === 'queue_only'
+          ? { components: [], withComponents: true }
+          : {};
   try {
     await webhook.editMessage(messageId, {
       threadId,

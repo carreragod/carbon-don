@@ -52,12 +52,16 @@ import type {
   InboundReaction,
   Member,
   MemberKeysView,
+  MemberQueueView,
   MemberScope,
   NotifyMode,
   OutboundFile,
   OutboundMessage,
   OutboundReplyRef,
   PaneContextPreview,
+  QueueActionKind,
+  QueueActionResult,
+  QueuedMessagePreview,
   QuestionPromptPayload,
   SendKeyResult,
   SwitchModelResult,
@@ -98,15 +102,20 @@ import { TranscriptWatcher } from './transcript-watcher.ts';
 
 const log = logger('hub');
 const PENDING_STALE_MS = 15 * 60_000;
+const FORCE_CUT_IN_RE = /^(?:!!|！！)\s*([\s\S]+)$/;
 
 type PendingTurn = {
+  id: string;
   channelId: string;
   messageId: string;
   stage: 'sent' | 'queued' | 'seen';
   watching: boolean;
   prompt: OutboundReplyRef;
   normalizedText: string;
+  /** 若为 Hub 托管延迟发送（stage === 'queued'），保存待注入的完整文本（含已落盘附件路径） */
+  deferredText?: string;
   createdAt: number;
+  injectedAt?: number;
 };
 
 export type HubConfig = {
@@ -153,8 +162,11 @@ export class CarbonDonHub {
   #dismissing = new Set<string>();
   #joining = new Map<string, Promise<JoinOutcome>>();
   #syncedAvatarUrls: string[] = [];
-  /** 按成员 FIFO 队列跟踪老大发来的消息，驱动 📨/⏳ → 👀 → ✅/❌ 反应流转，以及点 👀 临时追看实时过程 */
+  /** 按成员 FIFO 队列跟踪老大发来的消息，驱动 📨/⏳/⚡ → 👀 → ✅/❌ 反应流转，以及 Hub 托管待发队列 */
   #pendingQueue = new Map<string, PendingTurn[]>();
+  #queueSeq = 0;
+  #queuePaused = new Set<string>();
+  #drainTimers = new Map<string, NodeJS.Timeout>();
   /** 按成员串行化入站投递，避免极快连发两条消息在注入与入队阶段竞态 */
   #memberDeliverChain = new Map<string, Promise<void>>();
   #verifyPresence: (member: Member) => Promise<PresenceState>;
@@ -688,6 +700,11 @@ export class CarbonDonHub {
     return {
       onNodeConnected: async (info) => {
         this.#syncNodeMembers(info.nodeId);
+        for (const m of this.registry.listByNode(info.nodeId)) {
+          if (this.#hasDeferredItem(m.id) && !this.#queuePaused.has(m.id) && !this.#isMemberBusy(m.id)) {
+            this.#scheduleDeferredDrain(m, 300);
+          }
+        }
       },
       onHook: async (nodeId, providerId, payload) => {
         await this.handleHookIngress(providerId, payload, nodeId);
@@ -1145,6 +1162,8 @@ export class CarbonDonHub {
         return `✅ **${m.alias}** 已退下。`;
       },
       getMemberKeysView: (target) => this.getMemberKeysView(target),
+      getMemberQueueView: (memberId) => this.getMemberQueueView(memberId),
+      onQueueAction: (args) => this.handleQueueAction(args),
       onSendKeyAction: (args) => this.sendKeysToMember(args.target, args.keySpec, {
         waitCaptureMs: args.waitCaptureMs,
       }),
@@ -1192,6 +1211,8 @@ export class CarbonDonHub {
     this.reaper.stop();
     this.watcher.stop();
     this.liveProgress.stop();
+    for (const timer of this.#drainTimers.values()) clearTimeout(timer);
+    this.#drainTimers.clear();
     this.registry.flush();
     await this.#transport.stop();
   }
@@ -1743,7 +1764,9 @@ export class CarbonDonHub {
 
     this.#dismissing.add(memberId);
     try {
+      this.#clearDrainTimer(member.id);
       this.#pendingQueue.delete(member.id);
+      this.#queuePaused.delete(member.id);
       this.#currentPrompt.delete(member.id);
       this.liveProgress.clear(member.id);
       for (const [askId, q] of [...this.#pendingQuestions.entries()]) {
@@ -1885,6 +1908,11 @@ export class CarbonDonHub {
 
     if (resolved.tmuxKeys.some((k) => k === 'Escape' || k === 'C-c')) {
       this.liveProgress.markInterrupted(member.id);
+      this.#clearDrainTimer(member.id);
+      if (this.#hasDeferredItem(member.id)) {
+        this.#queuePaused.add(member.id);
+        await this.#syncLiveQueueView(member);
+      }
     }
 
     this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
@@ -2475,9 +2503,33 @@ export class CarbonDonHub {
     if (ev.type === 'user_prompt') {
       await this.#onUserPromptHook(member);
     } else if (ev.type === 'turn_done') {
-      await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
-      await this.#markPendingDone(member.id, '✅');
+      const queue = this.#prunePendingQueue(member.id);
+      const head = queue[0];
+      const live = this.liveProgress.get(member.id);
+      // 防竞态：若上一轮最终答复先落盘并刚把下一条排队消息注入终端（<1.5s），忽略迟到的上一轮 Stop hook
+      const isStaleStopForFreshDrain =
+        head?.stage === 'sent' &&
+        typeof head.injectedAt === 'number' &&
+        Date.now() - head.injectedAt < 1500 &&
+        (!live || live.items.length === 0);
+      if (!isStaleStopForFreshDrain) {
+        if (!this.#queuePaused.has(member.id)) {
+          this.liveProgress.setQueuedItems(member.id, [], { paused: false });
+        }
+        await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
+        await this.#markPendingDone(member.id, '✅');
+        if (!this.#queuePaused.has(member.id) && this.#hasDeferredItem(member.id)) {
+          this.#scheduleDeferredDrain(member, 600);
+        }
+      }
     } else if (ev.type === 'error') {
+      this.#clearDrainTimer(member.id);
+      if (this.#hasDeferredItem(member.id)) {
+        this.#queuePaused.add(member.id);
+        this.liveProgress.setQueuedItems(member.id, this.#getDeferredPreviews(member.id), {
+          paused: true,
+        });
+      }
       await this.liveProgress.finishTurn(member, 'error', this.#liveIo());
       await this.#markPendingDone(member.id, '❌');
     }
@@ -2662,7 +2714,11 @@ export class CarbonDonHub {
       }
 
       case 'deliver': {
-        const localFormatted = formatInboundWithAttachments(decision.text, ev.attachments);
+        const cutInMatch = FORCE_CUT_IN_RE.exec(decision.text.trim());
+        const forceCutIn = Boolean(cutInMatch);
+        const effectiveDecisionText = cutInMatch ? (cutInMatch[1] ?? '').trim() : decision.text;
+
+        const localFormatted = formatInboundWithAttachments(effectiveDecisionText, ev.attachments);
         if (localFormatted.failedNames.length && !localFormatted.text) {
           await this.#transport.replyNotice(
             replyTargetChannel,
@@ -2676,9 +2732,10 @@ export class CarbonDonHub {
         let anyOk = false;
         let okCount = 0;
         let queuedCount = 0;
+        let cutInCount = 0;
         const errors: string[] = [];
         const nodeAttachmentCache = new Map<string, InboundAttachment[]>();
-        const promptSummary = this.#formatDiscordPromptSummary(decision.text, ev.attachments);
+        const promptSummary = this.#formatDiscordPromptSummary(effectiveDecisionText, ev.attachments);
         const promptRef: OutboundReplyRef = {
           text: promptSummary,
           source: 'discord',
@@ -2701,7 +2758,7 @@ export class CarbonDonHub {
               ev.attachments,
               nodeAttachmentCache,
             );
-            const remoteFormatted = formatInboundWithAttachments(decision.text, remoteAtts);
+            const remoteFormatted = formatInboundWithAttachments(effectiveDecisionText, remoteAtts);
             if (!remoteFormatted.text) {
               errors.push(
                 `**${target.alias}**：附件传输到节点 ${target.nodeId} 失败（${remoteFormatted.failedNames.join('、')}）`,
@@ -2716,6 +2773,37 @@ export class CarbonDonHub {
 
           await this.#serializeMemberDelivery(target.id, async () => {
             const wasBusy = this.#isMemberBusy(target.id);
+            const shouldDefer =
+              wasBusy && !forceCutIn && !this.#hasPendingQuestion(target.id);
+
+            if (shouldDefer) {
+              anyOk = true;
+              okCount++;
+              queuedCount++;
+              if (targetFailedNames.length) {
+                errors.push(
+                  `**${target.alias}** 部分附件未能传到节点 ${target.nodeId}：${targetFailedNames.join('、')}`,
+                );
+              }
+              const entry: PendingTurn = {
+                id: `q_${++this.#queueSeq}`,
+                channelId: replyTargetChannel,
+                messageId: ev.messageId,
+                stage: 'queued',
+                watching: false,
+                prompt: promptRef,
+                normalizedText: normalizeEchoText(targetText),
+                deferredText: targetText,
+                createdAt: Date.now(),
+              };
+              const q = this.#prunePendingQueue(target.id);
+              q.push(entry);
+              this.#pendingQueue.set(target.id, q);
+              await this.#syncLiveQueueView(target);
+              this.registry.patch(target.id, { lastActiveAt: new Date().toISOString() });
+              return;
+            }
+
             const res = await injectToMember(target, targetText, {
               echoGuard: this.echoGuard,
               verifyPresence: (m) => this.#verifyPresenceForMember(m),
@@ -2729,26 +2817,38 @@ export class CarbonDonHub {
                   `**${target.alias}** 部分附件未能传到节点 ${target.nodeId}：${targetFailedNames.join('、')}`,
                 );
               }
+              const now = Date.now();
               const entry: PendingTurn = {
+                id: `q_${++this.#queueSeq}`,
                 channelId: replyTargetChannel,
                 messageId: ev.messageId,
-                stage: wasBusy ? 'queued' : 'sent',
+                stage: 'sent',
                 watching: false,
                 prompt: promptRef,
                 normalizedText: normalizeEchoText(targetText),
-                createdAt: Date.now(),
+                createdAt: now,
+                injectedAt: now,
               };
               if (wasBusy) {
-                queuedCount++;
+                if (forceCutIn) cutInCount++;
                 const q = this.#prunePendingQueue(target.id);
-                q.push(entry);
+                // 插队消息放在已激活条目之后、未发出的延迟排队条目之前
+                const firstDeferredIdx = q.findIndex((e) => e.stage === 'queued');
+                if (firstDeferredIdx >= 0) q.splice(firstDeferredIdx, 0, entry);
+                else q.push(entry);
                 this.#pendingQueue.set(target.id, q);
               } else {
-                this.#pendingQueue.set(target.id, [entry]);
+                this.#queuePaused.delete(target.id);
+                const remainingDeferred = this.#prunePendingQueue(target.id).filter(
+                  (e) => e.stage === 'queued' && e.deferredText !== undefined,
+                );
+                this.#pendingQueue.set(target.id, [entry, ...remainingDeferred]);
                 this.#setCurrentPrompt(target.id, promptRef);
                 this.liveProgress.beginTurn(target.id, {
                   active: target.notifyMode === 'verbose',
                   prompt: promptRef,
+                  queuedItems: this.#getDeferredPreviews(target.id),
+                  queuePaused: false,
                 });
                 if (target.notifyMode === 'verbose') {
                   await this.liveProgress.flush(target, this.#liveIo());
@@ -2769,7 +2869,12 @@ export class CarbonDonHub {
         }
 
         if (anyOk && !errors.length) {
-          const emoji = okCount > 0 && queuedCount === okCount ? '⏳' : '📨';
+          const emoji =
+            okCount > 0 && queuedCount === okCount
+              ? '⏳'
+              : okCount > 0 && cutInCount === okCount
+                ? '⚡'
+                : '📨';
           await this.#transport.react(replyTargetChannel, ev.messageId, emoji);
         } else if (errors.length) {
           await this.#transport.replyNotice(
@@ -2795,14 +2900,18 @@ export class CarbonDonHub {
     let postedAny = false;
     const postedIds: string[] = [];
 
-    const flushCompletedReplies = async (): Promise<void> => {
+    const flushCompletedReplies = async (drainAfter: boolean): Promise<void> => {
       if (!sawFinalReply) return;
+      this.#clearDrainTimer(member.id);
       for (const pkt of userEchoPackets) {
         const ids = await this.#transport.postAs(member, { style: pkt.style, text: pkt.text });
         postedIds.push(...ids);
         postedAny = true;
       }
       userEchoPackets = [];
+      if (!this.#queuePaused.has(member.id)) {
+        this.liveProgress.setQueuedItems(member.id, [], { paused: false });
+      }
       await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
       for (const pkt of replyPackets) {
         const ids = await this.#transport.postAs(member, {
@@ -2817,13 +2926,16 @@ export class CarbonDonHub {
       sawFinalReply = false;
       liveTouched = false;
       await this.#markPendingDone(member.id, '✅');
+      if (drainAfter && !this.#queuePaused.has(member.id) && this.#hasDeferredItem(member.id)) {
+        await this.#drainNextDeferred(member);
+      }
     };
 
     for (const entry of entries) {
       if (entry.role === 'user') {
-        // 若同一批增量日志中上一轮已出最终答复、紧接着下一条排队消息出队，先收口上一轮避免串轮
+        // 若同一批增量日志中上一轮已出最终答复、紧接着下一条消息出队，先收口上一轮避免串轮
         if (sawFinalReply) {
-          await flushCompletedReplies();
+          await flushCompletedReplies(false);
         }
         sawTerminalResolution = true;
         pendingQuestionEntry = null;
@@ -2939,7 +3051,7 @@ export class CarbonDonHub {
     }
 
     if (sawFinalReply) {
-      await flushCompletedReplies();
+      await flushCompletedReplies(true);
     } else if (liveTouched) {
       await this.liveProgress.flush(member, this.#liveIo());
     }
@@ -3049,6 +3161,276 @@ export class CarbonDonHub {
     return Boolean(this.#pendingQueue.get(memberId)?.some((e) => e.stage !== 'queued' && e.watching));
   }
 
+  getMemberQueueView(memberId: string): MemberQueueView | null {
+    const member = this.registry.findByTarget(memberId);
+    if (!member) return null;
+    return {
+      member,
+      activePrompt: this.#currentPrompt.get(member.id) ?? member.lastPrompt,
+      paused: this.#queuePaused.has(member.id),
+      items: this.#getDeferredPreviews(member.id),
+    };
+  }
+
+  async handleQueueAction(args: {
+    memberId: string;
+    action: QueueActionKind;
+    itemId?: string;
+  }): Promise<QueueActionResult> {
+    const member = this.registry.findByTarget(args.memberId);
+    if (!member) {
+      return { ok: false, notice: '这位小弟已经退场了。', view: null };
+    }
+
+    if (args.action === 'refresh') {
+      return { ok: true, notice: '', view: this.getMemberQueueView(member.id) };
+    }
+
+    return this.#serializeMemberDelivery(member.id, async () => {
+      const queue = this.#prunePendingQueue(member.id);
+
+      if (args.action === 'clear') {
+        const removed = queue.filter((e) => e.stage === 'queued' && e.deferredText !== undefined);
+        const kept = queue.filter((e) => !(e.stage === 'queued' && e.deferredText !== undefined));
+        if (kept.length) this.#pendingQueue.set(member.id, kept);
+        else this.#pendingQueue.delete(member.id);
+        this.#queuePaused.delete(member.id);
+        this.#clearDrainTimer(member.id);
+        for (const item of removed) {
+          await this.#transport.unreact?.(item.channelId, item.messageId, '⏳');
+          await this.#transport.react(item.channelId, item.messageId, '🚫');
+        }
+        await this.#syncLiveQueueView(member);
+        return {
+          ok: true,
+          notice: removed.length ? `🗑️ 已清空 ${removed.length} 条待发消息。` : '队列本来就是空的。',
+          view: this.getMemberQueueView(member.id),
+        };
+      }
+
+      if (args.action === 'cancel') {
+        const idx = queue.findIndex(
+          (e) => e.stage === 'queued' && e.deferredText !== undefined && e.id === args.itemId,
+        );
+        if (idx < 0) {
+          return {
+            ok: false,
+            notice: '这条消息已经发出或被取消了。',
+            view: this.getMemberQueueView(member.id),
+          };
+        }
+        const [removed] = queue.splice(idx, 1);
+        if (queue.length) this.#pendingQueue.set(member.id, queue);
+        else this.#pendingQueue.delete(member.id);
+        if (!this.#hasDeferredItem(member.id)) this.#queuePaused.delete(member.id);
+        if (removed) {
+          await this.#transport.unreact?.(removed.channelId, removed.messageId, '⏳');
+          await this.#transport.react(removed.channelId, removed.messageId, '🚫');
+        }
+        await this.#syncLiveQueueView(member);
+        return {
+          ok: true,
+          notice: '❌ 已取消该条待发消息。',
+          view: this.getMemberQueueView(member.id),
+        };
+      }
+
+      if (args.action === 'promote') {
+        const idx = queue.findIndex(
+          (e) => e.stage === 'queued' && e.deferredText !== undefined && e.id === args.itemId,
+        );
+        const firstDeferredIdx = queue.findIndex(
+          (e) => e.stage === 'queued' && e.deferredText !== undefined,
+        );
+        if (idx < 0 || firstDeferredIdx < 0) {
+          return {
+            ok: false,
+            notice: '这条消息已经不在待发队列里了。',
+            view: this.getMemberQueueView(member.id),
+          };
+        }
+        if (idx !== firstDeferredIdx) {
+          const [item] = queue.splice(idx, 1);
+          if (item) queue.splice(firstDeferredIdx, 0, item);
+          this.#pendingQueue.set(member.id, queue);
+        }
+        await this.#syncLiveQueueView(member);
+        return {
+          ok: true,
+          notice: '⬆️ 已置顶到队头，本轮结束后将优先发送。',
+          view: this.getMemberQueueView(member.id),
+        };
+      }
+
+      if (args.action === 'send_now') {
+        const idx = args.itemId
+          ? queue.findIndex(
+              (e) => e.stage === 'queued' && e.deferredText !== undefined && e.id === args.itemId,
+            )
+          : queue.findIndex((e) => e.stage === 'queued' && e.deferredText !== undefined);
+        if (idx < 0) {
+          return {
+            ok: false,
+            notice: '队列里没有待发消息了。',
+            view: this.getMemberQueueView(member.id),
+          };
+        }
+        const entry = queue[idx]!;
+        const textToSend = entry.deferredText!;
+        const wasBusy = this.#isMemberBusy(member.id);
+        const res = await injectToMember(member, textToSend, {
+          echoGuard: this.echoGuard,
+          verifyPresence: (m) => this.#verifyPresenceForMember(m),
+          sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(member, t, opts),
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            notice: `❌ 立即发送失败：${res.error}`,
+            view: this.getMemberQueueView(member.id),
+          };
+        }
+        this.#queuePaused.delete(member.id);
+        this.#clearDrainTimer(member.id);
+        delete entry.deferredText;
+        entry.stage = 'sent';
+        entry.injectedAt = Date.now();
+        // 移到未发出延迟条目之前
+        queue.splice(idx, 1);
+        const firstDeferredIdx = queue.findIndex(
+          (e) => e.stage === 'queued' && e.deferredText !== undefined,
+        );
+        if (firstDeferredIdx >= 0) queue.splice(firstDeferredIdx, 0, entry);
+        else queue.push(entry);
+        this.#pendingQueue.set(member.id, queue);
+
+        await this.#transport.unreact?.(entry.channelId, entry.messageId, '⏳');
+        await this.#transport.react(entry.channelId, entry.messageId, wasBusy ? '⚡' : '📨');
+
+        if (!wasBusy) {
+          this.#setCurrentPrompt(member.id, entry.prompt);
+          this.liveProgress.beginTurn(member.id, {
+            active: member.notifyMode === 'verbose' || entry.watching,
+            viaReaction: entry.watching,
+            prompt: entry.prompt,
+            queuedItems: this.#getDeferredPreviews(member.id),
+            queuePaused: false,
+          });
+          if (member.notifyMode === 'verbose' || entry.watching) {
+            await this.liveProgress.flush(member, this.#liveIo(), { force: true });
+          }
+        } else {
+          await this.#syncLiveQueueView(member);
+        }
+        return {
+          ok: true,
+          notice: wasBusy ? '⚡ 已立即插队发进终端！' : '📨 已立即发进终端开始处理！',
+          view: this.getMemberQueueView(member.id),
+        };
+      }
+
+      return { ok: false, notice: '未知队列操作。', view: this.getMemberQueueView(member.id) };
+    });
+  }
+
+  #getDeferredPreviews(memberId: string): QueuedMessagePreview[] {
+    return this.#prunePendingQueue(memberId)
+      .filter((e) => e.stage === 'queued' && e.deferredText !== undefined)
+      .map((e) => ({
+        id: e.id,
+        text: e.prompt.text,
+        channelId: e.channelId,
+        messageId: e.messageId,
+        createdAt: e.createdAt,
+      }));
+  }
+
+  #hasDeferredItem(memberId: string): boolean {
+    return this.#prunePendingQueue(memberId).some(
+      (e) => e.stage === 'queued' && e.deferredText !== undefined,
+    );
+  }
+
+  async #syncLiveQueueView(member: Member): Promise<void> {
+    const items = this.#getDeferredPreviews(member.id);
+    const paused = this.#queuePaused.has(member.id);
+    const state = this.liveProgress.setQueuedItems(member.id, items, { paused });
+    if (state && (state.active || state.cardMessageId)) {
+      await this.liveProgress.flush(member, this.#liveIo(), { force: true });
+    }
+  }
+
+  #clearDrainTimer(memberId: string): void {
+    const timer = this.#drainTimers.get(memberId);
+    if (timer) {
+      clearTimeout(timer);
+      this.#drainTimers.delete(memberId);
+    }
+  }
+
+  #scheduleDeferredDrain(member: Member, delayMs: number): void {
+    this.#clearDrainTimer(member.id);
+    const timer = setTimeout(() => {
+      this.#drainTimers.delete(member.id);
+      const latest = this.registry.get(member.id);
+      if (latest) {
+        void this.#drainNextDeferred(latest).catch((err) =>
+          log.warn('自动放行待发队列失败', { alias: latest.alias, err: String(err) }),
+        );
+      }
+    }, delayMs);
+    timer.unref?.();
+    this.#drainTimers.set(member.id, timer);
+  }
+
+  async #drainNextDeferred(member: Member): Promise<void> {
+    await this.#serializeMemberDelivery(member.id, async () => {
+      this.#clearDrainTimer(member.id);
+      if (this.#queuePaused.has(member.id) || this.#isMemberBusy(member.id)) return;
+      const queue = this.#prunePendingQueue(member.id);
+      const entry = queue.find((e) => e.stage === 'queued' && e.deferredText !== undefined);
+      if (!entry || entry.deferredText === undefined) return;
+      if (member.nodeId && !this.#cluster?.isOnline(member.nodeId)) {
+        // 远端节点离线期间保留在队列里，等节点重连后自动续发
+        return;
+      }
+
+      const res = await injectToMember(member, entry.deferredText, {
+        echoGuard: this.echoGuard,
+        verifyPresence: (m) => this.#verifyPresenceForMember(m),
+        sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(member, t, opts),
+      });
+      if (!res.ok) {
+        log.warn('自动发送排队消息失败', { alias: member.alias, error: res.error });
+        if (res.code !== 'send_failed' && res.code !== 'node_offline') {
+          await this.dismissMember(member.id, `💤 ${res.error}，自动回收`);
+        }
+        return;
+      }
+
+      delete entry.deferredText;
+      entry.stage = 'sent';
+      entry.injectedAt = Date.now();
+      await this.#transport.unreact?.(entry.channelId, entry.messageId, '⏳');
+      await this.#transport.react(entry.channelId, entry.messageId, '📨');
+
+      this.#setCurrentPrompt(member.id, entry.prompt);
+      const remaining = this.#getDeferredPreviews(member.id);
+      const activeWatch = member.notifyMode === 'verbose' || entry.watching;
+      this.liveProgress.beginTurn(member.id, {
+        active: activeWatch,
+        viaReaction: entry.watching,
+        prompt: entry.prompt,
+        queuedItems: remaining,
+        queuePaused: false,
+      });
+      if (activeWatch) {
+        await this.liveProgress.flush(member, this.#liveIo(), { force: true });
+      }
+      this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
+    });
+  }
+
   async #promotePendingToSeen(entry: PendingTurn): Promise<void> {
     const prev = entry.stage;
     if (prev === 'seen') return;
@@ -3056,6 +3438,7 @@ export class CarbonDonHub {
     await this.#transport.react(entry.channelId, entry.messageId, '👀');
     if (prev === 'sent') {
       await this.#transport.unreact?.(entry.channelId, entry.messageId, '📨');
+      await this.#transport.unreact?.(entry.channelId, entry.messageId, '⚡');
     } else if (prev === 'queued') {
       await this.#transport.unreact?.(entry.channelId, entry.messageId, '⏳');
     }
@@ -3115,6 +3498,7 @@ export class CarbonDonHub {
     for (const p of doneItems) {
       await this.#transport.react(p.channelId, p.messageId, emoji);
       await this.#transport.unreact?.(p.channelId, p.messageId, '📨');
+      await this.#transport.unreact?.(p.channelId, p.messageId, '⚡');
       await this.#transport.unreact?.(p.channelId, p.messageId, '⏳');
       await this.#transport.unreact?.(p.channelId, p.messageId, '👀');
     }

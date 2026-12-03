@@ -5,7 +5,12 @@
  *  - 开启跟踪（verbose 模式或点 👀）后只发 1 张卡片并原地 editAs 滚动刷新，取消 👀 立即停更，本轮结束定格卡片。
  */
 import type { ChatEntry } from '../providers/types.ts';
-import type { Member, OutboundMessage, OutboundReplyRef } from '../transports/types.ts';
+import type {
+  Member,
+  OutboundMessage,
+  OutboundReplyRef,
+  QueuedMessagePreview,
+} from '../transports/types.ts';
 
 export type LivePhase = 'thinking' | 'running_tool' | 'paused' | 'done' | 'error';
 
@@ -29,6 +34,10 @@ export type LiveTurnState = {
   prompt?: OutboundReplyRef;
   /** 用户刚发送 Esc / Ctrl+C 中断后标记，放行随后的切模型/思考强度操作 */
   interrupted?: boolean;
+  /** Hub 托管待发队列预览（直接嵌入实况卡片底部展示，零额外斜杠命令） */
+  queuedItems?: QueuedMessagePreview[];
+  /** 中断或报错后待发队列是否处于暂停状态 */
+  queuePaused?: boolean;
   /** 最近一次原地 editAs 时间戳（0 表示尚未编辑过，首次进展更新立即生效） */
   lastEditAt?: number;
   dirty: boolean;
@@ -97,9 +106,33 @@ export function renderLiveCard(
     }
   }
 
+  const queued = state.queuedItems ?? [];
+  let queueBlock = '';
+  if (queued.length) {
+    const qHeader = state.queuePaused
+      ? `⏸️ 待发队列已暂停（${queued.length} 条，点下方「📋 队列」放行或清空）：`
+      : `⏳ 待发队列（${queued.length} 条，本轮结束后自动发送）：`;
+    const qLines = [qHeader];
+    const shown = queued.slice(0, 5);
+    for (let i = 0; i < shown.length; i++) {
+      qLines.push(`${i + 1}. ${clip(shown[i]!.text, 68)}`);
+    }
+    if (queued.length > shown.length) {
+      qLines.push(`-# …还有 ${queued.length - shown.length} 条未展开`);
+    }
+    if (!state.queuePaused) {
+      qLines.push('-# 开头加 `!!` 可直接插队发进终端');
+    }
+    queueBlock = `\n\n──────────────────\n${qLines.join('\n')}`;
+  }
+
   let body = lines.join('\n');
-  if (body.length > MAX_BODY_CHARS) {
-    body = `-# …内容较长，仅保留最新步骤\n${body.slice(-(MAX_BODY_CHARS - 25))}`;
+  const maxStepsChars = Math.max(800, MAX_BODY_CHARS - queueBlock.length);
+  if (body.length > maxStepsChars) {
+    body = `-# …内容较长，仅保留最新步骤\n${body.slice(-(maxStepsChars - 25))}`;
+  }
+  if (queueBlock) {
+    body = `${body}${queueBlock}`;
   }
 
   const toggleHint = state.viaReaction ? '取消 👀 停止跟踪' : '/mode 可切为仅答复';
@@ -138,6 +171,7 @@ export function renderLiveCard(
   }
 
   const isRunningPhase = state.phase === 'thinking' || state.phase === 'running_tool';
+  const queuedCount = queued.length;
 
   return {
     style: 'tool',
@@ -146,7 +180,8 @@ export function renderLiveCard(
     text: body,
     footer,
     replyTo: state.prompt,
-    quickActions: isRunningPhase ? 'live_controls' : 'clear',
+    quickActions: isRunningPhase ? 'live_controls' : queuedCount > 0 ? 'queue_only' : 'clear',
+    queuedCount,
   };
 }
 
@@ -193,7 +228,13 @@ export class LiveProgressTracker {
 
   beginTurn(
     memberId: string,
-    opts: { active: boolean; viaReaction?: boolean; prompt?: OutboundReplyRef },
+    opts: {
+      active: boolean;
+      viaReaction?: boolean;
+      prompt?: OutboundReplyRef;
+      queuedItems?: QueuedMessagePreview[];
+      queuePaused?: boolean;
+    },
   ): LiveTurnState {
     const now = Date.now();
     const state: LiveTurnState = {
@@ -206,10 +247,27 @@ export class LiveProgressTracker {
       active: opts.active,
       viaReaction: opts.viaReaction ?? false,
       prompt: opts.prompt,
+      queuedItems: opts.queuedItems?.length ? [...opts.queuedItems] : undefined,
+      queuePaused: opts.queuePaused,
       lastEditAt: 0,
       dirty: opts.active,
     };
     this.#turns.set(memberId, state);
+    return state;
+  }
+
+  setQueuedItems(
+    memberId: string,
+    items: QueuedMessagePreview[],
+    opts: { paused?: boolean } = {},
+  ): LiveTurnState | undefined {
+    const state = this.#turns.get(memberId);
+    if (!state) return undefined;
+    state.queuedItems = items.length ? [...items] : undefined;
+    state.queuePaused = opts.paused ?? false;
+    if (state.active || state.cardMessageId) {
+      state.dirty = true;
+    }
     return state;
   }
 

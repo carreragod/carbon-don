@@ -31,6 +31,7 @@ import type {
   DiscoveredPane,
   Member,
   MemberKeysView,
+  MemberQueueView,
   MemberScope,
   NotifyMode,
   PaneContextPreview,
@@ -66,6 +67,8 @@ export const KEYS_MODEL_PREFIX = 'cd:keys:model:';
 export const KEYS_EFFORT_PREFIX = 'cd:keys:effort:';
 export const LIVE_ESC_PREFIX = 'cd:live:esc:';
 export const LIVE_KEYS_PREFIX = 'cd:live:keys:';
+export const LIVE_QUEUE_PREFIX = 'cd:live:queue:';
+export const QUEUE_ACT_PREFIX = 'cd:q:';
 export const ASK_FORM_PREFIX = 'cd:ask:form:';
 export const ASK_FORM_MODAL_PREFIX = 'cd:ask:fmodal:';
 export const ASK_SELECT_PREFIX = 'cd:ask:sel:';
@@ -1530,8 +1533,11 @@ export function buildQuestionPromptView(
   return { embeds: [embed], components };
 }
 
-export function buildLiveControlsRow(memberId: string): ActionRowBuilder<ButtonBuilder> {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+export function buildLiveControlsRow(
+  memberId: string,
+  queuedCount = 0,
+): ActionRowBuilder<ButtonBuilder> {
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${LIVE_ESC_PREFIX}${memberId}`)
       .setLabel('Esc 中断')
@@ -1543,6 +1549,147 @@ export function buildLiveControlsRow(memberId: string): ActionRowBuilder<ButtonB
       .setEmoji('🎮')
       .setStyle(ButtonStyle.Secondary),
   );
+  if (queuedCount > 0) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${LIVE_QUEUE_PREFIX}${memberId}`)
+        .setLabel(`队列 (${queuedCount})`)
+        .setEmoji('📋')
+        .setStyle(ButtonStyle.Primary),
+    );
+  }
+  return row;
+}
+
+export function buildLiveQueueOnlyRow(
+  memberId: string,
+  queuedCount: number,
+): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${LIVE_QUEUE_PREFIX}${memberId}`)
+      .setLabel(`队列 (${queuedCount})`)
+      .setEmoji('📋')
+      .setStyle(ButtonStyle.Primary),
+  );
+}
+
+export function buildQueuePanel(
+  view: MemberQueueView,
+  opts: { guildId?: string; notice?: string; now?: number } = {},
+): { embeds: EmbedBuilder[]; components: ActionRowBuilder<ButtonBuilder>[] } {
+  const now = opts.now ?? Date.now();
+  const { member, items, paused, activePrompt } = view;
+  const lines: string[] = [];
+
+  if (opts.notice) {
+    lines.push(opts.notice);
+    lines.push('');
+  }
+  if (activePrompt?.text) {
+    const activeClip = activePrompt.text.replace(/\s+/g, ' ').trim();
+    const shortActive = activeClip.length > 72 ? `${activeClip.slice(0, 71)}…` : activeClip;
+    lines.push(`👀 **当前处理中**：${cleanDiscordMarkdown(shortActive)}`);
+    lines.push('');
+  }
+
+  if (!items.length) {
+    lines.push('当前待发队列为空，新发送的消息会直接注入终端。');
+  } else {
+    lines.push(
+      paused
+        ? `⏸️ **队列已暂停（${items.length} 条）** — 点「⚡ 立即发 #1」放行，或点「🗑️ 清空队列」`
+        : `⏳ **排队中（${items.length} 条）** — 本轮结束后按顺序自动发送（消息开头加 \`!!\` 可直接插队）`,
+    );
+    lines.push('');
+    const shown = items.slice(0, 8);
+    for (let i = 0; i < shown.length; i++) {
+      const it = shown[i]!;
+      const waitSec = Math.max(0, Math.round((now - it.createdAt) / 1000));
+      const waitLabel = waitSec < 60 ? `${waitSec}s` : `${Math.floor(waitSec / 60)}m${waitSec % 60}s`;
+      const cleaned = cleanDiscordMarkdown(it.text).replace(/\s+/g, ' ').trim();
+      const short = cleaned.length > 72 ? `${cleaned.slice(0, 71)}…` : cleaned;
+      const jump =
+        opts.guildId && it.channelId && it.messageId
+          ? ` ([原消息](https://discord.com/channels/${opts.guildId}/${it.channelId}/${it.messageId}))`
+          : '';
+      lines.push(`**${i + 1}.** ${short}${jump} · \`已等 ${waitLabel}\``);
+    }
+    if (items.length > shown.length) {
+      lines.push(`-# …还有 ${items.length - shown.length} 条未展开`);
+    }
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(paused ? 0xf0b132 : member.roleColor || 0x58a6ff)
+    .setAuthor({
+      name: `📋 ${member.emoji} ${member.alias} · 待发队列（${items.length} 条）${paused ? ' · 已暂停' : ''}`,
+    })
+    .setDescription(lines.join('\n').slice(0, 4090));
+
+  const components: ActionRowBuilder<ButtonBuilder>[] = [];
+  if (items.length > 0) {
+    const first = items[0]!;
+    components.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${QUEUE_ACT_PREFIX}send_now:${member.id}:${first.id}`)
+          .setLabel(paused ? '立即发送 #1' : '立即插队发 #1')
+          .setEmoji('⚡')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`${QUEUE_ACT_PREFIX}clear:${member.id}`)
+          .setLabel('清空队列')
+          .setEmoji('🗑️')
+          .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+          .setCustomId(`${QUEUE_ACT_PREFIX}refresh:${member.id}`)
+          .setLabel('刷新')
+          .setEmoji('🔄')
+          .setStyle(ButtonStyle.Secondary),
+      ),
+    );
+
+    const cancelRow = new ActionRowBuilder<ButtonBuilder>();
+    for (let i = 0; i < Math.min(items.length, 4); i++) {
+      const it = items[i]!;
+      cancelRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${QUEUE_ACT_PREFIX}cancel:${member.id}:${it.id}`)
+          .setLabel(`取消 #${i + 1}`)
+          .setEmoji('❌')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
+    components.push(cancelRow);
+
+    if (items.length >= 2) {
+      const promoteRow = new ActionRowBuilder<ButtonBuilder>();
+      for (let i = 1; i < Math.min(items.length, 5); i++) {
+        const it = items[i]!;
+        promoteRow.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${QUEUE_ACT_PREFIX}promote:${member.id}:${it.id}`)
+            .setLabel(`置顶 #${i + 1}`)
+            .setEmoji('⬆️')
+            .setStyle(ButtonStyle.Secondary),
+        );
+      }
+      components.push(promoteRow);
+    }
+  } else {
+    components.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${QUEUE_ACT_PREFIX}refresh:${member.id}`)
+          .setLabel('刷新')
+          .setEmoji('🔄')
+          .setStyle(ButtonStyle.Secondary),
+      ),
+    );
+  }
+
+  return { embeds: [embed], components };
 }
 
 export function buildCustomKeyModal(memberId: string, alias: string): ModalBuilder {

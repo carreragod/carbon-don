@@ -66,6 +66,7 @@ import {
   buildKeysPanel,
   buildModePanel,
   buildPeekPanel,
+  buildQueuePanel,
   buildQuestionCustomModal,
   buildQuestionFormModal,
   buildQuestionPromptView,
@@ -86,12 +87,14 @@ import {
   KEYS_SWITCH_ID,
   LIVE_ESC_PREFIX,
   LIVE_KEYS_PREFIX,
+  LIVE_QUEUE_PREFIX,
   MODE_SET_PREFIX,
   PEEK_CLOSE_ID,
   PEEK_JOIN_PREFIX,
   PEEK_PAGE_PREFIX,
   PEEK_REFRESH_PREFIX,
   PEEK_VIEW_PREFIX,
+  QUEUE_ACT_PREFIX,
   registerGuildCommands,
   TMUX_FILTER_ID,
   TMUX_NAV_PREFIX,
@@ -996,11 +999,60 @@ export class DiscordTransport implements ChatTransport {
         waitCaptureMs: 0,
       });
       if (acked) {
+        const qView = res.ok ? this.#handlers.getMemberQueueView?.(memberId) : null;
+        const queueHint =
+          qView && qView.items.length > 0
+            ? `\n⏸️ 待发队列中还有 **${qView.items.length} 条** 已暂停，可点实况卡上的「📋 队列」放行或清空。`
+            : '';
         await interaction
           .editReply(
-            res.ok ? `⏹️ 已向 **${res.member.alias}** 发送 \`Esc\` 中断。` : `❌ ${res.error}`,
+            res.ok
+              ? `⏹️ 已向 **${res.member.alias}** 发送 \`Esc\` 中断。${queueHint}`
+              : `❌ ${res.error}`,
           )
           .catch(() => {});
+      }
+      return;
+    }
+
+    // 实况卡片底部队列入口：[📋 队列 (N)] → 弹出私密待发队列管理面板
+    if (interaction.isButton() && interaction.customId.startsWith(LIVE_QUEUE_PREFIX)) {
+      const memberId = interaction.customId.slice(LIVE_QUEUE_PREFIX.length);
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const view = this.#handlers.getMemberQueueView?.(memberId);
+        if (!view) {
+          await interaction.editReply('这位小弟已经退场了。');
+          return;
+        }
+        await interaction.editReply(buildQueuePanel(view, { guildId: this.#opts.guildId }));
+      } catch (err) {
+        log.warn('打开待发队列面板失败', String(err));
+      }
+      return;
+    }
+
+    // 私密队列面板按钮：立即插队发 / 置顶 / 取消单条 / 清空 / 刷新
+    if (interaction.isButton() && interaction.customId.startsWith(QUEUE_ACT_PREFIX)) {
+      const rest = interaction.customId.slice(QUEUE_ACT_PREFIX.length);
+      const parts = rest.split(':');
+      const action = parts[0] as 'send_now' | 'promote' | 'cancel' | 'clear' | 'refresh';
+      const memberId = parts[1] ?? '';
+      const itemId = parts[2];
+      try {
+        await interaction.deferUpdate();
+        const res = await this.#handlers.onQueueAction?.({ memberId, action, itemId });
+        if (!res) return;
+        if (!res.view) {
+          await interaction.editReply({ content: res.notice || '这位小弟已经退场了。', embeds: [], components: [] });
+          return;
+        }
+        await interaction.editReply({
+          content: '',
+          ...buildQueuePanel(res.view, { guildId: this.#opts.guildId, notice: res.notice }),
+        });
+      } catch (err) {
+        log.warn('处理队列管理操作失败', String(err));
       }
       return;
     }
