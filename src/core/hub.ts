@@ -69,6 +69,7 @@ import type {
   TmuxActionResult,
   TmuxPaneView,
   TransportHandlers,
+  UsageSnapshot,
 } from '../transports/types.ts';
 import {
   listLocalAvatarFiles,
@@ -100,6 +101,7 @@ import { MemberRegistry, sanitizeAlias } from './registry.ts';
 import { routeInboundMessage } from './router.ts';
 import { SessionIndex } from './session-index.ts';
 import { TranscriptWatcher } from './transcript-watcher.ts';
+import { parseUsageFromScreen } from './usage.ts';
 
 const log = logger('hub');
 const PENDING_STALE_MS = 15 * 60_000;
@@ -179,6 +181,8 @@ export class CarbonDonHub {
   #modelSwitchWaitMs: number;
   /** 记住每个小弟当前轮次对应的老大触发消息，用于过程卡与最终答复顶部引用 */
   #currentPrompt = new Map<string, OutboundReplyRef>();
+  /** 短期缓存各小弟终端底栏解析出的上下文与额度快照（5s TTL，避免连续发卡重复抓屏） */
+  #usageCache = new Map<string, { usage?: UsageSnapshot; at: number }>();
   /** 跟踪待老大回答的交互选择题卡片（ask_question / AskUserQuestion） */
   #pendingQuestions = new Map<
     string,
@@ -798,6 +802,28 @@ export class CarbonDonHub {
     });
   }
 
+  async #captureUsageForMember(
+    member: Member,
+    opts?: { fresh?: boolean },
+  ): Promise<UsageSnapshot | undefined> {
+    const now = Date.now();
+    const cached = this.#usageCache.get(member.id);
+    if (!opts?.fresh && cached && now - cached.at < 5_000) {
+      return cached.usage;
+    }
+    const timeout = new Promise<string>((resolve) => {
+      const t = setTimeout(() => resolve(''), 1_500);
+      t.unref?.();
+    });
+    const tail = await Promise.race([
+      this.#capturePaneForMember(member, 12).catch(() => ''),
+      timeout,
+    ]);
+    const usage = parseUsageFromScreen(tail, member.providerId);
+    this.#usageCache.set(member.id, { usage, at: Date.now() });
+    return usage;
+  }
+
   async #fetchHistoryForMember(
     member: Member,
     limit: number,
@@ -1227,6 +1253,17 @@ export class CarbonDonHub {
       listDiscoverablePanes: () => this.listDiscoverablePanes(),
       peekPaneContext: (paneId, nodeId) => this.peekPaneContext(paneId, nodeId),
       listActiveMembers: () => this.registry.list(),
+      getMembersUsageMap: async () => {
+        const members = this.registry.list();
+        const entries = await Promise.all(
+          members.map(async (m) => [m.id, await this.#captureUsageForMember(m, { fresh: true })] as const),
+        );
+        const out: Record<string, UsageSnapshot> = {};
+        for (const [id, u] of entries) {
+          if (u) out[id] = u;
+        }
+        return out;
+      },
       listClusterNodes: () => this.listClusterNodes(),
       listTmuxPanes: (nodeId) => this.listTmuxPanes(nodeId),
       tmuxNewSession: (args) => this.tmuxNewSession(args),
@@ -1996,6 +2033,7 @@ export class CarbonDonHub {
       this.#pendingQueue.delete(member.id);
       this.#queuePaused.delete(member.id);
       this.#currentPrompt.delete(member.id);
+      this.#usageCache.delete(member.id);
       this.liveProgress.clear(member.id);
       for (const [askId, q] of [...this.#pendingQuestions.entries()]) {
         if (q.memberId === member.id) this.#pendingQuestions.delete(askId);
@@ -2087,11 +2125,14 @@ export class CarbonDonHub {
     if (!member) return null;
     const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
     const modelState = await this.#inspectMemberModelState(member, screenTail);
+    const usage = parseUsageFromScreen(screenTail, member.providerId);
+    this.#usageCache.set(member.id, { usage, at: Date.now() });
     return {
       member,
       shortcuts: this.getMemberShortcuts(member),
       screenTail,
       modelState,
+      usage,
     };
   }
 
@@ -2159,6 +2200,8 @@ export class CarbonDonHub {
       waitMs > 0 ? await this.#capturePaneForMember(member, 24).catch(() => '') : '';
     const modelState =
       waitMs > 0 ? await this.#inspectMemberModelState(member, screenTail) : undefined;
+    const usage = waitMs > 0 ? parseUsageFromScreen(screenTail, member.providerId) : undefined;
+    if (waitMs > 0) this.#usageCache.set(member.id, { usage, at: Date.now() });
 
     return {
       ok: true,
@@ -2168,6 +2211,7 @@ export class CarbonDonHub {
       shortcuts,
       screenTail,
       modelState,
+      usage,
     };
   }
 
@@ -2237,6 +2281,8 @@ export class CarbonDonHub {
     }
     const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
     const modelState = await this.#inspectMemberModelState(member, screenTail);
+    const usage = parseUsageFromScreen(screenTail, member.providerId);
+    this.#usageCache.set(member.id, { usage, at: Date.now() });
     this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
     log.info('已切换小弟模型', {
       nodeId: member.nodeId,
@@ -2259,6 +2305,7 @@ export class CarbonDonHub {
         shortcuts: this.getMemberShortcuts(member),
         screenTail,
         modelState,
+        usage,
       },
     };
   }
@@ -2343,6 +2390,8 @@ export class CarbonDonHub {
     }
     const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
     const modelState = await this.#inspectMemberModelState(member, screenTail);
+    const usage = parseUsageFromScreen(screenTail, member.providerId);
+    this.#usageCache.set(member.id, { usage, at: Date.now() });
     this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
     log.info('已切换小弟思考强度', {
       nodeId: member.nodeId,
@@ -2363,6 +2412,7 @@ export class CarbonDonHub {
         shortcuts: this.getMemberShortcuts(member),
         screenTail,
         modelState,
+        usage,
       },
     };
   }
@@ -3142,11 +3192,15 @@ export class CarbonDonHub {
         this.liveProgress.setQueuedItems(member.id, [], { paused: false });
       }
       await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
+      const replyUsage = replyPackets.length
+        ? await this.#captureUsageForMember(member, { fresh: true })
+        : undefined;
       for (const pkt of replyPackets) {
         const ids = await this.#transport.postAs(member, {
           style: pkt.style,
           text: pkt.text,
           replyTo: pkt.replyTo,
+          usage: replyUsage,
         });
         postedIds.push(...ids);
         postedAny = true;

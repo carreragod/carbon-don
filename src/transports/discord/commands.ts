@@ -25,6 +25,7 @@ import {
   type MessageActionRowComponentBuilder,
 } from 'discord.js';
 import { encodePaneRef, parsePaneRef } from '../../cluster/protocol.ts';
+import { formatUsageCompact, formatUsageDetailLine } from '../../core/usage.ts';
 import type { ProviderShortcut } from '../../providers/types.ts';
 import type {
   ClusterNodeSummary,
@@ -39,6 +40,7 @@ import type {
   SwitchScopeResult,
   TmuxPaneView,
   TransportHandlers,
+  UsageSnapshot,
 } from '../types.ts';
 import type { ProviderIconMap } from './avatars.ts';
 import { cleanDiscordMarkdown } from './format.ts';
@@ -1873,6 +1875,10 @@ export function buildKeysPanel(
       headerLines.push(`-# ⚡ 思考强度：**${formatEffortLabel(modelState.currentEffort)}**`);
     }
   }
+  if (view.usage) {
+    const usageLine = formatUsageDetailLine(view.usage);
+    if (usageLine) headerLines.push(`-# ${usageLine}`);
+  }
   if (opts.statusNote) {
     headerLines.push(`-# ${opts.statusNote}`);
   }
@@ -2513,6 +2519,8 @@ export async function handleSlashCommand(
         );
         return;
       }
+      const usageMap: Record<string, UsageSnapshot> =
+        (await handlers.getMembersUsageMap?.().catch(() => ({}))) ?? {};
       const embed = new EmbedBuilder()
         .setTitle(`🎩 作战室花名册（${members.length} 位在场）`)
         .setColor(0x5865f2)
@@ -2523,7 +2531,9 @@ export async function handleSlashCommand(
               const modeTag = m.scope === 'solo' ? `单聊 <#${m.threadId}>` : `群聊 ${m.roleId ? `<@&${m.roleId}>` : `@${m.alias}`}`;
               const coord = encodePaneRef(m.paneId, m.nodeId);
               const taskPart = m.task ? ` — ${m.task}` : '';
-              return `${icon} **${m.alias}** · ${modeTag} · \`${coord}\` (\`${m.notifyMode}\`)${taskPart}`;
+              const usageStr = formatUsageCompact(usageMap[m.id]);
+              const usageLine = usageStr ? `\n  ↳ ${usageStr}` : '';
+              return `${icon} **${m.alias}** · ${modeTag} · \`${coord}\` (\`${m.notifyMode}\`)${taskPart}${usageLine}`;
             })
             .join('\n'),
         );

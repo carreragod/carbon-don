@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { MessageFlags } from 'discord.js';
+import {
+  formatUsageCompact,
+  formatUsageDetailLine,
+  parseUsageFromScreen,
+} from '../src/core/usage.ts';
 import { resolveTmuxCwd, validateTmuxName } from '../src/infra/tmux.ts';
 import { agyProvider } from '../src/providers/agy/index.ts';
 import {
@@ -892,5 +897,71 @@ describe('Discord Format', () => {
     });
     assert.ok(soloLive?.length === 1);
     assert.ok(!JSON.stringify(soloLive[0]!.toJSON()).includes('cd:scope:s:'));
+  });
+
+  it('parses agy & Claude statusline quota/context and renders compact & /keys detail lines', () => {
+    const agyScreen = [
+      '────────────────────────────────────',
+      'Orchestrator (Neon) │ ctx ███░░░░░ 32% (330k/1M) │ 5h ████████ 97% (2h33m) │ week █████░░░ 68% (5d15h)',
+    ].join('\n');
+    const agyUsage = parseUsageFromScreen(agyScreen, 'agy');
+    assert.deepEqual(agyUsage, {
+      contextUsedPct: 32,
+      contextTokens: '330k/1M',
+      fiveHour: { remainingPct: 97, resetIn: '2h33m' },
+      weekly: { remainingPct: 68, resetIn: '5d15h' },
+    });
+    assert.equal(formatUsageCompact(agyUsage), '🟢ctx 32% · 🟢5h剩97%(2h33m) · 🟢7d剩68%(5d15h)');
+    assert.match(formatUsageDetailLine(agyUsage), /📊 额度：🟢 上下文 \*\*32%\*\* \(330k\/1M\)/);
+
+    const claudeScreen =
+      '  ~/code/repo | testing ?1 | Opus 5.5/high | ctx 68% | 5h 91%/2h27m | 7d 66%/4d3h | 5h@09:20';
+    const claudeUsage = parseUsageFromScreen(claudeScreen, 'claude');
+    assert.deepEqual(claudeUsage, {
+      contextUsedPct: 32,
+      fiveHour: { remainingPct: 91, resetIn: '2h27m' },
+      weekly: { remainingPct: 66, resetIn: '4d3h' },
+    });
+
+    const claudePostCompact = '  ~/code/repo | main | Opus 5.5/high | ctx 100% | 7d 15%/3d7h';
+    const postCompactUsage = parseUsageFromScreen(claudePostCompact, 'claude');
+    assert.deepEqual(postCompactUsage, {
+      contextUsedPct: 0,
+      weekly: { remainingPct: 15, resetIn: '3d7h' },
+    });
+    assert.equal(formatUsageCompact(postCompactUsage), '🟢ctx 0% · 🔴7d剩15%(3d7h)');
+
+    assert.equal(parseUsageFromScreen('just a normal shell prompt $ ', 'agy'), undefined);
+    assert.equal(formatUsageCompact(undefined), '');
+
+    const keysPanel = buildKeysPanel(
+      {
+        member: {
+          id: 'm_k',
+          alias: '基米',
+          providerId: 'agy',
+          displayName: 'agy',
+          emoji: '🔵',
+          roleColor: 0x58a6ff,
+          scope: 'group',
+          notifyMode: 'verbose',
+          paneId: '%31',
+          panePid: 1,
+          paneTty: '/dev/pts/1',
+          paneDisplay: 'work:0.0',
+          cwd: '/tmp',
+          joinedAt: new Date().toISOString(),
+          lastActiveAt: new Date().toISOString(),
+        },
+        shortcuts: agyProvider.shortcuts ?? [],
+        screenTail: agyScreen,
+        usage: agyUsage,
+      },
+      { allMembers: [] },
+    );
+    const keysJson = JSON.stringify(keysPanel.components.map((c) => c.toJSON()));
+    assert.ok(keysJson.includes('📊 额度：'));
+    assert.ok(keysJson.includes('330k/1M'));
+    assert.ok(keysJson.includes('97%'));
   });
 });

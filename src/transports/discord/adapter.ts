@@ -1254,6 +1254,7 @@ export class DiscordTransport implements ChatTransport {
               shortcuts: res.shortcuts,
               screenTail: res.screenTail,
               modelState: res.modelState,
+              usage: res.usage,
             },
             {
               allMembers: members,

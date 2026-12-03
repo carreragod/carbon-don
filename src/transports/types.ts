@@ -100,6 +100,24 @@ export type QueueActionResult = {
   view: MemberQueueView | null;
 };
 
+export type UsageWindowSnapshot = {
+  /** 剩余百分比 0..100 */
+  remainingPct: number;
+  /** 重置倒计时（如 '2h33m'、'5d15h'） */
+  resetIn?: string;
+};
+
+export type UsageSnapshot = {
+  /** 上下文已用百分比 0..100（统一口径：已用%，越高越接近上限） */
+  contextUsedPct?: number;
+  /** 可选上下文 token 展示（如 '330k/1M'） */
+  contextTokens?: string;
+  /** 5 小时窗口额度 */
+  fiveHour?: UsageWindowSnapshot;
+  /** 7 天 / 周窗口额度 */
+  weekly?: UsageWindowSnapshot;
+};
+
 export type SwitchScopeResult =
   | {
       ok: true;
@@ -130,6 +148,8 @@ export type OutboundMessage = {
   questionPrompt?: QuestionPromptPayload;
   /** 支持一次随消息发送最多 10 个图片/文件附件 */
   files?: OutboundFile[];
+  /** 可选：本轮回复结束时采到的上下文与额度快照（供卡片 Footer 紧凑展示） */
+  usage?: UsageSnapshot;
 };
 
 export type InboundAttachment = {
@@ -194,6 +214,7 @@ export type MemberKeysView = {
   shortcuts: readonly ProviderShortcut[];
   screenTail: string;
   modelState?: ModelStateSnapshot;
+  usage?: UsageSnapshot;
 };
 
 export type SendKeyResult =
@@ -205,6 +226,7 @@ export type SendKeyResult =
       shortcuts: readonly ProviderShortcut[];
       screenTail: string;
       modelState?: ModelStateSnapshot;
+      usage?: UsageSnapshot;
     }
   | { ok: false; error: string };
 
@@ -305,6 +327,8 @@ export type TransportHandlers = {
   listDiscoverablePanes(): Promise<DiscoveredPane[]>;
   peekPaneContext(paneId: string, nodeId?: string): Promise<PaneContextPreview | null>;
   listActiveMembers(): Member[];
+  /** 可选：并发采集所有在场小弟的上下文与额度快照（供 /crew 总览展示） */
+  getMembersUsageMap?(): Promise<Record<string, UsageSnapshot>>;
   listClusterNodes?(): ClusterNodeSummary[];
   listTmuxPanes?(nodeId?: string): Promise<TmuxPaneView[]>;
   tmuxNewSession?(args: {

@@ -12,6 +12,7 @@ import {
   type Webhook,
 } from 'discord.js';
 import { isImageFile } from '../../core/media.ts';
+import { formatUsageCompact } from '../../core/usage.ts';
 import { logger } from '../../infra/logger.ts';
 import type { Member, OutboundMessage, OutboundReplyRef, OutboundStyle } from '../types.ts';
 import type { ProviderIconMap } from './avatars.ts';
@@ -118,10 +119,13 @@ function buildStyledEmbed(
       ...(style !== 'user_echo' && opts.providerIconUrl ? { iconURL: opts.providerIconUrl } : {}),
     });
   } else if (opts.isLast && style !== 'tool') {
+    const usageStr = style !== 'user_echo' ? formatUsageCompact(msg.usage) : '';
     const baseFooter =
       style === 'user_echo'
         ? `终端同步 → ${member.emoji} ${member.alias}`
-        : `${member.alias} (${member.displayName}) · ${member.paneDisplay}`;
+        : usageStr
+          ? `${member.alias} (${member.displayName}) · ${usageStr}`
+          : `${member.alias} (${member.displayName}) · ${member.paneDisplay}`;
     embed.setFooter({
       text: opts.pageTag ? `${baseFooter} · ${opts.pageTag}` : baseFooter,
       ...(style !== 'user_echo' && opts.providerIconUrl ? { iconURL: opts.providerIconUrl } : {}),
