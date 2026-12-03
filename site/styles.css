@@ -1695,104 +1695,401 @@ li code,
   max-width: 100%;
 }
 
-/* CLUSTER ARCHITECTURE */
-.arch-diagram {
-  display: grid;
-  grid-template-columns: 1fr auto 1.15fr auto 1.15fr;
-  gap: 12px;
-  align-items: center;
-  margin-bottom: 26px;
+/* CLUSTER INTERACTIVE TOPOLOGY GRAPH */
+.topo-stage {
+  background: rgba(8, 13, 24, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 18px;
+  padding: 16px;
+  margin-bottom: 24px;
+  box-shadow: var(--shadow), 0 0 46px rgba(34, 211, 238, 0.06);
 }
 
-.arch-node {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 20px;
-}
-
-.arch-hub {
-  border-color: var(--border-gold);
-  box-shadow: 0 0 36px rgba(245, 189, 88, 0.09);
-}
-
-.arch-worker {
-  border-color: var(--border-cyan);
-}
-
-.arch-badge {
-  display: inline-block;
-  font-family: var(--font-hud);
-  font-size: 0.7rem;
-  letter-spacing: 0.05em;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: rgba(148, 163, 184, 0.14);
-  color: var(--text-muted);
-  margin-bottom: 10px;
-}
-
-.gold-badge { background: var(--gold-soft); color: var(--gold); }
-.cyan-badge { background: var(--cyan-soft); color: var(--cyan); }
-
-.arch-node h3 {
-  margin: 0 0 6px;
-  font-size: 1.02rem;
-}
-
-.arch-node p {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 0.86rem;
-}
-
-.arch-chips {
+.topo-toolbar {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 12px;
-}
-
-.arch-chips span {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--border);
-  color: #cbd5e1;
-}
-
-.arch-conduit {
-  display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 4px;
-  width: 112px;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
 }
 
-.arch-conduit svg {
+.topo-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.leg-line {
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  border-top: 2px solid var(--cyan);
+}
+
+.leg-line.dashed {
+  border-top: 2px dashed var(--gold);
+}
+
+.leg-line.dotted {
+  border-top: 2px dotted #94a3b8;
+}
+
+.topo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.topo-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.topo-ctrl-btn:hover {
+  border-color: var(--border-gold);
+  color: var(--gold);
+}
+
+.topo-ctrl-btn[aria-pressed='true'] {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.topo-ctrl-btn.primary {
+  background: rgba(34, 211, 238, 0.12);
+  border-color: rgba(34, 211, 238, 0.4);
+  color: #a5f3fc;
+}
+
+.topo-ctrl-btn.primary:hover {
+  background: rgba(34, 211, 238, 0.22);
+}
+
+.topo-svg-wrap {
   width: 100%;
-  height: 22px;
+  overflow-x: auto;
+  border-radius: 12px;
+  background: radial-gradient(circle at 38% 50%, rgba(16, 26, 48, 0.7), rgba(5, 8, 15, 0.94));
+  border: 1px solid rgba(148, 163, 184, 0.1);
 }
 
-.energy-line {
-  animation: energyFlow 1.8s linear infinite;
+.topo-svg {
+  display: block;
+  width: 100%;
+  min-width: 720px;
+  height: auto;
 }
 
-.energy-cyan {
-  animation-delay: -0.9s;
+.topo-zone-label {
+  font-family: var(--font-hud);
+  font-size: 10.5px;
+  fill: rgba(34, 211, 238, 0.78);
+  letter-spacing: 0.08em;
 }
 
-@keyframes energyFlow {
-  from { stroke-dashoffset: 120; }
+.topo-edge {
+  transition: opacity 0.2s ease;
+}
+
+.edge-base {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.26);
+  stroke-width: 2;
+}
+
+.edge-base.edge-local {
+  stroke-dasharray: 3 5;
+}
+
+.edge-flow {
+  fill: none;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-dasharray: 18 110;
+  animation: topoFlow 2.2s linear infinite;
+}
+
+.flow-gold {
+  stroke: var(--gold);
+}
+
+.flow-cyan {
+  stroke: var(--cyan);
+  animation-delay: -0.7s;
+}
+
+@keyframes topoFlow {
+  from { stroke-dashoffset: 128; }
   to { stroke-dashoffset: 0; }
 }
 
-.arch-label {
-  font-size: 0.68rem;
-  color: var(--text-dim);
-  white-space: nowrap;
+.topo-stage.dispatching .edge-flow {
+  stroke: var(--gold);
+  stroke-width: 3.4;
+  animation-duration: 0.65s;
+}
+
+.topo-edge.dimmed {
+  opacity: 0.28;
+}
+
+.topo-edge.highlighted .edge-base {
+  stroke: rgba(245, 189, 88, 0.65);
+  stroke-width: 2.5;
+}
+
+.topo-edge.highlighted .edge-flow {
+  stroke: var(--gold);
+  stroke-width: 3.2;
+}
+
+/* Lid-Closed Protected State on mbp */
+.topo-stage.mbp-sleeping [data-edge='hub-mbp'] .edge-base {
+  stroke: rgba(245, 189, 88, 0.68);
+  stroke-dasharray: 7 6;
+}
+
+.topo-stage.mbp-sleeping [data-edge='hub-mbp'] .edge-flow {
+  display: none;
+}
+
+.topo-stage.mbp-sleeping #topoNodeMbp .node-box {
+  stroke: rgba(245, 189, 88, 0.72);
+  stroke-dasharray: 6 4;
+}
+
+.topo-stage.mbp-sleeping #mbpStatusDot {
+  fill: transparent;
+  stroke: var(--gold);
+  stroke-width: 2;
+}
+
+.topo-stage.mbp-sleeping #mbpStatusTag {
+  fill: var(--gold);
+}
+
+.topo-stage.mbp-sleeping [data-leaf-owner='mbp'] {
+  opacity: 0.52;
+}
+
+.edge-pill {
+  fill: #070b14;
+  stroke: rgba(148, 163, 184, 0.24);
+  stroke-width: 1;
+}
+
+.edge-text {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  fill: #cbd5e1;
+}
+
+.edge-leaf {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.3);
+  stroke-width: 1.4;
+}
+
+.topo-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.node-box {
+  fill: #0c1324;
+  stroke: rgba(148, 163, 184, 0.3);
+  stroke-width: 1.4;
+  transition: stroke 0.18s ease, fill 0.18s ease;
+}
+
+.node-box.node-discord {
+  stroke: rgba(88, 101, 242, 0.62);
+}
+
+.node-box.node-hub {
+  fill: #101930;
+  stroke: url(#topoHubBorder);
+  stroke-width: 2.2;
+}
+
+.node-box.node-worker {
+  stroke: rgba(34, 211, 238, 0.45);
+}
+
+.topo-node:hover .node-box,
+.topo-node.selected .node-box,
+.topo-node:focus-visible .node-box {
+  fill: #15213d;
+  stroke: var(--gold);
+  stroke-width: 2.4;
+}
+
+.dot-online { fill: var(--green); }
+.dot-blurple { fill: var(--dc-blurple); }
+
+.node-kicker {
+  font-family: var(--font-hud);
+  font-size: 9.5px;
+  fill: #94a3b8;
+  letter-spacing: 0.06em;
+}
+
+.node-kicker.gold { fill: var(--gold); }
+.node-kicker.cyan { fill: var(--cyan); }
+
+.node-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  fill: #f8fafc;
+}
+
+.node-title.sm {
+  font-size: 14.5px;
+}
+
+.node-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  fill: #cbd5e1;
+}
+
+.node-meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  fill: #7f8ea8;
+}
+
+.node-chip-bg {
+  fill: rgba(245, 189, 88, 0.12);
+  stroke: rgba(245, 189, 88, 0.35);
+  stroke-width: 1;
+}
+
+.node-chip-text {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  fill: #fde68a;
+}
+
+.leaf-box {
+  fill: rgba(11, 16, 29, 0.92);
+  stroke: rgba(148, 163, 184, 0.25);
+  stroke-width: 1;
+}
+
+.leaf-text {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  fill: #dbeafe;
+}
+
+/* Topology Inspector Footer */
+.topo-inspector {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.topo-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.topo-pill {
+  min-height: 36px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(11, 16, 29, 0.85);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.topo-pill:hover {
+  color: var(--text);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.topo-pill.active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.topo-detail {
+  background: rgba(6, 9, 18, 0.9);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 13px 15px;
+}
+
+.topo-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 5px;
+}
+
+.topo-detail-head strong {
+  font-size: 0.98rem;
+  color: #f8fafc;
+}
+
+.topo-det-badge {
+  font-size: 0.7rem;
+  color: var(--gold);
+  background: var(--gold-soft);
+  border: 1px solid rgba(245, 189, 88, 0.34);
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.topo-det-lat {
+  margin-left: auto;
+  font-size: 0.74rem;
+  color: var(--cyan);
+}
+
+.topo-detail-desc {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--text-muted);
 }
 
 .cluster-pillars {
@@ -2077,7 +2374,7 @@ li code,
   .pulse-dot,
   .don-reticle,
   .conduit-pulse,
-  .energy-line,
+  .edge-flow,
   .dc-view {
     animation: none !important;
   }

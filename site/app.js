@@ -95,11 +95,12 @@
       'cluster.title': '单包双角色，一台主控统管全部开发机',
       'cluster.sub':
         '只有主控台持有 Discord Bot Token；MacBook、Mac mini、远端 Linux / GPU 机跑极简 Node 节点，合盖离线保护不丢频道，开盖秒级重连。',
-      'cluster.n1': '私人服务器 · #warroom + 💬 单聊 + Slash 面板',
-      'cluster.n2Title': '主控台（Linux / macOS）',
-      'cluster.n2': '持有唯一 Bot Token · 路由 / 状态 / 附件桥接',
-      'cluster.n3Title': '多台工作节点（免 Token）',
-      'cluster.n3': 'MacBook / Mac mini / 云服务器 · 不加载 discord.js',
+      'topo.legOnline': '在线 HMAC-WS',
+      'topo.legSleep': '合盖离线保护',
+      'topo.legLocal': '本机直连 tmux',
+      'topo.btnLid': '模拟 mbp 合盖',
+      'topo.btnLidWake': '模拟 mbp 开盖重连',
+      'topo.btnPulse': '派发跨机指令',
       'cluster.p1Title': '零公网暴露',
       'cluster.p1Desc': '集群 WS 绑定 Tailscale 内网 IP，握手全程 HMAC-SHA256 签名校验。',
       'cluster.p2Title': '合盖离线保护',
@@ -215,11 +216,12 @@
       'cluster.title': 'One package, two roles, every machine under one roof',
       'cluster.sub':
         'Only the Hub holds the Discord Bot Token. MacBooks, Mac minis, and GPU servers run tokenless worker nodes with lid-close protection and instant reconnect.',
-      'cluster.n1': 'Private server · #warroom + 💬 Solo + Slash panels',
-      'cluster.n2Title': 'Main Hub (Linux / macOS)',
-      'cluster.n2': 'Holds sole Bot Token · Routing / State / Media bridge',
-      'cluster.n3Title': 'Worker Nodes (Tokenless)',
-      'cluster.n3': 'MacBook / Mac mini / Cloud boxes · Never loads discord.js',
+      'topo.legOnline': 'Online HMAC-WS',
+      'topo.legSleep': 'Lid-Closed Protected',
+      'topo.legLocal': 'Local tmux Socket',
+      'topo.btnLid': 'Simulate mbp Lid Close',
+      'topo.btnLidWake': 'Wake & Reconnect mbp',
+      'topo.btnPulse': 'Dispatch Cluster Pulse',
       'cluster.p1Title': 'Zero Public Exposure',
       'cluster.p1Desc': 'Bind cluster WS to your Tailscale IP with HMAC-SHA256 authenticated handshakes.',
       'cluster.p2Title': 'Lid-Close Protection',
@@ -419,6 +421,145 @@
       });
     });
   }
+
+  // Interactive Multi-Node Cluster Topology
+  const TOPO_NODES = {
+    discord: {
+      name: 'Discord Warroom',
+      badge: 'COMMAND SURFACE // MOBILE & DESKTOP',
+      lat: 'Gateway + REST (295ms)',
+      zh: '你的私人 Discord 服务器：承载 #warroom 群聊大厅、💬 单聊独立频道、/agents /keys /mode /tmux 面板与原生 Modal 提问表单。',
+      en: 'Your private Discord server hosting #warroom lobby, dedicated solo channels, /agents /keys /mode /tmux panels, and native question modals.',
+    },
+    hub: {
+      name: 'ffl-hub (Main Hub)',
+      badge: 'DAEMON // SOLE BOT TOKEN',
+      lat: 'ws://100.68.x.x:7391',
+      zh: '集群唯一持有 Discord Bot Token 的主控台，负责消息路由、Application Webhook 拟人化、跨机附件中转与 Tailscale HMAC-WS 集群监听。',
+      en: 'The single Hub holding your Discord Bot Token — manages routing, Application Webhook personas, cross-node media bridging, and HMAC-WS cluster listeners.',
+    },
+    local: {
+      name: 'Local Native tmux (ffl)',
+      badge: 'DIRECT // 22 HARNESSES',
+      lat: '127.0.0.1:7390 · Hook + JSONL',
+      zh: '主控台本机运行中的 22 个原生 Claude Code & agy 会话，通过本机 Hook 与增量 JSONL 游标零延迟双向同步。',
+      en: '22 live native Claude Code & agy harnesses on the Hub host, synchronized via local hooks and incremental JSONL cursors.',
+    },
+    mbp: {
+      name: 'mbp (MacBook Pro · darwin)',
+      badge: 'WORKER NODE // ZERO BOT TOKEN',
+      lat: '18ms · Tailscale Direct',
+      zh: '轻量碳基节点（carbon-don node），无需 Discord Token，不加载 discord.js；通过 launchd 开机自启，托管 4 个原生 tmux 会话。',
+      en: 'Lightweight carbon-don node on macOS (launchd) — zero Discord token, never loads discord.js, bridging 4 live native tmux harnesses.',
+      zhSleep: '【合盖离线保护生效中】节点断连后主 Hub 自动保留 mbp 已入群成员与 #🩵-mbp-nas 单聊频道不误删；开盖后 1 秒内自动重连恢复。',
+      enSleep: '[LID-CLOSED PROTECTED] Hub preserves joined mbp members and #🩵-mbp-nas solo channel while offline; auto-reconnects within 1s on wake.',
+    },
+    mini: {
+      name: 'mac-mini (Home Server · darwin)',
+      badge: 'WORKER NODE // ZERO BOT TOKEN',
+      lat: '12ms · Tailscale LAN',
+      zh: '常驻家里的 Mac mini 编译/测试机，跑 carbon-don node（launchd 自启），手机可随时用 /tmux 在上面开新窗口跑构建。',
+      en: 'Always-on Mac mini build box running tokenless carbon-don node via launchd — spawn remote tmux windows or run builds from your phone.',
+    },
+    gpu: {
+      name: 'gpu-box (Linux · RTX 4090)',
+      badge: 'WORKER NODE // ZERO BOT TOKEN',
+      lat: '24ms · Tailscale Direct',
+      zh: '远端 Linux 算力节点（systemd --user 自启），通过 HMAC-SHA256 WS 接入主 Hub，支持跨机截屏、附件落盘与长任务静音监控。',
+      en: 'Remote Linux GPU host managed by systemd --user over HMAC-SHA256 WS — supports remote screen capture, media transfer, and quiet monitoring.',
+    },
+  };
+
+  let selectedTopoNode = 'hub';
+  let mbpSleeping = false;
+  const topoStage = document.getElementById('topoStage');
+
+  function renderTopoSelection(nodeId) {
+    if (!TOPO_NODES[nodeId]) return;
+    selectedTopoNode = nodeId;
+    document.querySelectorAll('.topo-node').forEach((n) => {
+      n.classList.toggle('selected', n.getAttribute('data-topo-node') === nodeId);
+    });
+    document.querySelectorAll('.topo-pill').forEach((p) => {
+      p.classList.toggle('active', p.getAttribute('data-topo-pick') === nodeId);
+    });
+    document.querySelectorAll('.topo-edge').forEach((e) => {
+      const nodes = (e.getAttribute('data-nodes') || '').split(' ');
+      const connected = nodes.includes(nodeId);
+      e.classList.toggle('highlighted', connected);
+      e.classList.toggle('dimmed', !connected);
+    });
+
+    const info = TOPO_NODES[nodeId];
+    const detName = document.getElementById('topoDetName');
+    const detBadge = document.getElementById('topoDetBadge');
+    const detLat = document.getElementById('topoDetLat');
+    const detDesc = document.getElementById('topoDetDesc');
+    if (detName) detName.textContent = info.name;
+    if (detBadge) {
+      detBadge.textContent =
+        nodeId === 'mbp' && mbpSleeping ? 'PROTECTED // LID CLOSED' : info.badge;
+    }
+    if (detLat) {
+      detLat.textContent = nodeId === 'mbp' && mbpSleeping ? 'OFFLINE · AUTO-RECONNECT' : info.lat;
+    }
+    if (detDesc) {
+      if (nodeId === 'mbp' && mbpSleeping) {
+        detDesc.textContent = currentLang === 'en' ? info.enSleep : info.zhSleep;
+      } else {
+        detDesc.textContent = currentLang === 'en' ? info.en : info.zh;
+      }
+    }
+  }
+
+  document.querySelectorAll('.topo-node').forEach((n) => {
+    const id = n.getAttribute('data-topo-node');
+    n.addEventListener('click', () => renderTopoSelection(id));
+    n.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        renderTopoSelection(id);
+      }
+    });
+  });
+
+  document.querySelectorAll('.topo-pill').forEach((p) => {
+    p.addEventListener('click', () => renderTopoSelection(p.getAttribute('data-topo-pick')));
+  });
+
+  const topoLidBtn = document.getElementById('topoLidBtn');
+  topoLidBtn?.addEventListener('click', () => {
+    mbpSleeping = !mbpSleeping;
+    topoStage?.classList.toggle('mbp-sleeping', mbpSleeping);
+    topoLidBtn.setAttribute('aria-pressed', String(mbpSleeping));
+    const span = topoLidBtn.querySelector('span');
+    if (span) {
+      const key = mbpSleeping ? 'topo.btnLidWake' : 'topo.btnLid';
+      span.setAttribute('data-i18n', key);
+      span.textContent = I18N[currentLang][key];
+    }
+    const mbpTag = document.getElementById('mbpStatusTag');
+    const mbpEdge = document.getElementById('mbpEdgeLabel');
+    if (mbpTag) mbpTag.textContent = mbpSleeping ? 'PROTECTED · SLEEPING' : 'ONLINE · NO TOKEN';
+    if (mbpEdge) mbpEdge.textContent = mbpSleeping ? 'LID CLOSED' : '18ms · WS';
+    renderTopoSelection('mbp');
+  });
+
+  document.getElementById('topoPulseBtn')?.addEventListener('click', () => {
+    renderTopoSelection('hub');
+    if (!prefersReducedMotion) {
+      topoStage?.classList.remove('dispatching');
+      void topoStage?.offsetWidth;
+      topoStage?.classList.add('dispatching');
+      setTimeout(() => topoStage?.classList.remove('dispatching'), 1400);
+    }
+  });
+
+  document.getElementById('langToggle')?.addEventListener('click', () => {
+    renderTopoSelection(selectedTopoNode);
+  });
+
+  renderTopoSelection('hub');
 
   // Quick Start Tabs
   document.querySelectorAll('.qtab').forEach((tab) => {
