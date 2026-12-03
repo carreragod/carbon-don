@@ -31,12 +31,13 @@ jobs:
       - name: Assemble static site
         run: |
           rm -rf _site
-          mkdir -p _site/assets
+          mkdir -p _site/assets/boss-avatars
           cp -r site/* _site/
           cp assets/warroom-icon.jpg _site/assets/
+          cp assets/boss-avatars/boss-blackcat-cigar.png _site/assets/boss-avatars/
           cp -r assets/avatars assets/providers _site/assets/
           touch _site/.nojekyll
-          ls -la _site _site/assets
+          ls -la _site _site/assets _site/assets/boss-avatars
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

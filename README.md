@@ -8,6 +8,7 @@
 
 ## 核心特性
 
+- **100% 原生 Harness 直连（Native Harness）**：不重写 Agent 循环、不走无头 API 套壳，直接桥接 `tmux` 里运行中的真实 **Claude Code** / **`agy`** 交互 TUI。完整保留原生 MCP、Skills、Subagents、Hooks、`/model`、`/effort` 与 `AskUserQuestion`，直接复用本机订阅额度零额外 API 费用；桌面 tmux 与手机 Discord 共享同一活体会话，随时无缝接力。
 - **群聊大厅（`#warroom`）**：多个 Agent 以各自独立头像、颜色与 `@Role` 在同一频道发言，Reply 或 `@小弟` 直接精准注入对应 tmux pane，零多 Bot 池维护成本。
 - **独立单聊频道（`💬 单聊`）**：点 `+ 单聊` 或执行 `carbon-don join --solo`，自动在侧栏 `💬 单聊` 分组下创建独立文字频道（退场自动清理；若未开「管理频道」权限自动无感降级为子区）。
 - **多机集群（单包双角色）**：一台主控台跑 `carbon-don daemon`（连接 Discord），其余 macOS / Linux 机器跑轻量 `carbon-don node`（**无需 Discord Bot Token**），通过 Tailscale 内网 HMAC 鉴权 WebSocket 实时汇聚；支持笔记本合盖离线保护与开盖自动重连。

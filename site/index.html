@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>carbon-don — One carbon boss, a crew of silicon agents.</title>
+    <title>carbon-don — Native Harness Discord Warroom for Claude Code &amp; agy</title>
     <meta
       name="description"
-      content="把运行在单台或多台机器 tmux 里的编码 Agent（Claude Code / agy）统一接入私人 Discord 作战室，随时随地手机远程指挥、监工、热切模型、传图和操控 tmux。"
+      content="不魔改、不套壳、不烧额外 API：直接把单台或多台机器 tmux 里运行中的原生 Claude Code / agy Harness 接入私人 Discord 作战室，手机桌面无缝接力。"
     />
     <meta property="og:title" content="carbon-don — One carbon boss, a crew of silicon agents." />
     <meta
       property="og:description"
-      content="Multi-machine Discord warroom for tmux coding agents (Claude Code & agy). One Bot, unlimited silicon crew."
+      content="100% Native Harness Discord Warroom for tmux coding agents (Claude Code & agy). Zero API wrapper, multi-machine Tailscale cluster."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://fingergohappy.github.io/carbon-don/" />
@@ -21,45 +21,51 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;900&family=Space+Grotesk:wght@500;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700;900&family=Share+Tech+Mono&family=Space+Grotesk:wght@500;700&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <div class="bg-circuit" aria-hidden="true"></div>
-    <div class="bg-glow bg-glow-cyan" aria-hidden="true"></div>
-    <div class="bg-glow bg-glow-gold" aria-hidden="true"></div>
-    <div class="bg-glow bg-glow-coral" aria-hidden="true"></div>
+    <!-- Ambient Cyber-Circuit Canvas + HUD Scanline + Blooms -->
+    <canvas id="circuitCanvas" class="bg-canvas" aria-hidden="true"></canvas>
+    <div class="bg-scanlines" aria-hidden="true"></div>
+    <div class="bg-bloom bg-bloom-cyan" aria-hidden="true"></div>
+    <div class="bg-bloom bg-bloom-gold" aria-hidden="true"></div>
+    <div class="bg-bloom bg-bloom-coral" aria-hidden="true"></div>
 
-    <!-- Top Navigation -->
+    <!-- Tactical HUD Sticky Navbar -->
     <header class="nav">
       <div class="container nav-inner">
         <a href="#" class="brand" aria-label="carbon-don home">
           <img src="./assets/warroom-icon.jpg" alt="carbon-don crest" class="brand-icon" />
           <span class="brand-name">carbon-don</span>
-          <span class="brand-tag">v0.1</span>
+          <span class="hud-chip"><span class="hud-dot"></span>NATIVE HARNESS</span>
         </a>
 
         <nav class="nav-links" aria-label="Primary">
-          <a href="#demo" data-i18n="nav.demo">交互演示</a>
-          <a href="#features" data-i18n="nav.features">核心特性</a>
-          <a href="#cluster" data-i18n="nav.cluster">集群架构</a>
+          <a href="#harness" data-i18n="nav.harness">原生 Harness</a>
+          <a href="#features" data-i18n="nav.features">核心能力</a>
+          <a href="#crew" data-i18n="nav.crew">黑帮小弟</a>
+          <a href="#cluster" data-i18n="nav.cluster">多机集群</a>
           <a href="#quickstart" data-i18n="nav.quickstart">快速上手</a>
         </nav>
 
         <div class="nav-actions">
           <button type="button" class="btn-lang" id="langToggle" aria-label="Switch language">
-            <span class="lang-dot"></span>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+            </svg>
             <span id="langLabel">EN</span>
           </button>
           <a
             href="https://github.com/fingergohappy/carbon-don"
             target="_blank"
             rel="noopener noreferrer"
-            class="btn btn-ghost btn-sm"
+            class="btn btn-hud btn-sm"
           >
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
               <path
                 d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
               />
@@ -71,42 +77,70 @@
     </header>
 
     <main>
-      <!-- Hero + Interactive Discord Warroom -->
+      <!-- HERO SECTION -->
       <section class="hero" id="demo">
         <div class="container hero-grid">
+          <!-- Left: Editorial + Don Medallion + Install -->
           <div class="hero-copy">
-            <div class="eyebrow">
+            <div class="hud-telemetry">
               <span class="pulse-dot"></span>
-              <span data-i18n="hero.eyebrow">开源 · MIT · 支持 Claude Code &amp; agy</span>
+              <span class="hud-mono" data-i18n="hero.telemetry">SYS // NATIVE HARNESS · ZERO API WRAPPER · MIT</span>
             </div>
 
-            <h1 class="hero-title">
-              <span class="hero-en">One carbon boss,<br /><span class="gold">a crew of silicon agents.</span></span>
-            </h1>
+            <div class="hero-title-row">
+              <h1 class="hero-title">
+                <span class="glitch-word" data-text="One carbon boss,">One carbon boss,</span><br />
+                <span class="gold-text">a crew of silicon agents.</span>
+              </h1>
+
+              <!-- Smoking Black Cat Godfather Medallion -->
+              <button type="button" class="don-medallion" id="donMedallion" aria-label="Carbon Don Mascot" title="Click to ping the crew">
+                <svg class="don-reticle" viewBox="0 0 120 120" aria-hidden="true">
+                  <circle cx="60" cy="60" r="56" stroke="url(#goldRing)" stroke-width="1.2" stroke-dasharray="10 6 3 6" fill="none" />
+                  <circle cx="60" cy="60" r="49" stroke="rgba(34,211,238,0.45)" stroke-width="1" stroke-dasharray="3 9" fill="none" />
+                  <defs>
+                    <linearGradient id="goldRing" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#f7d086" />
+                      <stop offset="50%" stop-color="#22d3ee" />
+                      <stop offset="100%" stop-color="#ff6b57" />
+                    </linearGradient>
+                  </defs>
+                </svg>
+                <img src="./assets/boss-avatars/boss-blackcat-cigar.png" alt="The Carbon Don" class="don-avatar" />
+                <span class="don-tag">THE DON</span>
+              </button>
+            </div>
+
+            <div class="harness-callout">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5" />
+                <line x1="12" y1="19" x2="20" y2="19" />
+              </svg>
+              <span data-i18n="hero.harnessCallout">
+                <strong>原生 Harness 直连</strong> — 不重写 Agent、不走 API 套壳，100% 保留 Claude Code &amp; agy 原生 TUI、MCP、Skills、Subagents 与订阅额度。
+              </span>
+            </div>
 
             <p class="hero-sub" data-i18n="hero.sub">
-              把运行在单台或多台机器 <code>tmux</code> 里的编码 Agent（Claude Code / agy）统一接入你的私人 Discord 作战室。手机随时指挥、监工、热切模型与思考强度、收发截图、跨机操控 tmux —— 只需一个 Bot，零多 Bot 维护成本。
+              把运行在单台或多台机器 <code>tmux</code> 里的活体编码 Agent 接入你的私人 Discord 作战室。出门用手机指挥监工、热切模型、批复提问、收发截图，回到桌前继续在原终端无缝接力。
             </p>
 
             <div class="hero-cta">
-              <a href="#quickstart" class="btn btn-primary" data-i18n="hero.ctaStart">3 分钟快速部署</a>
-              <a
-                href="https://github.com/fingergohappy/carbon-don"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="btn btn-secondary"
-                data-i18n="hero.ctaGithub"
-              >
-                查看源码
+              <a href="#quickstart" class="btn btn-gold" data-i18n="hero.ctaStart">
+                <span>3 分钟部署作战室</span>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                  <polyline points="12 5 19 12 12 19" />
+                </svg>
               </a>
+              <a href="#harness" class="btn btn-cyan" data-i18n="hero.ctaHarness">为什么选原生 Harness</a>
               <a
                 href="https://github.com/fingergohappy/carbon-don/releases"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="btn btn-ghost"
-                data-i18n="hero.ctaRelease"
+                class="btn btn-hud"
               >
-                Releases
+                <span>v0.1.1 / Nightly</span>
               </a>
             </div>
 
@@ -115,12 +149,7 @@
               <code class="install-cmd" id="heroInstallCmd"
                 >npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.1/carbon-don-0.1.1.tgz</code
               >
-              <button
-                type="button"
-                class="btn-copy"
-                data-copy-target="heroInstallCmd"
-                data-i18n="common.copy"
-              >
+              <button type="button" class="btn-copy" data-copy-target="heroInstallCmd" data-i18n="common.copy">
                 复制
               </button>
             </div>
@@ -131,34 +160,47 @@
                 <span>Claude Code</span>
               </span>
               <span class="eco-pill">
-                <img src="./assets/providers/agy.png" alt="agy" class="eco-icon" />
+                <img src="./assets/providers/agy.png" alt="agy CLI" class="eco-icon" />
                 <span>agy CLI</span>
               </span>
-              <span class="eco-pill"><span>tmux</span></span>
-              <span class="eco-pill"><span>Discord</span></span>
+              <span class="eco-pill"><span>tmux Native</span></span>
+              <span class="eco-pill"><span>Discord V2</span></span>
               <span class="eco-pill"><span>Tailscale WS</span></span>
             </div>
           </div>
 
-          <!-- Interactive Discord Warroom Preview -->
-          <div class="warroom-shell" aria-label="Interactive Discord Warroom Preview">
-            <div class="warroom-tabs" role="tablist">
-              <button type="button" class="wtab active" role="tab" aria-selected="true" data-view="warroom">
-                <span># warroom</span>
-              </button>
-              <button type="button" class="wtab" role="tab" aria-selected="false" data-view="solo">
-                <span data-i18n="demo.tabSolo">💬 单聊频道</span>
-              </button>
-              <button type="button" class="wtab" role="tab" aria-selected="false" data-view="agents">
-                <span>/agents</span>
-              </button>
-              <button type="button" class="wtab" role="tab" aria-selected="false" data-view="keys">
-                <span>/keys</span>
+          <!-- Right: Interactive Dual-Link Live Simulator (Discord Warroom ⇄ Native tmux Harness) -->
+          <div class="sim-shell hud-frame" aria-label="Interactive Discord Warroom and Native Harness Simulator">
+            <span class="corner tl" aria-hidden="true"></span>
+            <span class="corner tr" aria-hidden="true"></span>
+            <span class="corner bl" aria-hidden="true"></span>
+            <span class="corner br" aria-hidden="true"></span>
+
+            <div class="sim-topbar">
+              <div class="warroom-tabs" role="tablist">
+                <button type="button" class="wtab active" role="tab" aria-selected="true" data-view="warroom">
+                  # warroom
+                </button>
+                <button type="button" class="wtab" role="tab" aria-selected="false" data-view="solo" data-i18n="demo.tabSolo">
+                  单聊 + /mode
+                </button>
+                <button type="button" class="wtab" role="tab" aria-selected="false" data-view="agents">
+                  /agents
+                </button>
+                <button type="button" class="wtab" role="tab" aria-selected="false" data-view="keys">
+                  /keys
+                </button>
+              </div>
+              <button type="button" class="btn-replay" id="replaySyncBtn" title="Replay live sync pulse">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <polygon points="5 3 19 12 5 21 5 3" />
+                </svg>
+                <span data-i18n="demo.replay">重放同步</span>
               </button>
             </div>
 
+            <!-- Discord Warroom Window -->
             <div class="discord-frame">
-              <!-- Server Rail -->
               <aside class="dc-rail" aria-hidden="true">
                 <div class="dc-guild active">
                   <img src="./assets/warroom-icon.jpg" alt="" />
@@ -167,7 +209,6 @@
                 <div class="dc-rail-dot"></div>
               </aside>
 
-              <!-- Channel Sidebar -->
               <aside class="dc-sidebar">
                 <div class="dc-guild-name">Carbon Don</div>
                 <div class="dc-cat" data-i18n="demo.catLobby">文字频道</div>
@@ -184,16 +225,14 @@
                 <button type="button" class="dc-ch" data-view-jump="keys">
                   <span class="dc-hash">#</span> 🟠-修代理
                 </button>
-
                 <div class="dc-sidebar-foot">
                   <span class="status-online"></span>
-                  <span>ffl · mbp online</span>
+                  <span>ffl · mbp · 26 panes</span>
                 </div>
               </aside>
 
-              <!-- Main Chat Stage -->
               <div class="dc-stage">
-                <!-- View 1: #warroom Group Lobby -->
+                <!-- View 1: #warroom -->
                 <div class="dc-view active" data-panel="warroom">
                   <div class="dc-header">
                     <span class="dc-hash">#</span>
@@ -202,7 +241,7 @@
                   </div>
                   <div class="dc-feed">
                     <div class="dc-msg">
-                      <img src="./assets/avatars/07-flatcap-gold.png" alt="Boss" class="dc-avatar" />
+                      <img src="./assets/boss-avatars/boss-blackcat-cigar.png" alt="Carbon Boss" class="dc-avatar" />
                       <div class="dc-body">
                         <div class="dc-meta">
                           <span class="dc-author boss">Carbon Boss</span>
@@ -210,7 +249,7 @@
                         </div>
                         <p class="dc-text">
                           <span class="dc-mention cyan">@基米</span>
-                          <span data-i18n="demo.msg1">帮我看下 CI 为什么挂了，顺便把单测补上</span>
+                          <span data-i18n="demo.msg1">用原生 MCP 查下线上日志，修完直接跑全量测试</span>
                         </p>
                       </div>
                     </div>
@@ -224,12 +263,12 @@
                           <span class="dc-time">18:24</span>
                         </div>
                         <div class="dc-embed embed-cyan">
-                          <div class="dc-embed-title" data-i18n="demo.liveTitle">⚡ 正在处理 · 2/2 工具完成</div>
+                          <div class="dc-embed-title" data-i18n="demo.liveTitle">⚡ 正在处理 · Native MCP + 2 工具完成</div>
                           <div class="dc-embed-desc mono">
-                            ✔ gh run view 4694872 --log-failed<br />
-                            ✔ node --test test/hub-e2e.test.ts
+                            ✔ mcp::sentry.search_issues()<br />
+                            ✔ node --test 'test/**/*.test.ts' (70/70 pass)
                           </div>
-                          <div class="dc-embed-foot">agy · ffl · %31 · /mode 可切仅答复</div>
+                          <div class="dc-embed-foot">agy native harness · ffl · %31</div>
                         </div>
                       </div>
                     </div>
@@ -243,18 +282,18 @@
                           <span class="dc-time">18:25</span>
                         </div>
                         <div class="dc-embed embed-coral">
-                          <div class="dc-embed-title" data-i18n="demo.replyTitle">✅ 已完成重构并跑通 70/70 测试</div>
+                          <div class="dc-embed-title" data-i18n="demo.replyTitle">✅ 桌面终端续聊已自动镜像（EchoGuard 零重复）</div>
                           <div class="dc-embed-desc" data-i18n="demo.replyBody">
-                            已合并集群心跳看门狗与附件上限校验，准备随时推送。
+                            原生 Claude Code 子代理已完成代码审查，PR 已就绪。
                           </div>
-                          <div class="dc-embed-foot">Claude Code · mbp · %12</div>
+                          <div class="dc-embed-foot">Claude Code native · mbp · %12</div>
                         </div>
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <!-- View 2: Solo Channel -->
+                <!-- View 2: Solo + /mode -->
                 <div class="dc-view" data-panel="solo">
                   <div class="dc-header">
                     <span class="dc-hash">#</span>
@@ -272,7 +311,7 @@
                         <div class="dc-embed embed-green">
                           <div class="dc-embed-title" data-i18n="demo.soloJoinTitle">🟢 专属单聊已就绪 · 自动回放最近 2 轮</div>
                           <div class="dc-embed-desc" data-i18n="demo.soloJoinBody">
-                            直接打字即注入远端 mbp 终端；发 <code>/mode</code> 切过程/答复/静音；发 <code>/end</code> 或「结束」一键收工清频道。
+                            直接打字注入远端 mbp 原生终端；<code>/mode</code> 秒弹 3 档列表；<code>/end</code> 或「结束」收工清频道。
                           </div>
                         </div>
                       </div>
@@ -281,7 +320,7 @@
                     <div class="dc-slash-preview">
                       <div class="dc-slash-head">
                         <span class="mono">/mode</span>
-                        <span class="dc-chip-req">level</span>
+                        <span class="dc-chip-req">level *</span>
                       </div>
                       <div class="dc-slash-choices">
                         <div class="dc-choice active">
@@ -301,7 +340,7 @@
                   </div>
                 </div>
 
-                <!-- View 3: /agents Cluster Panel -->
+                <!-- View 3: /agents -->
                 <div class="dc-view" data-panel="agents">
                   <div class="dc-header">
                     <span class="dc-hash">/</span>
@@ -310,11 +349,11 @@
                   </div>
                   <div class="dc-feed">
                     <div class="dc-v2-card">
-                      <div class="dc-v2-head" data-i18n="demo.agentsHead">🛰️ 集群运行中的 Agent（26 个）</div>
+                      <div class="dc-v2-head" data-i18n="demo.agentsHead">🛰️ 集群运行中的原生 Harness（26 个）</div>
                       <div class="dc-btn-row">
                         <span class="dc-btn primary">全部 (26)</span>
-                        <span class="dc-btn">🖥️ ffl (22)</span>
-                        <span class="dc-btn">💻 mbp (4)</span>
+                        <span class="dc-btn">ffl (22)</span>
+                        <span class="dc-btn">mbp (4)</span>
                       </div>
                       <div class="dc-v2-item">
                         <div>
@@ -326,8 +365,8 @@
                           <div class="dc-v2-path mono">~/code/ibnk-api</div>
                         </div>
                         <div class="dc-btn-row compact">
-                          <span class="dc-btn">👁️ 查看</span>
-                          <span class="dc-btn danger">🚪 退下</span>
+                          <span class="dc-btn">查看</span>
+                          <span class="dc-btn danger">退下</span>
                         </div>
                       </div>
                       <div class="dc-v2-item">
@@ -339,7 +378,7 @@
                           <div class="dc-v2-path mono">~/work/infra-workflow</div>
                         </div>
                         <div class="dc-btn-row compact">
-                          <span class="dc-btn">👁️ 查看</span>
+                          <span class="dc-btn">查看</span>
                           <span class="dc-btn primary">+ 群聊</span>
                           <span class="dc-btn success">+ 单聊</span>
                         </div>
@@ -348,18 +387,18 @@
                   </div>
                 </div>
 
-                <!-- View 4: /keys Remote & Ask Modal -->
+                <!-- View 4: /keys -->
                 <div class="dc-view" data-panel="keys">
                   <div class="dc-header">
                     <span class="dc-hash">/</span>
                     <strong>keys</strong>
-                    <span class="dc-topic" data-i18n="demo.keysTopic">热切模型 · 思考强度 · 快捷键 · 交互提问</span>
+                    <span class="dc-topic" data-i18n="demo.keysTopic">热切原生模型 · 思考强度 · 快捷键 · 表单</span>
                   </div>
                   <div class="dc-feed">
                     <div class="dc-v2-card">
                       <div class="dc-v2-head">🎛️ 遥控器 · 🔵 基米 (%31)</div>
                       <div class="dc-select-mock">
-                        <span>🧠 Gemini 4 Neon (XHigh)</span>
+                        <span>Gemini 4 Neon (XHigh)</span>
                         <span>▾</span>
                       </div>
                       <div class="dc-btn-row">
@@ -377,12 +416,12 @@
                     </div>
 
                     <div class="dc-embed embed-gold">
-                      <div class="dc-embed-title" data-i18n="demo.askTitle">❓ 小弟发起交互提问（原生 Modal 表单）</div>
+                      <div class="dc-embed-title" data-i18n="demo.askTitle">❓ 原生 AskUserQuestion → Discord Modal</div>
                       <div class="dc-embed-desc" data-i18n="demo.askDesc">
-                        手机端零延迟一次性选完多道单选/多选题，自动 Esc 关闭终端弹窗并精准注入答案。
+                        手机端零延迟一次性选完所有单选/多选题，自动发送 Esc 关闭终端弹窗并精准注入答案。
                       </div>
                       <div class="dc-btn-row compact" style="margin-top: 8px">
-                        <span class="dc-btn primary" data-i18n="demo.askBtn">📝 打开表单作答</span>
+                        <span class="dc-btn primary" data-i18n="demo.askBtn">打开表单作答</span>
                         <span class="dc-btn" data-i18n="demo.askSkip">跳过</span>
                       </div>
                     </div>
@@ -390,177 +429,447 @@
                 </div>
               </div>
             </div>
+
+            <!-- Live Sync Conduit + Native tmux Harness Bar -->
+            <div class="conduit-strip" id="syncConduit">
+              <div class="conduit-track">
+                <span class="conduit-pulse"></span>
+              </div>
+              <span class="conduit-badge mono" id="conduitLabel">HMAC-WS ⇄ tmux %31 · SYNCED</span>
+            </div>
+
+            <div class="tmux-bar" aria-live="polite">
+              <div class="tmux-head">
+                <span class="tmux-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="tmux-title mono" id="tmuxTitle">tmux · ffl · wechat:don (%31) — Native agy TUI</span>
+                <span class="tmux-status mono">NATIVE HARNESS</span>
+              </div>
+              <div class="tmux-screen mono" id="tmuxScreen">
+                <div class="tmux-line"><span class="t-gold">&gt;</span> 用原生 MCP 查下线上日志，修完直接跑全量测试</div>
+                <div class="tmux-line t-cyan">● mcp::sentry.search_issues() → 1 issue · patched · 70/70 pass</div>
+                <div class="tmux-statusline">Gemini 4 Neon (XHigh) │ MCP: 4 active │ Skills: 12 │ Hook → Discord</div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Built-in 12 Silicon Crew Avatars -->
-      <section class="crew-section" aria-label="Built-in Silicon Crew Avatars">
+      <!-- FLAGSHIP SECTION: 100% NATIVE HARNESS VS API WRAPPERS -->
+      <section class="section harness-section" id="harness">
         <div class="container">
-          <div class="crew-head">
-            <span class="section-kicker" data-i18n="crew.kicker">12 款内置赛博黑帮头像 · 自动同步 Discord CDN</span>
-            <p class="crew-desc" data-i18n="crew.desc">
-              每个入群的小弟自动分配不重复的专属头像、彩色左边框与 @Role 徽章，也支持放入 <code>~/.config/carbon-don/avatars/</code> 自定义。
+          <div class="section-header">
+            <span class="section-kicker" data-i18n="harness.kicker">CORE ARCHITECTURE // 100% NATIVE HARNESS</span>
+            <h2 class="section-title" data-i18n="harness.title">不重写 Agent，不走 API 套壳 —— 直接接管你的原生 Harness</h2>
+            <p class="section-sub" data-i18n="harness.sub">
+              市面上大多数聊天机器人都在重写简陋的 Agent 循环或调无头 API，把你精心调教的本地环境全扔了。carbon-don 直接桥接 tmux 里正在运行的真实 Claude Code &amp; agy。
             </p>
           </div>
-          <div class="crew-grid">
-            <figure class="crew-item" style="--ring: #38d6f5">
-              <img src="./assets/avatars/01-fedora-cyan.png" alt="Fedora Cyan" loading="lazy" />
-              <figcaption>Fedora Cyan</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #f59e0b">
-              <img src="./assets/avatars/02-hood-amber.png" alt="Hood Amber" loading="lazy" />
-              <figcaption>Hood Amber</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #10b981">
-              <img src="./assets/avatars/03-beret-emerald.png" alt="Beret Emerald" loading="lazy" />
-              <figcaption>Beret Emerald</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #a855f7">
-              <img src="./assets/avatars/04-oni-violet.png" alt="Oni Violet" loading="lazy" />
-              <figcaption>Oni Violet</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #f43f5e">
-              <img src="./assets/avatars/05-shades-rose.png" alt="Shades Rose" loading="lazy" />
-              <figcaption>Shades Rose</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #14b8a6">
-              <img src="./assets/avatars/06-respirator-teal.png" alt="Respirator Teal" loading="lazy" />
-              <figcaption>Respirator Teal</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #eab308">
-              <img src="./assets/avatars/07-flatcap-gold.png" alt="Flatcap Gold" loading="lazy" />
-              <figcaption>Flatcap Gold</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #ef4444">
-              <img src="./assets/avatars/08-helmet-crimson.png" alt="Helmet Crimson" loading="lazy" />
-              <figcaption>Helmet Crimson</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #6366f1">
-              <img src="./assets/avatars/09-consigliere-indigo.png" alt="Consigliere" loading="lazy" />
-              <figcaption>Consigliere</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #84cc16">
-              <img src="./assets/avatars/10-headphones-lime.png" alt="Headphones Lime" loading="lazy" />
-              <figcaption>Headphones Lime</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #38bdf8">
-              <img src="./assets/avatars/11-goggles-ice.png" alt="Goggles Ice" loading="lazy" />
-              <figcaption>Goggles Ice</figcaption>
-            </figure>
-            <figure class="crew-item" style="--ring: #e879f9">
-              <img src="./assets/avatars/12-phantom-magenta.png" alt="Phantom Magenta" loading="lazy" />
-              <figcaption>Phantom Magenta</figcaption>
-            </figure>
+
+          <div class="vs-grid">
+            <!-- Left: Other Bots / API Wrappers -->
+            <article class="vs-card vs-other">
+              <div class="vs-head">
+                <span class="vs-tag bad">HEADLESS / API WRAPPER BOTS</span>
+                <h3 data-i18n="harness.badTitle">传统套壳 Bot / 自建 Agent 循环</h3>
+              </div>
+              <ul class="vs-list">
+                <li>
+                  <svg class="ic-x" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                  <span data-i18n="harness.bad1">丢掉原生 Claude Code / agy 交互 TUI，只能用阉割版对话循环</span>
+                </li>
+                <li>
+                  <svg class="ic-x" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                  <span data-i18n="harness.bad2">本地配好的 MCP、Skills、Subagents、Hooks、权限策略全失效</span>
+                </li>
+                <li>
+                  <svg class="ic-x" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                  <span data-i18n="harness.bad3">必须填 API Key 按 Token 烧钱，无法复用 Pro / Max / CLI 订阅额度</span>
+                </li>
+                <li>
+                  <svg class="ic-x" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                  <span data-i18n="harness.bad4">手机聊天与电脑终端彻底割裂，回到工位无法接手同一个上下文</span>
+                </li>
+              </ul>
+            </article>
+
+            <!-- VS Center Badge -->
+            <div class="vs-divider" aria-hidden="true">
+              <span>VS</span>
+            </div>
+
+            <!-- Right: carbon-don Native Harness -->
+            <article class="vs-card vs-native spotlight-card">
+              <span class="corner tl" aria-hidden="true"></span>
+              <span class="corner tr" aria-hidden="true"></span>
+              <span class="corner bl" aria-hidden="true"></span>
+              <span class="corner br" aria-hidden="true"></span>
+              <div class="vs-head">
+                <span class="vs-tag good">CARBON-DON // 100% NATIVE HARNESS</span>
+                <h3 data-i18n="harness.goodTitle">直接桥接真实 tmux 原生 Harness</h3>
+              </div>
+              <ul class="vs-list">
+                <li>
+                  <svg class="ic-check" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                  <span data-i18n="harness.good1">原汁原味运行官方 Claude Code &amp; agy TUI，上游升级自动享受全部新能力</span>
+                </li>
+                <li>
+                  <svg class="ic-check" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                  <span data-i18n="harness.good2">100% 保留原生 MCP、Skills、Subagents、Hooks、<code>/model</code>、<code>/effort</code> 与 <code>AskUserQuestion</code></span>
+                </li>
+                <li>
+                  <svg class="ic-check" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                  <span data-i18n="harness.good3">零额外 API 费用：直接跑在你本机已登录的订阅账号与多套 <code>~/.claude-*</code> 配置上</span>
+                </li>
+                <li>
+                  <svg class="ic-check" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                  <span data-i18n="harness.good4">桌面 tmux ⇄ 手机 Discord 共享同一活体会话，离开工位切手机、回来继续敲键盘，EchoGuard 零重复</span>
+                </li>
+              </ul>
+            </article>
+          </div>
+
+          <div class="harness-pills">
+            <div class="h-pill">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M7 9l3 3-3 3M13 15h4" />
+              </svg>
+              <span data-i18n="harness.p1">零重写运行时</span>
+            </div>
+            <div class="h-pill">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+              </svg>
+              <span data-i18n="harness.p2">零额外 API 账单</span>
+            </div>
+            <div class="h-pill">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                <polyline points="2 17 12 22 22 17" />
+                <polyline points="2 12 12 17 22 12" />
+              </svg>
+              <span data-i18n="harness.p3">全原生 MCP &amp; Skills</span>
+            </div>
+            <div class="h-pill">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <polyline points="17 1 21 5 17 9" />
+                <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                <polyline points="7 23 3 19 7 15" />
+                <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+              </svg>
+              <span data-i18n="harness.p4">桌面 ⇄ 手机无缝接力</span>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Core Capabilities Bento Grid -->
+      <!-- ASYMMETRIC CYBER-BENTO CAPABILITIES -->
       <section class="section" id="features">
         <div class="container">
           <div class="section-header">
-            <span class="section-kicker" data-i18n="feat.kicker">核心能力</span>
+            <span class="section-kicker" data-i18n="feat.kicker">CAPABILITIES // TACTICAL BENTO</span>
             <h2 class="section-title" data-i18n="feat.title">为真实多 Agent 开发工作流打造</h2>
             <p class="section-sub" data-i18n="feat.sub">
-              不折腾多个 Discord Bot，不装一堆胶水插件，一台手机管完所有开发机的 tmux 编码助手。
+              不折腾多个 Discord Bot，不装胶水插件，一台手机指挥所有开发机的原生编码助手。
             </p>
           </div>
 
           <div class="bento-grid">
-            <article class="bento-card">
-              <div class="bento-icon cyan">🎭</div>
-              <h3 data-i18n="feat.c1Title">单 Bot 群聊大厅（#warroom）</h3>
+            <!-- Tile 1 (Span 2, Featured Gold) -->
+            <article class="bento-card bento-span-2 bento-gold spotlight-card">
+              <div class="bento-top">
+                <div class="bento-icon gold">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <polyline points="4 17 10 11 4 5" />
+                    <line x1="12" y1="19" x2="20" y2="19" />
+                  </svg>
+                </div>
+                <span class="bento-tag gold">FLAGSHIP</span>
+              </div>
+              <h3 data-i18n="feat.c1Title">100% 原生 Harness · 桌面手机实时双工</h3>
               <p data-i18n="feat.c1Desc">
-                基于 Application Webhook 拟人化多角色：每个 Agent 拥有独立头像、边框色与 <code>@Role</code>。直接 Reply 或 <code>@小弟</code> 精准注入对应 tmux pane，绝不串线误发。
+                通过原生 Hook + 增量 JSONL 游标 + tmux 稳定主键 <code>%pane_id</code> 双向同步，完整保留 Claude Code 与 agy 的原生推理体验。离开电脑切手机，回到工位直接敲终端，EchoGuard 自动去重。
               </p>
+              <div class="bento-chips">
+                <span>Native TUI</span>
+                <span>Native MCP</span>
+                <span>Native Skills</span>
+                <span>Subagents</span>
+                <span>Multi ~/.claude-*</span>
+                <span>EchoGuard</span>
+              </div>
             </article>
 
-            <article class="bento-card">
-              <div class="bento-icon gold">💬</div>
-              <h3 data-i18n="feat.c2Title">独立单聊频道 · 回放 · /mode · /end</h3>
+            <!-- Tile 2 (Span 1) -->
+            <article class="bento-card spotlight-card">
+              <div class="bento-top">
+                <div class="bento-icon cyan">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                    <circle cx="9" cy="7" r="4" />
+                    <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+                  </svg>
+                </div>
+                <span class="bento-tag">#warroom</span>
+              </div>
+              <h3 data-i18n="feat.c2Title">单 Bot 群聊大厅</h3>
               <p data-i18n="feat.c2Desc">
-                一键在侧栏 <code>💬 单聊</code> 建专属频道，入群自动回放最近 1–2 轮历史上下文；<code>/mode</code> 立刻弹三档下拉（过程 / 答复 / 静音），<code>/end</code> 或发「结束」秒退场并清理频道。
+                基于 Application Webhook 拟人化多角色：独立头像、左边框色与 <code>@Role</code>。Reply 或 <code>@小弟</code> 精准路由到对应 pane，零多 Bot 维护成本。
               </p>
             </article>
 
-            <article class="bento-card">
-              <div class="bento-icon coral">🎛️</div>
-              <h3 data-i18n="feat.c3Title">手机全功能遥控（/agents · /keys · /tmux）</h3>
+            <!-- Tile 3 (Span 1) -->
+            <article class="bento-card spotlight-card">
+              <div class="bento-top">
+                <div class="bento-icon coral">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                  </svg>
+                </div>
+                <span class="bento-tag">/mode · /end</span>
+              </div>
+              <h3 data-i18n="feat.c3Title">独立单聊频道</h3>
               <p data-i18n="feat.c3Desc">
-                无需连 SSH：按机器 + session 筛选全部 Agent、预览对话上下文、热切模型与思考强度、发 <code>Esc</code>/<code>Ctrl+C</code>，还能跨机远程新建/关闭 tmux 会话与实时看屏。
+                侧栏独立文字频道，入群自动回放最近 1–2 轮历史；<code>/mode</code> 立刻弹三档列表（过程 / 答复 / 静音），<code>/end</code> 或发「结束」收工清频道。
               </p>
             </article>
 
-            <article class="bento-card">
-              <div class="bento-icon purple">🖼️</div>
-              <h3 data-i18n="feat.c4Title">原生交互表单 &amp; 双向传图</h3>
+            <!-- Tile 4 (Span 2, Featured Cyan + Interactive Tactile Keycaps!) -->
+            <article class="bento-card bento-span-2 bento-cyan spotlight-card">
+              <div class="bento-top">
+                <div class="bento-icon cyan">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <rect x="2" y="4" width="20" height="16" rx="2" />
+                    <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10" />
+                  </svg>
+                </div>
+                <span class="bento-tag cyan">INTERACTIVE</span>
+              </div>
+              <h3 data-i18n="feat.c4Title">手机全功能遥控（/agents · /keys · /tmux）</h3>
               <p data-i18n="feat.c4Desc">
-                <code>ask_question</code> / <code>AskUserQuestion</code> 自动转为 Discord 原生 Modal 表单一次提交；Discord 发图自动跨机落盘注入路径，终端 <code>carbon-don send</code> 直接发回。
+                无需连 SSH：按机器 + session 筛选全部 Agent、热切原生模型与思考强度，远程新建/关闭 tmux 会话。试着按下面任意快捷键体验：
               </p>
+              <div class="keycap-deck">
+                <button type="button" class="keycap keycap-danger" data-key-demo="Escape → 中断当前生成">Esc</button>
+                <button type="button" class="keycap" data-key-demo="M-m → 唤起模型切换">Alt+M</button>
+                <button type="button" class="keycap" data-key-demo="BTab → 切换 Plan / Auto 模式">Shift+Tab</button>
+                <button type="button" class="keycap keycap-danger" data-key-demo="C-c → 强制终止前台命令">Ctrl+C</button>
+                <span class="keycap-toast mono" id="keycapToast" data-i18n="feat.keyHint">← 点按键试发 tmux 信号</span>
+              </div>
             </article>
 
-            <article class="bento-card">
-              <div class="bento-icon emerald">⚡</div>
-              <h3 data-i18n="feat.c5Title">全内置 tmux 引擎，零第三方 Skill</h3>
+            <!-- Tile 5 (Span 1) -->
+            <article class="bento-card spotlight-card">
+              <div class="bento-top">
+                <div class="bento-icon purple">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <circle cx="8.5" cy="8.5" r="1.5" />
+                    <polyline points="21 15 16 10 5 21" />
+                  </svg>
+                </div>
+                <span class="bento-tag">MODAL &amp; MEDIA</span>
+              </div>
+              <h3 data-i18n="feat.c5Title">原生 Modal 表单 &amp; 双向传图</h3>
               <p data-i18n="feat.c5Desc">
-                以稳定主键 <code>%pane_id</code> 通信，原生支持多套 <code>~/.claude-*</code> 配置自动发现与 PID 会话反查。仅内置 1 个自动软链的自身 Skill，装完即可口头喊小弟进退群。
+                <code>AskUserQuestion</code> 转为 Discord 原生弹窗一次选完提交；发图自动跨机落盘注入路径，终端 <code>carbon-don send</code> 直接传回。
               </p>
             </article>
 
-            <article class="bento-card">
-              <div class="bento-icon sky">🛡️</div>
-              <h3 data-i18n="feat.c6Title">跨平台开机自启 &amp; 工业级稳态</h3>
+            <!-- Tile 6 (Span 1) -->
+            <article class="bento-card spotlight-card">
+              <div class="bento-top">
+                <div class="bento-icon emerald">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+                  </svg>
+                </div>
+                <span class="bento-tag">ZERO SKILLS</span>
+              </div>
+              <h3 data-i18n="feat.c6Title">内置 tmux 引擎，零第三方 Skill</h3>
               <p data-i18n="feat.c6Desc">
-                一行 <code>carbon-don setup --autostart</code> 托管 Linux <code>systemd --user</code> 与 macOS <code>launchd</code>；自带心跳看门狗、原子状态落盘、代理隔离与孤儿资源自动回收。
+                全部 tmux 通信与多目录 PID 会话反查内置在项目中，只需装 <code>carbon-don</code> 一个包即可开箱运行。
+              </p>
+            </article>
+
+            <!-- Tile 7 (Span 1) -->
+            <article class="bento-card spotlight-card">
+              <div class="bento-top">
+                <div class="bento-icon sky">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  </svg>
+                </div>
+                <span class="bento-tag">PRODUCTION</span>
+              </div>
+              <h3 data-i18n="feat.c7Title">开机自启 &amp; 工业级稳态</h3>
+              <p data-i18n="feat.c7Desc">
+                一行 <code>setup --autostart</code> 托管 Linux <code>systemd --user</code> 与 macOS <code>launchd</code>；自带心跳看门狗、原子落盘与孤儿资源回收。
               </p>
             </article>
           </div>
         </div>
       </section>
 
-      <!-- Multi-Machine Cluster Architecture -->
-      <section class="section section-alt" id="cluster">
+      <!-- HOLOGRAPHIC SILICON CREW SHOWCASE -->
+      <section class="section section-alt crew-section" id="crew">
         <div class="container">
           <div class="section-header">
-            <span class="section-kicker" data-i18n="cluster.kicker">多机集群架构</span>
-            <h2 class="section-title" data-i18n="cluster.title">单包双角色，Tailscale 内网直连</h2>
+            <span class="section-kicker" data-i18n="crew.kicker">THE SILICON SYNDICATE // 12 BUILT-IN PORTRAITS</span>
+            <h2 class="section-title" data-i18n="crew.title">一位碳基教父，十二位赛博硅基打手</h2>
+            <p class="section-sub" data-i18n="crew.desc">
+              每个入群小弟自动分配不重复的赛博黑帮头像与彩色徽章，自动托管到 Discord CDN；也可把自定义图片丢进 <code>~/.config/carbon-don/avatars/</code>。点击任意角色查看档案：
+            </p>
+          </div>
+
+          <!-- Selected Crew Dossier Bar -->
+          <div class="dossier-bar hud-frame" id="dossierBar">
+            <img src="./assets/boss-avatars/boss-blackcat-cigar.png" alt="Selected member" class="dossier-thumb" id="dossierImg" />
+            <div class="dossier-info">
+              <div class="dossier-name-row">
+                <strong id="dossierName">THE CARBON DON</strong>
+                <span class="dossier-role mono" id="dossierRole">BOSS // WARROOM COMMANDER</span>
+              </div>
+              <p class="dossier-quote" id="dossierQuote" data-i18n="crew.donQuote">
+                「我只发号施令，剩下交给 tmux 里的硅基兄弟们。」
+              </p>
+            </div>
+            <div class="dossier-stat mono">CDN SYNC · 12/12</div>
+          </div>
+
+          <div class="crew-grid">
+            <button type="button" class="crew-card holo-card" style="--ring: #38d6f5" data-crew-name="Fedora Cyan" data-crew-role="RECON // AGY SPECIALIST" data-crew-img="./assets/avatars/01-fedora-cyan.png" data-crew-quote="「追踪 CI 红灯与深层堆栈，三步定位根因。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/01-fedora-cyan.png" alt="Fedora Cyan" loading="lazy" />
+              <span>Fedora Cyan</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #f59e0b" data-crew-name="Hood Amber" data-crew-role="REFACTOR // CLAUDE OPS" data-crew-img="./assets/avatars/02-hood-amber.png" data-crew-quote="「专治祖传屎山与并发竞态，改完必跑全量单测。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/02-hood-amber.png" alt="Hood Amber" loading="lazy" />
+              <span>Hood Amber</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #10b981" data-crew-name="Beret Emerald" data-crew-role="VERIFY // E2E GUARD" data-crew-img="./assets/avatars/03-beret-emerald.png" data-crew-quote="「没有绿灯不准合并，不靠猜只看真实输出。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/03-beret-emerald.png" alt="Beret Emerald" loading="lazy" />
+              <span>Beret Emerald</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #a855f7" data-crew-name="Oni Violet" data-crew-role="ARCHITECT // DEEP PLAN" data-crew-img="./assets/avatars/04-oni-violet.png" data-crew-quote="「高思考强度拆解复杂系统，先出方案再动刀。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/04-oni-violet.png" alt="Oni Violet" loading="lazy" />
+              <span>Oni Violet</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #f43f5e" data-crew-name="Shades Rose" data-crew-role="FRONTEND // PIXEL CRAFT" data-crew-img="./assets/avatars/05-shades-rose.png" data-crew-quote="「截张图丢进 Discord，像素级还原交互动效。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/05-shades-rose.png" alt="Shades Rose" loading="lazy" />
+              <span>Shades Rose</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #14b8a6" data-crew-name="Respirator Teal" data-crew-role="INFRA // CLUSTER NODE" data-crew-img="./assets/avatars/06-respirator-teal.png" data-crew-quote="「常驻远端 GPU 与 Mac mini，合盖离线也稳如磐石。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/06-respirator-teal.png" alt="Respirator Teal" loading="lazy" />
+              <span>Respirator Teal</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #eab308" data-crew-name="Flatcap Gold" data-crew-role="CAPO // LANE LEAD" data-crew-img="./assets/avatars/07-flatcap-gold.png" data-crew-quote="「开多条并行车道派活收口，老大只需拍板。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/07-flatcap-gold.png" alt="Flatcap Gold" loading="lazy" />
+              <span>Flatcap Gold</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #ef4444" data-crew-name="Helmet Crimson" data-crew-role="SECURITY // AUDIT" data-crew-img="./assets/avatars/08-helmet-crimson.png" data-crew-quote="「HMAC 验签、Allowlist 守门、零泄露红线。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/08-helmet-crimson.png" alt="Helmet Crimson" loading="lazy" />
+              <span>Helmet Crimson</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #6366f1" data-crew-name="Consigliere" data-crew-role="COUNSEL // REVIEWER" data-crew-img="./assets/avatars/09-consigliere-indigo.png" data-crew-quote="「冷静挑出边界 Bug 与竞态隐患，绝不放水。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/09-consigliere-indigo.png" alt="Consigliere" loading="lazy" />
+              <span>Consigliere</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #84cc16" data-crew-name="Headphones Lime" data-crew-role="SPEEDRUN // HOTFIX" data-crew-img="./assets/avatars/10-headphones-lime.png" data-crew-quote="「静音后台闷头跑完，出事才在群里喊一声。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/10-headphones-lime.png" alt="Headphones Lime" loading="lazy" />
+              <span>Headphones Lime</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #38bdf8" data-crew-name="Goggles Ice" data-crew-role="REMOTE // MBP SCOUT" data-crew-img="./assets/avatars/11-goggles-ice.png" data-crew-quote="「跨机截屏、拉日志、发文件，Tailscale 内网直达。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/11-goggles-ice.png" alt="Goggles Ice" loading="lazy" />
+              <span>Goggles Ice</span>
+            </button>
+            <button type="button" class="crew-card holo-card" style="--ring: #e879f9" data-crew-name="Phantom Magenta" data-crew-role="STEALTH // SOLO AGENT" data-crew-img="./assets/avatars/12-phantom-magenta.png" data-crew-quote="「单聊频道召之即来，一句 /end 挥之即去不留痕。」">
+              <div class="holo-sheen" aria-hidden="true"></div>
+              <img src="./assets/avatars/12-phantom-magenta.png" alt="Phantom Magenta" loading="lazy" />
+              <span>Phantom Magenta</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- MULTI-MACHINE CLUSTER ARCHITECTURE -->
+      <section class="section" id="cluster">
+        <div class="container">
+          <div class="section-header">
+            <span class="section-kicker" data-i18n="cluster.kicker">MULTI-MACHINE CLUSTER // TAILSCALE WS</span>
+            <h2 class="section-title" data-i18n="cluster.title">单包双角色，一台主控统管全部开发机</h2>
             <p class="section-sub" data-i18n="cluster.sub">
-              主控台连 Discord，笔记本 / Mac mini / 远端 GPU 机只跑轻量节点 —— 不需要填 Discord Bot Token，合盖离线自动保护，开盖秒级重连。
+              只有主控台持有 Discord Bot Token；MacBook、Mac mini、远端 Linux / GPU 机跑极简 Node 节点，合盖离线保护不丢频道，开盖秒级重连。
             </p>
           </div>
 
           <div class="arch-diagram">
-            <div class="arch-node arch-discord">
+            <div class="arch-node arch-discord spotlight-card">
               <div class="arch-badge">MOBILE / DESKTOP</div>
               <h3>Discord Warroom</h3>
               <p data-i18n="cluster.n1">私人服务器 · #warroom + 💬 单聊 + Slash 面板</p>
             </div>
 
-            <div class="arch-link">
-              <span class="arch-line"></span>
-              <span class="arch-label">Gateway / REST</span>
+            <div class="arch-conduit" aria-hidden="true">
+              <svg viewBox="0 0 120 28" preserveAspectRatio="none">
+                <line x1="0" y1="14" x2="120" y2="14" stroke="rgba(148,163,184,0.22)" stroke-width="2" />
+                <line class="energy-line energy-gold" x1="0" y1="14" x2="120" y2="14" stroke="#f5bd58" stroke-width="2.5" stroke-dasharray="18 102" />
+              </svg>
+              <span class="arch-label mono">Gateway / REST</span>
             </div>
 
-            <div class="arch-node arch-hub">
+            <div class="arch-node arch-hub spotlight-card">
               <div class="arch-badge gold-badge">HUB · carbon-don daemon</div>
               <h3 data-i18n="cluster.n2Title">主控台（Linux / macOS）</h3>
               <p data-i18n="cluster.n2">持有唯一 Bot Token · 路由 / 状态 / 附件桥接</p>
               <div class="arch-chips">
                 <span>systemd / launchd</span>
-                <span>本地 tmux</span>
+                <span>Native tmux</span>
               </div>
             </div>
 
-            <div class="arch-link">
-              <span class="arch-line"></span>
-              <span class="arch-label">Tailscale HMAC WS</span>
+            <div class="arch-conduit" aria-hidden="true">
+              <svg viewBox="0 0 120 28" preserveAspectRatio="none">
+                <line x1="0" y1="14" x2="120" y2="14" stroke="rgba(148,163,184,0.22)" stroke-width="2" />
+                <line class="energy-line energy-cyan" x1="0" y1="14" x2="120" y2="14" stroke="#22d3ee" stroke-width="2.5" stroke-dasharray="18 102" />
+              </svg>
+              <span class="arch-label mono">Tailscale HMAC WS</span>
             </div>
 
-            <div class="arch-node arch-worker">
+            <div class="arch-node arch-worker spotlight-card">
               <div class="arch-badge cyan-badge">NODE · carbon-don node</div>
               <h3 data-i18n="cluster.n3Title">多台工作节点（免 Token）</h3>
-              <p data-i18n="cluster.n3">MacBook / Mac mini / 云服务器 · 懒加载不引 discord.js</p>
+              <p data-i18n="cluster.n3">MacBook / Mac mini / 云服务器 · 不加载 discord.js</p>
               <div class="arch-chips">
                 <span>Claude Code</span>
                 <span>agy</span>
@@ -570,31 +879,52 @@
           </div>
 
           <div class="cluster-pillars">
-            <div class="pillar">
-              <strong data-i18n="cluster.p1Title">🔐 零公网暴露</strong>
+            <div class="pillar spotlight-card">
+              <div class="pillar-head">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                  <rect x="3" y="11" width="18" height="11" rx="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <strong data-i18n="cluster.p1Title">零公网暴露</strong>
+              </div>
               <span data-i18n="cluster.p1Desc">集群 WS 绑定 Tailscale 内网 IP，握手全程 HMAC-SHA256 签名校验。</span>
             </div>
-            <div class="pillar">
-              <strong data-i18n="cluster.p2Title">💤 合盖离线保护</strong>
+            <div class="pillar spotlight-card">
+              <div class="pillar-head">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+                <strong data-i18n="cluster.p2Title">合盖离线保护</strong>
+              </div>
               <span data-i18n="cluster.p2Desc">节点离线时保留已入群成员与单聊频道不误删，开盖重连无缝续聊。</span>
             </div>
-            <div class="pillar">
-              <strong data-i18n="cluster.p3Title">📦 协议零错配</strong>
+            <div class="pillar spotlight-card">
+              <div class="pillar-head">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                  <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                </svg>
+                <strong data-i18n="cluster.p3Title">协议零错配</strong>
+              </div>
               <span data-i18n="cluster.p3Desc">Hub 与 Node 共用同一个 npm 包，一行命令双端同步平滑升级。</span>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Quick Start -->
-      <section class="section" id="quickstart">
+      <!-- QUICK START -->
+      <section class="section section-alt" id="quickstart">
         <div class="container">
           <div class="section-header">
-            <span class="section-kicker" data-i18n="qs.kicker">3 分钟上手</span>
+            <span class="section-kicker" data-i18n="qs.kicker">DEPLOY IN 3 MINUTES</span>
             <h2 class="section-title" data-i18n="qs.title">纯 HTTPS 直装，免登录 npm，开箱即自启</h2>
           </div>
 
-          <div class="qs-box">
+          <div class="qs-box hud-frame">
+            <span class="corner tl" aria-hidden="true"></span>
+            <span class="corner tr" aria-hidden="true"></span>
+            <span class="corner bl" aria-hidden="true"></span>
+            <span class="corner br" aria-hidden="true"></span>
+
             <div class="qs-tabs" role="tablist">
               <button type="button" class="qtab active" role="tab" aria-selected="true" data-qtab="hub" data-i18n="qs.tabHub">
                 1. 主控台部署 (Hub)
@@ -607,7 +937,6 @@
               </button>
             </div>
 
-            <!-- Tab 1: Hub -->
             <div class="qs-panel active" data-qpanel="hub">
               <div class="code-card">
                 <div class="code-head">
@@ -617,7 +946,7 @@
                 <pre><code id="codeHub1"># 安装最新正式 Release（或换 nightly/carbon-don-nightly.tgz 尝鲜最新 main）
 npm install -g https://github.com/fingergohappy/carbon-don/releases/download/v0.1.1/carbon-don-0.1.1.tgz
 
-# 初始化配置目录、自动注入 Claude / agy Hook，并配置开机自启
+# 初始化配置目录、自动注入 Claude / agy 原生 Hook，并配置开机自启
 carbon-don setup --autostart</code></pre>
               </div>
 
@@ -641,7 +970,6 @@ carbon-don doctor</code></pre>
               </div>
             </div>
 
-            <!-- Tab 2: Worker Node -->
             <div class="qs-panel" data-qpanel="node">
               <div class="code-card">
                 <div class="code-head">
@@ -669,24 +997,23 @@ carbon-don doctor</code></pre>
               </div>
             </div>
 
-            <!-- Tab 3: Command Cheat Sheet -->
             <div class="qs-panel" data-qpanel="cmds">
               <div class="cmd-grid">
                 <div class="cmd-item">
                   <code>/agents</code>
-                  <span data-i18n="qs.cmdAgents">按机器 + session 筛选全部 Agent，预览上下文、一键拉入群聊/单聊或退下</span>
+                  <span data-i18n="qs.cmdAgents">按机器 + session 筛选全部原生 Agent，预览上下文、一键拉入群聊/单聊或退下</span>
                 </div>
                 <div class="cmd-item">
                   <code>/keys [target]</code>
-                  <span data-i18n="qs.cmdKeys">遥控面板：热切模型与思考强度、发 Esc / Alt+M / S-Tab / Ctrl+C</span>
+                  <span data-i18n="qs.cmdKeys">遥控面板：热切原生模型与思考强度、发 Esc / Alt+M / S-Tab / Ctrl+C</span>
                 </div>
                 <div class="cmd-item">
                   <code>/mode &lt;level&gt;</code>
-                  <span data-i18n="qs.cmdMode">直接弹 3 档列表（verbose / reply / quiet），单聊内自动锁定当前小弟</span>
+                  <span data-i18n="qs.cmdMode">选完命令直接弹 3 档列表（verbose / reply / quiet），单聊内自动锁定当前小弟</span>
                 </div>
                 <div class="cmd-item">
                   <code>/end</code>
-                  <span data-i18n="qs.cmdEnd">在单聊频道一键收工并清理频道（也可直接发「结束」，不杀终端进程）</span>
+                  <span data-i18n="qs.cmdEnd">在单聊频道一键收工并清理频道（也可直接发「结束」，绝不杀终端进程）</span>
                 </div>
                 <div class="cmd-item">
                   <code>/tmux list|run|kill</code>
@@ -703,14 +1030,14 @@ carbon-don doctor</code></pre>
       </section>
     </main>
 
-    <!-- Footer -->
+    <!-- FOOTER -->
     <footer class="footer">
       <div class="container footer-inner">
         <div class="footer-brand">
           <img src="./assets/warroom-icon.jpg" alt="carbon-don" class="brand-icon" />
           <div>
             <strong>carbon-don</strong>
-            <p>One carbon boss, a crew of silicon agents. · MIT License</p>
+            <p>One carbon boss, a crew of silicon agents. · 100% Native Harness · MIT License</p>
           </div>
         </div>
         <div class="footer-links">
