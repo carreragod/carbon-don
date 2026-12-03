@@ -6,7 +6,7 @@
       'nav.harness': '原生 Harness',
       'nav.features': '核心能力',
       'nav.crew': '黑帮小弟',
-      'nav.cluster': '多机集群',
+      'nav.cluster': '指挥拓扑',
       'nav.quickstart': '快速上手',
       'hero.telemetry': 'SYS // NATIVE HARNESS · ZERO API WRAPPER · MIT',
       'hero.harnessCallout':
@@ -91,17 +91,18 @@
       'crew.desc':
         '每个入群小弟自动分配不重复的赛博黑帮头像与彩色徽章，自动托管到 Discord CDN；也可把自定义图片丢进 <code>~/.config/carbon-don/avatars/</code>。点击任意角色查看档案：',
       'crew.donQuote': '「我只发号施令，剩下交给 tmux 里的硅基兄弟们。」',
-      'cluster.kicker': 'MULTI-MACHINE CLUSTER // TAILSCALE WS',
-      'cluster.title': '单包双角色，一台主控统管全部开发机',
+      'cluster.kicker': 'COMMAND TOPOLOGY // BOSS → DISCORD → HUB → TMUX',
+      'cluster.title': '从老大一声令下，到全集群原生终端执行',
       'cluster.sub':
-        '只有主控台持有 Discord Bot Token；MacBook、Mac mini、远端 Linux / GPU 机跑极简 Node 节点，合盖离线保护不丢频道，开盖秒级重连。',
-      'topo.legOnline': '在线 HMAC-WS',
+        '手机或桌面在 Discord 作战室发消息、传截图、点按钮；唯一持 Token 的主 Hub 实时调度本机与 Tailscale 远端节点，合盖保护不丢频道。',
+      'topo.legOnline': '在线绿线 · 指令/WS',
       'topo.legSleep': '合盖离线保护',
       'topo.legLocal': '本机直连 tmux',
       'topo.btnLid': '模拟 mbp 合盖',
       'topo.btnLidWake': '模拟 mbp 开盖重连',
       'topo.btnPulse': '派发跨机指令',
-      'topo.pillBoss': '老大 · Discord',
+      'topo.pillBoss': '老大 (YOU)',
+      'topo.pillDiscord': 'Discord 作战室',
       'cluster.p1Title': '零公网暴露',
       'cluster.p1Desc': '集群 WS 绑定 Tailscale 内网 IP，握手全程 HMAC-SHA256 签名校验。',
       'cluster.p2Title': '合盖离线保护',
@@ -128,7 +129,7 @@
       'nav.harness': 'Native Harness',
       'nav.features': 'Capabilities',
       'nav.crew': 'The Crew',
-      'nav.cluster': 'Cluster',
+      'nav.cluster': 'Topology',
       'nav.quickstart': 'Quick Start',
       'hero.telemetry': 'SYS // NATIVE HARNESS · ZERO API WRAPPER · MIT',
       'hero.harnessCallout':
@@ -213,17 +214,18 @@
       'crew.desc':
         'Every agent automatically gets a unique cyber-noir avatar synced to Discord CDN — or drop custom art into <code>~/.config/carbon-don/avatars/</code>. Tap any portrait to inspect:',
       'crew.donQuote': '"I give the orders. The silicon crew in tmux handles the rest."',
-      'cluster.kicker': 'MULTI-MACHINE CLUSTER // TAILSCALE WS',
-      'cluster.title': 'One package, two roles, every machine under one roof',
+      'cluster.kicker': 'COMMAND TOPOLOGY // BOSS → DISCORD → HUB → TMUX',
+      'cluster.title': 'From your command in Discord straight to every native tmux pane',
       'cluster.sub':
-        'Only the Hub holds the Discord Bot Token. MacBooks, Mac minis, and GPU servers run tokenless worker nodes with lid-close protection and instant reconnect.',
-      'topo.legOnline': 'Online HMAC-WS',
+        'Message, drop screenshots, or click buttons in Discord; one Hub holding the Bot Token routes everything to local and Tailscale worker nodes with lid-close protection.',
+      'topo.legOnline': 'Active Link · CMD/WS',
       'topo.legSleep': 'Lid-Closed Protected',
       'topo.legLocal': 'Local tmux Socket',
       'topo.btnLid': 'Simulate mbp Lid Close',
       'topo.btnLidWake': 'Wake & Reconnect mbp',
       'topo.btnPulse': 'Dispatch Cluster Pulse',
-      'topo.pillBoss': 'The Boss · Discord',
+      'topo.pillBoss': 'The Boss (YOU)',
+      'topo.pillDiscord': 'Discord Warroom',
       'cluster.p1Title': 'Zero Public Exposure',
       'cluster.p1Desc': 'Bind cluster WS to your Tailscale IP with HMAC-SHA256 authenticated handshakes.',
       'cluster.p2Title': 'Lid-Close Protection',
@@ -290,6 +292,35 @@
   let currentLang = localStorage.getItem('cd-site-lang') === 'en' ? 'en' : 'zh';
   let currentDemoView = 'warroom';
 
+  const TOPO_SVG_TEXT = {
+    zh: {
+      topoBossTitle: '老大 · 碳基指挥官',
+      topoBossSub: '手机 / 桌面随时发号施令 · 批复决策',
+      topoEdgeBossDiscord: '发消息 · 传图 · 按钮 · /mode',
+      topoDiscordTitle: 'Discord 作战室 · Warroom & Solo',
+      topoDcChip1: '#warroom 群聊',
+      topoDcChip2: '#solo 单聊',
+      topoDcChip3: 'Modal · 按钮 · /keys',
+    },
+    en: {
+      topoBossTitle: 'The Boss · Human Commander',
+      topoBossSub: 'Phone & Desktop · Issue Orders & Approve',
+      topoEdgeBossDiscord: 'Chat · Images · Buttons · /mode',
+      topoDiscordTitle: 'Discord Warroom & Solo Channels',
+      topoDcChip1: '#warroom Lobby',
+      topoDcChip2: '#solo Direct',
+      topoDcChip3: 'Modal · Buttons · /keys',
+    },
+  };
+
+  function syncTopoSvgLang(lang) {
+    const map = TOPO_SVG_TEXT[lang] || TOPO_SVG_TEXT.zh;
+    Object.entries(map).forEach(([id, text]) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    });
+  }
+
   function applyLang(lang) {
     currentLang = lang;
     localStorage.setItem('cd-site-lang', lang);
@@ -301,6 +332,7 @@
         el.innerHTML = dict[key];
       }
     });
+    syncTopoSvgLang(lang);
     const label = document.getElementById('langLabel');
     if (label) label.textContent = lang === 'en' ? '中文' : 'EN';
   }
@@ -424,14 +456,21 @@
     });
   }
 
-  // Interactive Multi-Node Cluster Topology (Top-Down Boss Command Pyramid)
+  // Interactive Multi-Node Cluster Topology (5-Tier Boss -> Discord -> Hub -> Machines -> tmux)
   const TOPO_NODES = {
     boss: {
-      name: '老大 · Carbon Boss (Discord Warroom)',
+      name: '老大 · Carbon Boss (YOU)',
       badge: 'COMMANDER // APEX',
-      lat: 'Phone & Desktop → Gateway (295ms)',
-      zh: '唯一碳基老大坐镇最高指挥位：随时在手机或桌面 Discord 发号施令，通过主 Hub 向下调度所有本机与远端节点的原生硅基小弟。',
-      en: 'The sole Carbon Boss at the apex: issue orders from phone or desktop Discord, cascading down through the Hub to every local and remote silicon agent.',
+      lat: 'Phone & Desktop → Discord',
+      zh: '唯一碳基老大坐镇最顶层：用手机或桌面 Discord 随时发文字、丢截图、点审批按钮或切 /mode，一键向下驱动全集群原生硅基小弟。',
+      en: 'The sole Carbon Boss at the apex: send messages, drop screenshots, click approval buttons, or switch /mode from phone or desktop to command the entire silicon crew.',
+    },
+    discord: {
+      name: 'Discord 作战室 (Warroom & Solo)',
+      badge: 'INTERACTION LAYER // DISCORD UI',
+      lat: 'Gateway WSS · Application Webhooks',
+      zh: '你的实时交互控制台：#warroom 群聊支持 @Role / Reply 多小弟同屏协作；#solo-* 独立单聊专人专窗；原生 Modal 表单、/agents、/keys、/mode 与 /tmux 全在手机指尖完成。',
+      en: 'Your real-time control plane: #warroom multi-agent lobby with @Role/Reply routing, dedicated #solo-* channels, native AskUserQuestion Modals, and /agents, /keys, /mode, /tmux controls.',
     },
     hub: {
       name: 'ffl-hub (Main Hub)',
@@ -542,8 +581,12 @@
     }
     const mbpTag = document.getElementById('mbpStatusTag');
     const mbpEdge = document.getElementById('mbpEdgeLabel');
+    const mbpEdgeBase = document.getElementById('mbpEdgeBase');
     if (mbpTag) mbpTag.textContent = mbpSleeping ? 'PROTECTED · SLEEPING' : 'ONLINE · NO TOKEN';
     if (mbpEdge) mbpEdge.textContent = mbpSleeping ? 'LID CLOSED' : '18ms · WS';
+    if (mbpEdgeBase) {
+      mbpEdgeBase.setAttribute('marker-end', mbpSleeping ? 'url(#arrowSleep)' : 'url(#arrowGreen)');
+    }
     renderTopoSelection('mbp');
   });
 

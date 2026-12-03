@@ -1696,13 +1696,17 @@ li code,
 }
 
 /* CLUSTER INTERACTIVE TOPOLOGY GRAPH */
+.cluster-section {
+  border-top: 1px solid rgba(52, 211, 153, 0.14);
+}
+
 .topo-stage {
   background: rgba(8, 13, 24, 0.94);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  border: 1px solid rgba(52, 211, 153, 0.22);
   border-radius: 18px;
   padding: 16px;
   margin-bottom: 24px;
-  box-shadow: var(--shadow), 0 0 46px rgba(34, 211, 238, 0.06);
+  box-shadow: var(--shadow), 0 0 46px rgba(52, 211, 153, 0.08);
 }
 
 .topo-toolbar {
@@ -1736,15 +1740,15 @@ li code,
   display: inline-block;
   width: 22px;
   height: 0;
-  border-top: 2px solid var(--cyan);
+  border-top: 2.5px solid #34d399;
 }
 
 .leg-line.dashed {
-  border-top: 2px dashed var(--gold);
+  border-top: 2px dashed #38bdf8;
 }
 
 .leg-line.dotted {
-  border-top: 2px dotted #94a3b8;
+  border-top: 2px dotted #6ee7b7;
 }
 
 .topo-controls {
@@ -1771,32 +1775,34 @@ li code,
 }
 
 .topo-ctrl-btn:hover {
-  border-color: var(--border-gold);
-  color: var(--gold);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #7dd3fc;
 }
 
 .topo-ctrl-btn[aria-pressed='true'] {
-  background: var(--gold-soft);
-  border-color: var(--gold);
-  color: var(--gold);
+  background: rgba(56, 189, 248, 0.14);
+  border-color: #38bdf8;
+  color: #7dd3fc;
 }
 
 .topo-ctrl-btn.primary {
-  background: rgba(34, 211, 238, 0.12);
-  border-color: rgba(34, 211, 238, 0.4);
-  color: #a5f3fc;
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
 }
 
 .topo-ctrl-btn.primary:hover {
-  background: rgba(34, 211, 238, 0.22);
+  background: rgba(52, 211, 153, 0.24);
+  border-color: #34d399;
+  color: #ecfdf5;
 }
 
 .topo-svg-wrap {
   width: 100%;
   overflow-x: auto;
   border-radius: 12px;
-  background: radial-gradient(circle at 38% 50%, rgba(16, 26, 48, 0.7), rgba(5, 8, 15, 0.94));
-  border: 1px solid rgba(148, 163, 184, 0.1);
+  background: radial-gradient(circle at 50% 48%, rgba(12, 32, 42, 0.55), rgba(5, 8, 15, 0.96));
+  border: 1px solid rgba(52, 211, 153, 0.12);
 }
 
 .topo-svg {
@@ -1809,7 +1815,7 @@ li code,
 .topo-zone-label {
   font-family: var(--font-hud);
   font-size: 10.5px;
-  fill: rgba(34, 211, 238, 0.78);
+  fill: rgba(52, 211, 153, 0.85);
   letter-spacing: 0.08em;
 }
 
@@ -1819,29 +1825,32 @@ li code,
 
 .edge-base {
   fill: none;
-  stroke: rgba(148, 163, 184, 0.26);
-  stroke-width: 2;
+  stroke: rgba(52, 211, 153, 0.36);
+  stroke-width: 2.2;
 }
 
 .edge-base.edge-local {
-  stroke-dasharray: 3 5;
+  stroke: rgba(110, 231, 183, 0.44);
+  stroke-dasharray: 4 5;
 }
 
 .edge-flow {
   fill: none;
-  stroke-width: 2.6;
+  stroke-width: 2.8;
   stroke-linecap: round;
   stroke-dasharray: 18 110;
-  animation: topoFlow 2.2s linear infinite;
+  animation: topoFlow 2.1s linear infinite;
 }
 
-.flow-gold {
-  stroke: var(--gold);
+.flow-green {
+  stroke: #34d399;
+  filter: drop-shadow(0 0 4px rgba(52, 211, 153, 0.65));
 }
 
-.flow-cyan {
-  stroke: var(--cyan);
+.flow-green-alt {
+  stroke: #22c55e;
   animation-delay: -0.7s;
+  filter: drop-shadow(0 0 4px rgba(34, 197, 94, 0.6));
 }
 
 @keyframes topoFlow {
@@ -1849,29 +1858,38 @@ li code,
   to { stroke-dashoffset: 0; }
 }
 
+.topo-stage.dispatching .topo-edge {
+  opacity: 1;
+}
+
 .topo-stage.dispatching .edge-flow {
-  stroke: var(--gold);
-  stroke-width: 3.4;
-  animation-duration: 0.65s;
+  stroke: #4ade80;
+  stroke-width: 3.6;
+  animation-duration: 0.6s;
 }
 
 .topo-edge.dimmed {
-  opacity: 0.28;
+  opacity: 0.3;
 }
 
 .topo-edge.highlighted .edge-base {
-  stroke: rgba(245, 189, 88, 0.65);
-  stroke-width: 2.5;
+  stroke: rgba(52, 211, 153, 0.88);
+  stroke-width: 2.8;
 }
 
 .topo-edge.highlighted .edge-flow {
-  stroke: var(--gold);
-  stroke-width: 3.2;
+  stroke: #6ee7b7;
+  stroke-width: 3.4;
 }
 
-/* Lid-Closed Protected State on mbp */
+.topo-edge.highlighted .edge-leaf {
+  stroke: rgba(110, 231, 183, 0.85);
+  stroke-width: 1.9;
+}
+
+/* Lid-Closed Protected State on mbp (Cool Moonlight Blue) */
 .topo-stage.mbp-sleeping [data-edge='hub-mbp'] .edge-base {
-  stroke: rgba(245, 189, 88, 0.68);
+  stroke: rgba(56, 189, 248, 0.68);
   stroke-dasharray: 7 6;
 }
 
@@ -1879,19 +1897,23 @@ li code,
   display: none;
 }
 
+.topo-stage.mbp-sleeping.dispatching [data-edge='hub-mbp'] {
+  opacity: 0.55;
+}
+
 .topo-stage.mbp-sleeping #topoNodeMbp .node-box {
-  stroke: rgba(245, 189, 88, 0.72);
+  stroke: rgba(56, 189, 248, 0.72);
   stroke-dasharray: 6 4;
 }
 
 .topo-stage.mbp-sleeping #mbpStatusDot {
   fill: transparent;
-  stroke: var(--gold);
+  stroke: #38bdf8;
   stroke-width: 2;
 }
 
 .topo-stage.mbp-sleeping #mbpStatusTag {
-  fill: var(--gold);
+  fill: #38bdf8;
 }
 
 .topo-stage.mbp-sleeping [data-leaf-owner='mbp'] {
@@ -1899,21 +1921,21 @@ li code,
 }
 
 .edge-pill {
-  fill: #070b14;
-  stroke: rgba(148, 163, 184, 0.24);
+  fill: #070d14;
+  stroke: rgba(52, 211, 153, 0.28);
   stroke-width: 1;
 }
 
 .edge-text {
   font-family: var(--font-mono);
   font-size: 9.5px;
-  fill: #cbd5e1;
+  fill: #d1fae5;
 }
 
 .edge-leaf {
   fill: none;
-  stroke: rgba(148, 163, 184, 0.3);
-  stroke-width: 1.4;
+  stroke: rgba(52, 211, 153, 0.36);
+  stroke-width: 1.5;
 }
 
 .topo-node {
@@ -1932,25 +1954,42 @@ li code,
   fill: #141724;
   stroke: url(#topoBossBorder);
   stroke-width: 2.3;
-  filter: drop-shadow(0 0 18px rgba(245, 189, 88, 0.22));
+  filter: drop-shadow(0 0 16px rgba(245, 189, 88, 0.2));
+}
+
+.node-box.node-discord {
+  fill: #12162b;
+  stroke: url(#topoDiscordBorder);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 16px rgba(88, 101, 242, 0.18));
 }
 
 .node-box.node-hub {
-  fill: #101930;
+  fill: #0d1a26;
   stroke: url(#topoHubBorder);
   stroke-width: 2;
 }
 
+.node-box.node-local {
+  stroke: rgba(110, 231, 183, 0.36);
+}
+
 .node-box.node-worker {
-  stroke: rgba(34, 211, 238, 0.45);
+  stroke: rgba(52, 211, 153, 0.44);
 }
 
 .topo-node:hover .node-box,
 .topo-node.selected .node-box,
 .topo-node:focus-visible .node-box {
-  fill: #15213d;
-  stroke: var(--gold);
+  fill: #132138;
+  stroke: #34d399;
   stroke-width: 2.5;
+}
+
+.topo-node[data-topo-node='boss'].selected .node-box {
+  fill: #181c2c;
+  stroke: url(#topoBossBorder);
+  stroke-width: 2.6;
 }
 
 .dot-online { fill: var(--green); }
@@ -1964,7 +2003,21 @@ li code,
 }
 
 .node-kicker.gold { fill: var(--gold); }
+.node-kicker.discord { fill: #a5b4fc; }
+.node-kicker.emerald { fill: #34d399; }
 .node-kicker.cyan { fill: var(--cyan); }
+
+.dc-mini-chip {
+  fill: rgba(88, 101, 242, 0.16);
+  stroke: rgba(129, 140, 248, 0.42);
+  stroke-width: 1;
+}
+
+.dc-mini-text {
+  font-family: var(--font-mono);
+  font-size: 9.8px;
+  fill: #e0e7ff;
+}
 
 .node-title {
   font-family: var(--font-display);
@@ -1990,20 +2043,20 @@ li code,
 }
 
 .node-chip-bg {
-  fill: rgba(245, 189, 88, 0.12);
-  stroke: rgba(245, 189, 88, 0.35);
+  fill: rgba(52, 211, 153, 0.12);
+  stroke: rgba(52, 211, 153, 0.36);
   stroke-width: 1;
 }
 
 .node-chip-text {
   font-family: var(--font-mono);
   font-size: 10.5px;
-  fill: #fde68a;
+  fill: #a7f3d0;
 }
 
 .leaf-box {
   fill: rgba(11, 16, 29, 0.92);
-  stroke: rgba(148, 163, 184, 0.25);
+  stroke: rgba(52, 211, 153, 0.25);
   stroke-width: 1;
 }
 
@@ -2045,13 +2098,13 @@ li code,
 
 .topo-pill:hover {
   color: var(--text);
-  border-color: rgba(148, 163, 184, 0.45);
+  border-color: rgba(52, 211, 153, 0.45);
 }
 
 .topo-pill.active {
-  background: var(--gold-soft);
-  border-color: var(--gold);
-  color: var(--gold);
+  background: rgba(52, 211, 153, 0.14);
+  border-color: #34d399;
+  color: #6ee7b7;
 }
 
 .topo-detail {
@@ -2076,9 +2129,9 @@ li code,
 
 .topo-det-badge {
   font-size: 0.7rem;
-  color: var(--gold);
-  background: var(--gold-soft);
-  border: 1px solid rgba(245, 189, 88, 0.34);
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.36);
   padding: 2px 8px;
   border-radius: 6px;
 }
@@ -2086,7 +2139,7 @@ li code,
 .topo-det-lat {
   margin-left: auto;
   font-size: 0.74rem;
-  color: var(--cyan);
+  color: #34d399;
 }
 
 .topo-detail-desc {
