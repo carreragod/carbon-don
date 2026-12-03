@@ -1066,10 +1066,12 @@ describe('Solo UX: recent 1-2 history replay on join & /end / 结束', () => {
     }
   });
 
-  it('registers /solo & /group with scope-filtered autocomplete and pre-replies before deleting solo channel', async () => {
+  it('registers /solo & zero-arg /group with pre-reply before deleting solo channel', async () => {
     const cmds = buildSlashCommands();
     assert.ok(cmds.some((c) => c.name === 'solo'), '/solo slash command must be registered');
-    assert.ok(cmds.some((c) => c.name === 'group'), '/group slash command must be registered');
+    const groupCmd = cmds.find((c) => c.name === 'group');
+    assert.ok(groupCmd, '/group slash command must be registered');
+    assert.equal(groupCmd.options?.length ?? 0, 0, '/group must take zero options like /end');
 
     const dir = mkdtempSync(join(tmpdir(), 'cd-solo-group-'));
     try {
@@ -1109,7 +1111,7 @@ describe('Solo UX: recent 1-2 history replay on join & /end / 结束', () => {
       });
       const handlers = hub.transportHandlers();
 
-      // 1) autocomplete：/solo 只列群聊小弟，/group 只列单聊小弟
+      // 1) autocomplete：/solo 只列群聊小弟
       let soloChoices: { name: string; value: string }[] = [];
       await handleAutocomplete(
         {
@@ -1124,22 +1126,6 @@ describe('Solo UX: recent 1-2 history replay on join & /end / 结束', () => {
       assert.deepEqual(
         soloChoices.map((c) => c.value),
         ['群仔'],
-      );
-
-      let groupChoices: { name: string; value: string }[] = [];
-      await handleAutocomplete(
-        {
-          commandName: 'group',
-          options: { getFocused: () => ({ name: 'target', value: '' }) },
-          respond: async (c: { name: string; value: string }[]) => {
-            groupChoices = c;
-          },
-        } as unknown as import('discord.js').AutocompleteInteraction,
-        handlers,
-      );
-      assert.deepEqual(
-        groupChoices.map((c) => c.value),
-        ['单仔'],
       );
 
       // 2) 主群仅 1 个群聊小弟时，无参 /solo 直接自动切入单聊
@@ -1168,7 +1154,15 @@ describe('Solo UX: recent 1-2 history replay on join & /end / 结束', () => {
       assert.equal(reg.get(grp.id)?.scope, 'solo');
       assert.match(lastReply, /群仔.*专属单聊/);
 
-      // 3) 在单聊频道内无参 /group → 必须先 editReply 再删旧单聊频道（防止 10003）
+      // 3) 多个单聊存在时在主群敲 /group → 返回清晰指引而不误切
+      await handleSlashCommand(makeCmdInteraction('group', 'ch_main'), handlers, {
+        mainChannelId: 'ch_main',
+      });
+      assert.match(lastReply, /多个单聊小弟/);
+      assert.equal(reg.get(grp.id)?.scope, 'solo');
+      assert.equal(reg.get(solo.id)?.scope, 'solo');
+
+      // 4) 在单聊频道内无参 /group → 必须先 editReply 再删旧单聊频道（防止 10003）
       events.length = 0;
       await handleSlashCommand(makeCmdInteraction('group', 'ch_solo_sg'), handlers, {
         mainChannelId: 'ch_main',

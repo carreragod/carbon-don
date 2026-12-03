@@ -26,7 +26,7 @@ import {
   splitDiscordMessage,
 } from '../src/transports/discord/format.ts';
 import { formatSoloChannelName, formatSoloChannelTopic } from '../src/transports/discord/threads.ts';
-import { formatReplyQuoteBanner } from '../src/transports/discord/webhook.ts';
+import { formatReplyQuoteBanner, resolveOutboundComponents } from '../src/transports/discord/webhook.ts';
 
 describe('Discord Format', () => {
   it('sanitizes forbidden webhook username substrings and file:// markdown links', () => {
@@ -798,5 +798,48 @@ describe('Discord Format', () => {
       lastActiveAt: new Date().toISOString(),
     }).toJSON();
     assert.equal((soloRow.components[0] as { custom_id?: string }).custom_id, 'cd:scope:g:m_s');
+
+    // 每条群聊小弟消息（reply/error/user_echo/live_controls）都带 [💬 转单聊] 按钮；system/clear 和单聊消息不带
+    const grpMember = {
+      id: 'm_g',
+      alias: '阿强',
+      providerId: 'agy',
+      displayName: 'agy',
+      emoji: '🔵',
+      roleColor: 0x58a6ff,
+      scope: 'group' as const,
+      notifyMode: 'verbose' as const,
+      paneId: '%1',
+      panePid: 1,
+      paneTty: '/dev/pts/1',
+      paneDisplay: 'work:0.0',
+      cwd: '/tmp',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    const soloMember = { ...grpMember, id: 'm_s', scope: 'solo' as const, threadId: 'ch_solo' };
+
+    for (const msg of [
+      { text: '普通答复' },
+      { style: 'error' as const, text: '报错' },
+      { style: 'user_echo' as const, text: '终端输入' },
+      { style: 'tool' as const, text: '实时进展', quickActions: 'live_controls' as const, queuedCount: 1 },
+    ]) {
+      const rows = resolveOutboundComponents(grpMember, msg);
+      assert.ok(rows?.length === 1);
+      const serialized = JSON.stringify(rows[0]!.toJSON());
+      assert.ok(serialized.includes('cd:scope:s:m_g'), `expected solo button for ${JSON.stringify(msg)}`);
+    }
+
+    assert.equal(resolveOutboundComponents(grpMember, { style: 'system', text: '已退出' }), undefined);
+    assert.equal(resolveOutboundComponents(grpMember, { text: '定格', quickActions: 'clear' }), undefined);
+    assert.equal(resolveOutboundComponents(soloMember, { text: '单聊答复' }), undefined);
+    const soloLive = resolveOutboundComponents(soloMember, {
+      text: '单聊实况',
+      quickActions: 'live_controls',
+      queuedCount: 0,
+    });
+    assert.ok(soloLive?.length === 1);
+    assert.ok(!JSON.stringify(soloLive[0]!.toJSON()).includes('cd:scope:s:'));
   });
 });

@@ -16,6 +16,7 @@ import { logger } from '../../infra/logger.ts';
 import type { Member, OutboundMessage, OutboundReplyRef, OutboundStyle } from '../types.ts';
 import type { ProviderIconMap } from './avatars.ts';
 import {
+  buildGroupToSoloRow,
   buildLiveControlsRow,
   buildLiveQueueOnlyRow,
   buildQuestionPromptView,
@@ -151,6 +152,28 @@ function resolveWebhookThreadId(member: Member): string | undefined {
   return undefined;
 }
 
+export function resolveOutboundComponents(
+  member: Member,
+  msg: OutboundMessage,
+  explicitComponents?: ActionRowBuilder<ButtonBuilder>[],
+): ActionRowBuilder<MessageActionRowComponentBuilder>[] | undefined {
+  if (explicitComponents) return explicitComponents;
+  const isGroup = member.scope === 'group';
+  if (msg.quickActions === 'live_controls') {
+    return [buildLiveControlsRow(member.id, msg.queuedCount ?? 0, isGroup)];
+  }
+  if (msg.quickActions === 'queue_only') {
+    return (msg.queuedCount ?? 0) > 0
+      ? [buildLiveQueueOnlyRow(member.id, msg.queuedCount ?? 0, isGroup)]
+      : undefined;
+  }
+  if (msg.quickActions === 'clear') return undefined;
+  if (isGroup && (msg.style ?? 'reply') !== 'system') {
+    return [buildGroupToSoloRow(member.id)];
+  }
+  return undefined;
+}
+
 export async function sendViaWebhook(
   webhook: Webhook,
   member: Member,
@@ -174,13 +197,7 @@ export async function sendViaWebhook(
     return [sent.id];
   }
 
-  const resolvedComponents: ActionRowBuilder<MessageActionRowComponentBuilder>[] | undefined =
-    components ??
-    (msg.quickActions === 'live_controls'
-      ? [buildLiveControlsRow(member.id, msg.queuedCount ?? 0)]
-      : msg.quickActions === 'queue_only' && (msg.queuedCount ?? 0) > 0
-        ? [buildLiveQueueOnlyRow(member.id, msg.queuedCount ?? 0)]
-        : undefined);
+  const resolvedComponents = resolveOutboundComponents(member, msg, components);
   const withComponents = Boolean(resolvedComponents?.length);
   const text = cleanDiscordMarkdown(msg.text ?? '');
   const providerIconUrl = providerIcons?.get(member.providerId.toLowerCase())?.url;
@@ -341,11 +358,18 @@ export async function editViaWebhook(
     providerIconUrl,
     guildId,
   });
+  const isGroup = member.scope === 'group';
   const quickComponents =
     msg.quickActions === 'live_controls'
-      ? { components: [buildLiveControlsRow(member.id, msg.queuedCount ?? 0)], withComponents: true }
+      ? {
+          components: [buildLiveControlsRow(member.id, msg.queuedCount ?? 0, isGroup)],
+          withComponents: true,
+        }
       : msg.quickActions === 'queue_only' && (msg.queuedCount ?? 0) > 0
-        ? { components: [buildLiveQueueOnlyRow(member.id, msg.queuedCount ?? 0)], withComponents: true }
+        ? {
+            components: [buildLiveQueueOnlyRow(member.id, msg.queuedCount ?? 0, isGroup)],
+            withComponents: true,
+          }
         : msg.quickActions === 'clear' || msg.quickActions === 'queue_only'
           ? { components: [], withComponents: true }
           : {};

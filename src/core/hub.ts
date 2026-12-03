@@ -1095,7 +1095,8 @@ export class CarbonDonHub {
             } else {
               return {
                 ok: false,
-                error: '当前有多个单聊小弟，请指定目标小弟（或在对应单聊频道内直接发 `/group`）。',
+                error:
+                  '当前有多个单聊小弟，请到对应单聊频道内直接发 `/group`，或在 `/agents`、`/crew` 里点「转群聊」。',
               };
             }
           }

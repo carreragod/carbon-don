@@ -1573,9 +1573,20 @@ export function buildQuestionPromptView(
   return { embeds: [embed], components };
 }
 
+export function buildGroupToSoloRow(memberId: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}s:${memberId}`)
+      .setLabel('转单聊')
+      .setEmoji('💬')
+      .setStyle(ButtonStyle.Secondary),
+  );
+}
+
 export function buildLiveControlsRow(
   memberId: string,
   queuedCount = 0,
+  showSoloBtn = false,
 ): ActionRowBuilder<ButtonBuilder> {
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
@@ -1598,20 +1609,40 @@ export function buildLiveControlsRow(
         .setStyle(ButtonStyle.Primary),
     );
   }
+  if (showSoloBtn) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}s:${memberId}`)
+        .setLabel('转单聊')
+        .setEmoji('💬')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
   return row;
 }
 
 export function buildLiveQueueOnlyRow(
   memberId: string,
   queuedCount: number,
+  showSoloBtn = false,
 ): ActionRowBuilder<ButtonBuilder> {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${LIVE_QUEUE_PREFIX}${memberId}`)
       .setLabel(`队列 (${queuedCount})`)
       .setEmoji('📋')
       .setStyle(ButtonStyle.Primary),
   );
+  if (showSoloBtn) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}s:${memberId}`)
+        .setLabel('转单聊')
+        .setEmoji('💬')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+  return row;
 }
 
 export function buildQueuePanel(
@@ -1977,13 +2008,7 @@ export function buildSlashCommands() {
 
     new SlashCommandBuilder()
       .setName('group')
-      .setDescription('把单聊中的小弟原地转回主群 #warroom（自动清理单聊频道）')
-      .addStringOption((opt) =>
-        opt
-          .setName('target')
-          .setDescription('要转回主群的小弟（单聊频道内或仅 1 个单聊时可省略）')
-          .setAutocomplete(true),
-      ),
+      .setDescription('把当前单聊小弟原地转回主群 #warroom（自动清理单聊频道）'),
 
     new SlashCommandBuilder()
       .setName('rename')
@@ -2261,9 +2286,7 @@ export async function handleAutocomplete(
     const members =
       interaction.commandName === 'solo'
         ? allMembers.filter((m) => m.scope === 'group')
-        : interaction.commandName === 'group'
-          ? allMembers.filter((m) => m.scope === 'solo')
-          : allMembers;
+        : allMembers;
     const choices = members
       .filter((m) => {
         if (!query) return true;
@@ -2378,7 +2401,6 @@ export async function handleSlashCommand(
     }
 
     case 'group': {
-      const target = interaction.options.getString('target') ?? undefined;
       if (!handlers.onSwitchScopeCommand) {
         await interaction.editReply('❌ 当前版本未启用房间切换能力。');
         return;
@@ -2386,26 +2408,19 @@ export async function handleSlashCommand(
       const activeInThisRoom = handlers
         .listActiveMembers()
         .find((m) => m.scope === 'solo' && m.threadId === interaction.channelId);
-      const isSwitchingCurrentSoloRoom =
-        Boolean(activeInThisRoom) &&
-        (!target ||
-          target === activeInThisRoom!.id ||
-          target === activeInThisRoom!.paneId ||
-          target.toLowerCase() === activeInThisRoom!.alias.toLowerCase());
       let repliedBeforeRetire = false;
       const res = await handlers.onSwitchScopeCommand({
-        target,
+        target: activeInThisRoom?.id,
         targetScope: 'group',
         channelId: interaction.channelId,
-        retireDelayMs:
-          isSwitchingCurrentSoloRoom && activeInThisRoom?.soloRoomKind === 'channel' ? 800 : 0,
-        beforeRetireOld: isSwitchingCurrentSoloRoom
+        retireDelayMs: activeInThisRoom?.soloRoomKind === 'channel' ? 800 : 0,
+        beforeRetireOld: activeInThisRoom
           ? async (nextMember) => {
               repliedBeforeRetire = true;
               const mainCh = extras?.mainChannelId ? ` <#${extras.mainChannelId}>` : '主群';
               await interaction
                 .editReply(
-                  activeInThisRoom?.soloRoomKind === 'channel'
+                  activeInThisRoom.soloRoomKind === 'channel'
                     ? `👥 **${nextMember.alias}** 已转回${mainCh}，本单聊频道即将清理…`
                     : `👥 **${nextMember.alias}** 已转回${mainCh}（本子区即将归档）。`,
                 )
