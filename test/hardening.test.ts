@@ -1015,6 +1015,18 @@ describe('Solo UX: recent 1-2 history replay on join & /end / 结束', () => {
       }) as unknown as import('discord.js').ChatInputCommandInteraction;
 
     try {
+      // 0. /mode 的 level 设为必填首选项，确保选完 /mode 后 Discord 立刻弹出 3 档下拉列表
+      const modeCmd = buildSlashCommands().find((c) => c.name === 'mode') as
+        | { options?: { name: string; required?: boolean; choices?: { value: string }[] }[] }
+        | undefined;
+      assert.ok(modeCmd, 'mode slash command should be defined');
+      assert.equal(modeCmd.options?.[0]?.name, 'level');
+      assert.equal(modeCmd.options?.[0]?.required, true);
+      assert.deepEqual(
+        modeCmd.options?.[0]?.choices?.map((c) => c.value),
+        ['verbose', 'reply', 'quiet'],
+      );
+
       // 1. 单聊频道内直接 /mode level:reply（不填 target）→ 立即切换当前单聊小弟
       await handleSlashCommand(makeModeInteraction('ch_solo_mode', { level: 'reply' }), handlers);
       assert.equal(typeof lastReply, 'string');

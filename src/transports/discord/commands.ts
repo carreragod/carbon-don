@@ -1792,21 +1792,22 @@ export function buildSlashCommands() {
 
     new SlashCommandBuilder()
       .setName('mode')
-      .setDescription('查看或切换推送级别（单聊内自动锁定当前小弟，不填参数打开切换面板）')
+      .setDescription('切换推送级别（选完命令立刻弹档位列表，单聊自动锁定当前小弟）')
       .addStringOption((opt) =>
         opt
           .setName('level')
-          .setDescription('可选：直接切换为指定级别（单聊内可不填 target 直接切）')
+          .setDescription('选择推送级别（单聊内不填 target 直接切当前小弟）')
+          .setRequired(true)
           .addChoices(
-            { name: 'verbose（默认：实时单卡刷新执行过程）', value: 'verbose' },
-            { name: 'reply（仅推最终答复，按需点 👀 追看）', value: 'reply' },
-            { name: 'quiet（静音：仅报错）', value: 'quiet' },
+            { name: 'verbose（实时过程：单卡滚动刷新思考与工具）', value: 'verbose' },
+            { name: 'reply（仅推答复：按需点 👀 临时追看）', value: 'reply' },
+            { name: 'quiet（静音：仅报错或需拍板时提醒）', value: 'quiet' },
           ),
       )
       .addStringOption((opt) =>
         opt
           .setName('target')
-          .setDescription('可选：指定小弟（单聊频道内默认锁定当前小弟；主群不填则列出全部）')
+          .setDescription('可选：指定小弟（单聊默认当前小弟；主群多位时可指定）')
           .setAutocomplete(true),
       ),
 
