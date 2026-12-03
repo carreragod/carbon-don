@@ -7,60 +7,14 @@
  *  - POST /v1/members/say   CLI 可选主动发消息
  *  - GET  /v1/members       CLI 查看当前在场花名册
  */
-import { createHmac, timingSafeEqual } from 'node:crypto';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, type Server } from 'node:http';
+import { readRawBody, sendJson, verifyBearer, verifyHmac } from '../infra/http-utils.ts';
 import { logger } from '../infra/logger.ts';
 import type { MemberScope, NotifyMode } from '../transports/types.ts';
 import type { CarbonDonHub } from './hub.ts';
 
 const log = logger('http');
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-
-function readRawBody(req: IncomingMessage): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    req.on('data', (chunk: Buffer) => {
-      total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
-        reject(new Error('Body too large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
-  });
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  const raw = JSON.stringify(body);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(raw),
-  });
-  res.end(raw);
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const ba = Buffer.from(a);
-  const bb = Buffer.from(b);
-  if (ba.length !== bb.length) return false;
-  return timingSafeEqual(ba, bb);
-}
-
-function verifyBearer(req: IncomingMessage, secret: string): boolean {
-  const auth = req.headers.authorization;
-  if (typeof auth !== 'string' || !auth.startsWith('Bearer ')) return false;
-  return safeEqual(auth.slice(7).trim(), secret);
-}
-
-function verifyHmac(rawBody: Buffer, sigHeader: string | string[] | undefined, secret: string): boolean {
-  if (typeof sigHeader !== 'string' || !sigHeader.startsWith('sha256=')) return false;
-  const expected = `sha256=${createHmac('sha256', secret).update(rawBody).digest('hex')}`;
-  return safeEqual(sigHeader, expected);
-}
 
 export function startHubHttpServer(opts: {
   host: string;
@@ -80,7 +34,7 @@ export function startHubHttpServer(opts: {
       }
 
       if (method === 'POST' && url === '/ingress') {
-        const raw = await readRawBody(req);
+        const raw = await readRawBody(req, MAX_BODY_BYTES);
         if (!verifyHmac(raw, req.headers['x-carbon-don-signature'], opts.secret)) {
           sendJson(res, 401, { ok: false, error: 'invalid signature' });
           return;
@@ -117,7 +71,7 @@ export function startHubHttpServer(opts: {
       }
 
       if (method === 'POST' && url === '/v1/members/join') {
-        const raw = await readRawBody(req);
+        const raw = await readRawBody(req, MAX_BODY_BYTES);
         const body = JSON.parse(raw.toString('utf8') || '{}') as {
           paneId?: string;
           alias?: string;
@@ -143,7 +97,7 @@ export function startHubHttpServer(opts: {
       }
 
       if (method === 'POST' && url === '/v1/members/leave') {
-        const raw = await readRawBody(req);
+        const raw = await readRawBody(req, MAX_BODY_BYTES);
         const body = JSON.parse(raw.toString('utf8') || '{}') as {
           target?: string;
           paneId?: string;
@@ -168,7 +122,7 @@ export function startHubHttpServer(opts: {
       }
 
       if (method === 'POST' && url === '/v1/members/rename') {
-        const raw = await readRawBody(req);
+        const raw = await readRawBody(req, MAX_BODY_BYTES);
         const body = JSON.parse(raw.toString('utf8') || '{}') as {
           target?: string;
           paneId?: string;
@@ -185,7 +139,7 @@ export function startHubHttpServer(opts: {
       }
 
       if (method === 'POST' && url === '/v1/members/say') {
-        const raw = await readRawBody(req);
+        const raw = await readRawBody(req, MAX_BODY_BYTES);
         const body = JSON.parse(raw.toString('utf8') || '{}') as {
           target?: string;
           paneId?: string;

@@ -6,6 +6,8 @@ import { open, stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 
 const MAX_TAIL_BYTES = 4 * 1024 * 1024;
+export const MAX_INCREMENTAL_BYTES = 8 * 1024 * 1024;
+const MAX_SINGLE_LINE_BYTES = 32 * 1024 * 1024;
 
 export type StreamCursor = { file: string; offset: number };
 
@@ -15,6 +17,21 @@ export type IncrementalRead = {
   /** 首次见到该文件或文件被截断：调用方应仅记录游标、不回放历史 */
   fresh: boolean;
 };
+
+async function readExact(
+  fh: Awaited<ReturnType<typeof open>>,
+  length: number,
+  position: number,
+): Promise<Buffer> {
+  const buf = Buffer.allocUnsafe(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    const { bytesRead } = await fh.read(buf, totalRead, length - totalRead, position + totalRead);
+    if (bytesRead <= 0) break;
+    totalRead += bytesRead;
+  }
+  return totalRead === length ? buf : buf.subarray(0, totalRead);
+}
 
 export async function readTailLines(path: string, maxLines: number): Promise<string[]> {
   let size: number;
@@ -31,9 +48,8 @@ export async function readTailLines(path: string, maxLines: number): Promise<str
   const fh = await open(path, 'r');
   let text: string;
   try {
-    const buf = Buffer.alloc(length);
-    await fh.read(buf, 0, length, start);
-    text = buf.toString('utf8');
+    const data = await readExact(fh, length, start);
+    text = data.toString('utf8');
   } finally {
     await fh.close();
   }
@@ -46,6 +62,7 @@ export async function readTailLines(path: string, maxLines: number): Promise<str
 export async function readIncremental(
   file: string,
   cursor: StreamCursor | undefined,
+  maxChunkBytes = MAX_INCREMENTAL_BYTES,
 ): Promise<IncrementalRead | null> {
   let size: number;
   try {
@@ -62,24 +79,30 @@ export async function readIncremental(
     return { cursor, lines: [], fresh: false };
   }
 
-  const length = size - cursor.offset;
+  const remaining = size - cursor.offset;
+  let readLen = Math.min(remaining, Math.max(1024, maxChunkBytes));
   const fh = await open(file, 'r');
-  let text: string;
+  let data: Buffer;
+  let lastNl: number;
   try {
-    const buf = Buffer.alloc(length);
-    await fh.read(buf, 0, length, cursor.offset);
-    text = buf.toString('utf8');
+    data = await readExact(fh, readLen, cursor.offset);
+    lastNl = data.lastIndexOf(0x0a);
+    // 若单行超过默认分块上限且文件后方仍有字节，适当放大上限避免卡死
+    if (lastNl < 0 && readLen < remaining && readLen < MAX_SINGLE_LINE_BYTES) {
+      readLen = Math.min(remaining, MAX_SINGLE_LINE_BYTES);
+      data = await readExact(fh, readLen, cursor.offset);
+      lastNl = data.lastIndexOf(0x0a);
+    }
   } finally {
     await fh.close();
   }
 
-  const lastNewline = text.lastIndexOf('\n');
-  if (lastNewline < 0) {
+  if (lastNl < 0) {
     return { cursor, lines: [], fresh: false };
   }
 
-  const complete = text.slice(0, lastNewline);
-  const consumed = Buffer.byteLength(text.slice(0, lastNewline + 1), 'utf8');
+  const consumed = lastNl + 1;
+  const complete = data.subarray(0, lastNl).toString('utf8');
 
   return {
     cursor: { file, offset: cursor.offset + consumed },

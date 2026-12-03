@@ -11,6 +11,7 @@ import type { InboundAttachment, OutboundFile } from '../transports/types.ts';
 
 export const MAX_OUTBOUND_FILES = 10;
 export const MAX_OUTBOUND_FILE_BYTES = 20 * 1024 * 1024; // Discord 免费上限 20 MiB
+export const MAX_CLUSTER_FRAME_RAW_BYTES = 22 * 1024 * 1024; // base64 后约 29.3 MiB，安全低于 32 MiB WS 帧上限
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif', '.heic']);
 
@@ -131,4 +132,23 @@ export function validateOutboundFiles(paths: string[]): ValidateFilesResult {
     out.push({ path: abs, name: basename(abs) });
   }
   return { ok: true, files: out };
+}
+
+/** 校验内存附件（如远端节点经 WS 透传的 inlineFiles）的数量与单文件大小上限。 */
+export function validateInlineFiles(files: OutboundFile[]): ValidateFilesResult {
+  if (!files.length) return { ok: true, files: [] };
+  if (files.length > MAX_OUTBOUND_FILES) {
+    return { ok: false, error: `单次最多发送 ${MAX_OUTBOUND_FILES} 个文件（当前 ${files.length} 个）` };
+  }
+  for (const f of files) {
+    const size =
+      typeof f.content === 'string'
+        ? Buffer.byteLength(f.content, 'utf8')
+        : (f.content?.byteLength ?? 0);
+    if (size > MAX_OUTBOUND_FILE_BYTES) {
+      const mb = (size / (1024 * 1024)).toFixed(1);
+      return { ok: false, error: `文件超过 Discord 20MB 上限（${mb}MB）：${f.name}` };
+    }
+  }
+  return { ok: true, files };
 }

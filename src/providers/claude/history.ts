@@ -2,11 +2,14 @@
  * Claude Code 原生会话增量读取：<configDir>/projects/<encoded-cwd>/<sessionId>.jsonl
  * （configDir = ~/.claude、~/.claude-team 或任意 CLAUDE_CONFIG_DIR，见 config-dirs.ts）。
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import type { ChatEntry, PromptQuestion, TranscriptPollResult, TranscriptRef } from '../types.ts';
+
+const execFileAsync = promisify(execFile);
 import { readIncremental, readTailLines, type StreamCursor } from '../transcript-io.ts';
 import {
   claudeConfigDirFromEnv,
@@ -91,8 +94,8 @@ export function resolveClaudeTranscript(
       if (hit) return hit;
     }
   }
-  if (ref.cwd && !opts.strict) {
-    // 仅供上下文预览：跨所有配置目录取同 cwd 最新的会话
+  if (ref.cwd && !opts.strict && !ref.sessionId) {
+    // 仅供上下文预览（且未显式指定 sessionId 时）：跨所有配置目录取同 cwd 最新的会话
     const slug = encodeClaudeCwd(ref.cwd);
     let best: { path: string; mtime: number } | null = null;
     for (const root of roots) {
@@ -192,6 +195,90 @@ function listDarwinOpenPaths(pid: number): string[] {
   } catch {
     return [];
   }
+}
+
+async function readDarwinClaudeConfigDirAsync(
+  pid: number,
+  env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync('ps', ['eww', '-p', String(pid), '-o', 'command='], {
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    const m = /(?:^|\s)CLAUDE_CONFIG_DIR=(\S+)/.exec(stdout);
+    if (m?.[1]) {
+      return claudeConfigDirFromEnv({
+        HOME: env.HOME || homedir(),
+        CLAUDE_CONFIG_DIR: m[1],
+      });
+    }
+  } catch {
+    /* ignore */
+  }
+  return undefined;
+}
+
+async function listDarwinOpenPathsAsync(pid: number): Promise<string[]> {
+  try {
+    const { stdout } = await execFileAsync('lsof', ['-Fn', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 2500,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const paths: string[] = [];
+    for (const line of stdout.split('\n')) {
+      if (line.startsWith('n') && line.length > 1) paths.push(line.slice(1).trim());
+    }
+    return paths;
+  } catch {
+    return [];
+  }
+}
+
+/** 异步版 PID → 原生会话反查：在 macOS 上异步调用 ps/lsof 避免阻塞事件循环。 */
+export async function resolveClaudeSessionByPidAsync(
+  agentPid: number | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  opts: { procRoot?: string } = {},
+): Promise<{ sessionId: string; transcriptPath?: string } | null> {
+  if (!agentPid || agentPid <= 1) return null;
+
+  if (!opts.procRoot && process.platform === 'darwin') {
+    const explicitDir = await readDarwinClaudeConfigDirAsync(agentPid, env);
+    const candidateDirs = explicitDir ? [explicitDir] : resolveClaudeConfigDirs(env);
+
+    for (const configDir of candidateDirs) {
+      try {
+        const raw = JSON.parse(readFileSync(join(configDir, 'sessions', `${agentPid}.json`), 'utf8')) as {
+          pid?: number;
+          sessionId?: string;
+          cwd?: string;
+        };
+        const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : '';
+        const pidOk = raw.pid === undefined || raw.pid === agentPid;
+        if (SESSION_ID_RE.test(sessionId) && pidOk) {
+          const slug = typeof raw.cwd === 'string' && raw.cwd ? encodeClaudeCwd(raw.cwd) : undefined;
+          const transcriptPath = transcriptIn(configDir, slug, sessionId);
+          return transcriptPath ? { sessionId, transcriptPath } : { sessionId };
+        }
+      } catch {
+        /* try next configDir */
+      }
+    }
+
+    for (const target of await listDarwinOpenPathsAsync(agentPid)) {
+      const m = CLAUDE_TASKS_FD_RE.exec(target);
+      if (!m?.[1] || !m[2]) continue;
+      for (const configDir of candidateDirs) {
+        const transcriptPath = transcriptIn(configDir, m[1], m[2]);
+        if (transcriptPath) return { sessionId: m[2], transcriptPath };
+      }
+    }
+    return null;
+  }
+
+  return resolveClaudeSessionByPid(agentPid, env, opts);
 }
 
 export function resolveClaudeSessionByPid(

@@ -29,6 +29,8 @@ export type LiveTurnState = {
   prompt?: OutboundReplyRef;
   /** 用户刚发送 Esc / Ctrl+C 中断后标记，放行随后的切模型/思考强度操作 */
   interrupted?: boolean;
+  /** 最近一次原地 editAs 时间戳（0 表示尚未编辑过，首次进展更新立即生效） */
+  lastEditAt?: number;
   dirty: boolean;
 };
 
@@ -150,9 +152,22 @@ export function renderLiveCard(
 
 const RUNNING_STALE_MS = 120_000;
 
+export type LiveProgressIo = {
+  postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
+  editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;
+  recordMessages(memberId: string, ids: string[]): void;
+};
+
 export class LiveProgressTracker {
   #turns = new Map<string, LiveTurnState>();
-  #flushing = new Set<string>();
+  #flushChain = new Map<string, Promise<void>>();
+  #activeDrain = new Set<string>();
+  #throttleTimers = new Map<string, NodeJS.Timeout>();
+  #editThrottleMs: number;
+
+  constructor(opts: { editThrottleMs?: number } = {}) {
+    this.#editThrottleMs = opts.editThrottleMs ?? 1200;
+  }
 
   get(memberId: string): LiveTurnState | undefined {
     return this.#turns.get(memberId);
@@ -191,6 +206,7 @@ export class LiveProgressTracker {
       active: opts.active,
       viaReaction: opts.viaReaction ?? false,
       prompt: opts.prompt,
+      lastEditAt: 0,
       dirty: opts.active,
     };
     this.#turns.set(memberId, state);
@@ -322,79 +338,147 @@ export class LiveProgressTracker {
     return state;
   }
 
-  /** 将当前实况卡片同步到 IM 平台（串行防重发，支持首次 postAs + 后续原地 editAs）。 */
-  async flush(
-    member: Member,
-    io: {
-      postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
-      editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;
-      recordMessages(memberId: string, ids: string[]): void;
-    },
-  ): Promise<void> {
-    const state = this.#turns.get(member.id);
-    if (!state || !state.dirty) return;
-    if (!state.active && !state.cardMessageId) {
-      state.dirty = false;
-      return;
-    }
-    if (this.#flushing.has(member.id)) return;
-
-    this.#flushing.add(member.id);
-    try {
-      while (true) {
-        const cur = this.#turns.get(member.id);
-        if (!cur || !cur.dirty) break;
-        if (!cur.active && !cur.cardMessageId) {
-          cur.dirty = false;
-          break;
-        }
-        cur.dirty = false;
-        const msg = renderLiveCard(cur, member.roleColor || 0x58a6ff);
-        if (cur.cardMessageId && io.editAs) {
-          const ok = await io.editAs(member, cur.cardMessageId, msg);
-          if (ok) continue;
-        }
-        if (!cur.cardMessageId) {
-          const ids = await io.postAs(member, msg);
-          if (ids[0]) {
-            cur.cardMessageId = ids[0];
-            io.recordMessages(member.id, ids);
-          }
-        }
-      }
-    } finally {
-      this.#flushing.delete(member.id);
+  #clearThrottleTimer(memberId: string): void {
+    const timer = this.#throttleTimers.get(memberId);
+    if (timer) {
+      clearTimeout(timer);
+      this.#throttleTimers.delete(memberId);
     }
   }
 
-  /** 结束本轮：若曾展示过实况卡片，原地定格为「已完成/出错」，随后清理本轮状态。 */
+  /** 将当前实况卡片同步到 IM 平台（按成员串行队列防竞态与重发，非终态连续编辑按间隔节流合并）。 */
+  async flush(
+    member: Member,
+    io: LiveProgressIo,
+    opts?: { force?: boolean },
+  ): Promise<void> {
+    const state = this.#turns.get(member.id);
+    if (!state) return;
+    await this.#flushState(state, member, io, Boolean(opts?.force));
+  }
+
+  async #flushState(
+    state: LiveTurnState,
+    member: Member,
+    io: LiveProgressIo,
+    force: boolean,
+  ): Promise<void> {
+    if (force) {
+      this.#clearThrottleTimer(member.id);
+    }
+    if (!force && this.#activeDrain.has(member.id)) {
+      await this.#flushChain.get(member.id);
+      return;
+    }
+    if (!force && !state.dirty) return;
+
+    const prev = this.#flushChain.get(member.id) ?? Promise.resolve();
+    this.#activeDrain.add(member.id);
+    const next = prev
+      .catch(() => {})
+      .then(() => this.#drainState(state, member, io, force))
+      .finally(() => {
+        if (this.#flushChain.get(member.id) === next) {
+          this.#flushChain.delete(member.id);
+          this.#activeDrain.delete(member.id);
+        }
+      });
+    this.#flushChain.set(member.id, next);
+    await next;
+  }
+
+  async #drainState(
+    state: LiveTurnState,
+    member: Member,
+    io: LiveProgressIo,
+    force: boolean,
+  ): Promise<void> {
+    while (state.dirty) {
+      if (!state.active && !state.cardMessageId) {
+        state.dirty = false;
+        break;
+      }
+
+      const isImmediate =
+        force ||
+        !state.cardMessageId ||
+        state.phase === 'done' ||
+        state.phase === 'error' ||
+        state.phase === 'paused';
+
+      if (!isImmediate && state.cardMessageId && this.#editThrottleMs > 0 && state.lastEditAt) {
+        const waitMs = state.lastEditAt + this.#editThrottleMs - Date.now();
+        if (waitMs > 0) {
+          if (!this.#throttleTimers.has(member.id)) {
+            const timer = setTimeout(() => {
+              this.#throttleTimers.delete(member.id);
+              void this.flush(member, io);
+            }, waitMs);
+            timer.unref?.();
+            this.#throttleTimers.set(member.id, timer);
+          }
+          break;
+        }
+      }
+
+      this.#clearThrottleTimer(member.id);
+      state.dirty = false;
+      const msg = renderLiveCard(state, member.roleColor || 0x58a6ff);
+      if (state.cardMessageId && io.editAs) {
+        const ok = await io.editAs(member, state.cardMessageId, msg);
+        state.lastEditAt = Date.now();
+        if (ok) continue;
+      } else if (!state.cardMessageId) {
+        const ids = await io.postAs(member, msg);
+        if (ids[0]) {
+          state.cardMessageId = ids[0];
+          state.lastEditAt = 0;
+          io.recordMessages(member.id, ids);
+        }
+      }
+    }
+  }
+
+  /** 结束本轮：等待在途刷新落地，若曾展示过实况卡片则原地定格为「已完成/出错」，再清理本轮状态。 */
   async finishTurn(
     member: Member,
     outcome: 'done' | 'error',
-    io: {
-      postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
-      editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;
-      recordMessages(memberId: string, ids: string[]): void;
-    },
+    io: LiveProgressIo,
   ): Promise<void> {
     const state = this.#turns.get(member.id);
     if (!state) return;
 
+    this.#clearThrottleTimer(member.id);
     for (const item of state.items) {
       if (item.kind === 'tool' && item.status === 'running') {
         item.status = outcome === 'error' ? 'error' : 'ok';
       }
     }
     state.phase = outcome;
+    state.dirty = true;
 
-    if (state.cardMessageId) {
-      state.dirty = true;
-      await this.flush(member, io);
+    const inflight = this.#flushChain.get(member.id);
+    if (inflight) {
+      await inflight.catch(() => {});
     }
-    this.#turns.delete(member.id);
+
+    if (state.cardMessageId && state.dirty) {
+      await this.#flushState(state, member, io, true);
+    }
+    if (this.#turns.get(member.id) === state) {
+      this.#turns.delete(member.id);
+    }
   }
 
   clear(memberId: string): void {
+    this.#clearThrottleTimer(memberId);
     this.#turns.delete(memberId);
+  }
+
+  stop(): void {
+    for (const timer of this.#throttleTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.#throttleTimers.clear();
   }
 }

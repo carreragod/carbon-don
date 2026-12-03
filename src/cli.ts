@@ -238,6 +238,7 @@ async function main(): Promise<void> {
           panes: number;
           uptimeSec: number;
           nodes?: { nodeId: string; online: boolean; local?: boolean }[];
+          transport?: { status: string; pingMs?: number };
         };
         if (j.mode === 'node') {
           console.log(
@@ -247,8 +248,11 @@ async function main(): Promise<void> {
           const nodeDesc = j.nodes?.length
             ? `，节点：${j.nodes.map((n) => `${n.nodeId}(${n.local ? '本机' : n.online ? '在线' : '离线'})`).join('、')}`
             : '';
+          const transportDesc = j.transport
+            ? `，Discord=${j.transport.status}${j.transport.pingMs !== undefined ? `(${j.transport.pingMs}ms)` : ''}`
+            : '';
           console.log(
-            `daemon: 🟢 在线（在场 ${j.members} 位，发现 ${j.panes} 个 Agent，已运行 ${j.uptimeSec}s${nodeDesc}）`,
+            `daemon: 🟢 在线（在场 ${j.members} 位，发现 ${j.panes} 个 Agent，已运行 ${j.uptimeSec}s${transportDesc}${nodeDesc}）`,
           );
         }
       } else {

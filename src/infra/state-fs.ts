@@ -11,9 +11,11 @@ export function readJson<T>(path: string, fallback: T): T {
   }
 }
 
+let tmpSeq = 0;
+
 export function writeJsonAtomic(path: string, data: unknown, mode = 0o600): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp.${process.pid}.${Date.now()}`;
+  const tmp = `${path}.tmp.${process.pid}.${Date.now()}.${++tmpSeq}`;
   writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode });
   renameSync(tmp, path);
 }

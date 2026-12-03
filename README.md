@@ -19,7 +19,7 @@
 
 ## 环境要求
 
-- **Node.js `>= 20.12.0`**
+- **Node.js `>= 20.12.0`**（安装预构建 Release 包）；若直接从源码运行/测试（`npm run daemon` / `npm test`），需 **Node.js `>= 22.18.0`**（推荐 `24+`）
 - **`tmux`**、**`jq`**、**`curl`**、**`openssl`**（Linux / macOS 均原生支持）
 - 已安装 **Claude Code** 或 **`agy`**
 
@@ -203,6 +203,7 @@ carbon-don doctor
 | `/keys [target] [key]` | 打开遥控面板：热切模型与思考强度、发送快捷键（聊天直接发 `!esc`、`!alt-m` 同样生效） |
 | `/mode [target] [level]` | 切换推送级别：`verbose`（实时进展单卡）、`reply`（仅推答复，点 👀 临时追看）、`quiet` |
 | `/crew` | 查看当前在场小弟花名册与快捷退场按钮 |
+| `/end` | 在单聊频道/子区一键结束当前单聊并清理房间（不杀终端进程；也可直接发 `结束`） |
 | `/rename` / `/leave` / `/history` / `/all` / `/clear` / `/ping` | 改名、请出、拉取原生历史、群聊广播、清屏、集群健康检查 |
 
 ### 终端 CLI / Skill 口头指令

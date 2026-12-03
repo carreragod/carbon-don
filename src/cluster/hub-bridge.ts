@@ -43,6 +43,7 @@ type ConnectedNode = {
   info: NodeInfo;
   ws: WebSocket;
   alive: boolean;
+  notifiedConnected: boolean;
   pending: Map<string, PendingRpc>;
 };
 
@@ -82,7 +83,7 @@ export class ClusterHubServer {
 
     const server = createServer((req, res) => {
       if (req.method === 'GET' && req.url === '/health') {
-        const raw = JSON.stringify({ ok: true, nodes: this.listNodes() });
+        const raw = JSON.stringify({ ok: true });
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Length': Buffer.byteLength(raw),
@@ -270,7 +271,13 @@ export class ClusterHubServer {
       connectedAt: new Date().toISOString(),
       online: true,
     };
-    const conn: ConnectedNode = { info, ws, alive: true, pending: new Map() };
+    const conn: ConnectedNode = {
+      info,
+      ws,
+      alive: true,
+      notifiedConnected: false,
+      pending: new Map(),
+    };
     this.#nodes.set(nodeId, conn);
     this.#knownInfo.set(nodeId, info);
 
@@ -306,9 +313,6 @@ export class ClusterHubServer {
     });
 
     log.info('远端节点已接入集群', { nodeId });
-    void Promise.resolve(this.#handlers.onNodeConnected?.(info)).catch((err) =>
-      log.warn('节点接入回调异常', { nodeId, err: String(err) }),
-    );
   }
 
   async #handleMessage(nodeId: string, conn: ConnectedNode, raw: RawData): Promise<void> {
@@ -331,7 +335,10 @@ export class ClusterHubServer {
           hostname: conn.info.hostname,
           platform: conn.info.platform,
         });
-        await this.#handlers.onNodeConnected?.(conn.info);
+        if (!conn.notifiedConnected) {
+          conn.notifiedConnected = true;
+          await this.#handlers.onNodeConnected?.(conn.info);
+        }
         return;
       }
 

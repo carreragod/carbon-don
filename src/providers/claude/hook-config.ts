@@ -4,7 +4,7 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { backupAndWriteJson, loadJsonObject } from '../hook-fs.ts';
+import { backupAndWriteJson, formatHookCommand, loadJsonObject } from '../hook-fs.ts';
 import type { HookInstallContext, HookInstallReport } from '../types.ts';
 import { resolveClaudeConfigDirs } from './config-dirs.ts';
 
@@ -12,7 +12,7 @@ type ClaudeHookHandler = { type: 'command'; command: string; timeout?: number };
 type ClaudeMatcherGroup = { matcher?: string; hooks: ClaudeHookHandler[] };
 type ClaudeHooksMap = Record<string, ClaudeMatcherGroup[]>;
 
-const OUR_CMD_RE = /carbon-don-hook\.sh\s+--provider\s+claude(?:\s|$)/;
+const OUR_CMD_RE = /carbon-don-hook\.sh['"]?\s+--provider\s+claude(?:\s|$)/;
 export const CLAUDE_OBSERVE_EVENTS = [
   'SessionStart',
   'UserPromptSubmit',
@@ -65,7 +65,7 @@ function installInto(configDir: string, hookScriptPath: string): HookInstallRepo
   const before = JSON.stringify(current);
 
   const next = stripOurs(current);
-  const command = `${hookScriptPath} --provider claude`;
+  const command = formatHookCommand(hookScriptPath, 'claude');
   for (const event of CLAUDE_OBSERVE_EVENTS) {
     const groups = Array.isArray(next[event]) ? next[event]! : [];
     const matcher = EVENT_MATCHERS[event];

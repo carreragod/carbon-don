@@ -82,7 +82,7 @@ function buildStyledEmbed(
   if (msg.title) {
     embed.setAuthor({
       name: msg.title,
-      ...(opts.providerIconUrl ? { iconURL: opts.providerIconUrl } : {}),
+      ...(style !== 'user_echo' && opts.providerIconUrl ? { iconURL: opts.providerIconUrl } : {}),
     });
   } else if (style === 'user_echo') {
     embed.setAuthor({ name: '👤 我（终端输入）' });
@@ -315,7 +315,7 @@ export async function editViaWebhook(
       });
       return true;
     } catch (err) {
-      log.debug('原地刷新提问卡片失败', { alias: member.alias, messageId, err: String(err) });
+      log.warn('原地刷新提问卡片失败', { alias: member.alias, messageId, err: String(err) });
       return false;
     }
   }
@@ -347,7 +347,7 @@ export async function editViaWebhook(
     });
     return true;
   } catch (err) {
-    log.debug('原地刷新 Webhook 卡片失败', { alias: member.alias, messageId, err: String(err) });
+    log.warn('原地刷新 Webhook 卡片失败', { alias: member.alias, messageId, err: String(err) });
     return false;
   }
 }

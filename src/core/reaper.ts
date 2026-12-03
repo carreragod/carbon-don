@@ -14,6 +14,8 @@ export type ReaperDeps = {
   onOffline(member: Member, state: Exclude<PresenceState, 'ok'>): Promise<void>;
   onCleanupOrphans?(): Promise<void>;
   verifyPresence?: (member: Member) => Promise<PresenceState>;
+  /** 可选：批量校验所有成员状态（单次采集 tmux/ps 快照，避免 N 次子进程扫描） */
+  verifyBatch?: (members: Member[]) => Promise<Map<string, PresenceState>>;
 };
 
 export class Reaper {
@@ -42,9 +44,18 @@ export class Reaper {
     let reaped = 0;
     const verify = this.#deps.verifyPresence ?? verifyMemberPresence;
     try {
-      for (const member of this.#deps.registry.list()) {
+      const members = this.#deps.registry.list();
+      const batchStates =
+        members.length && this.#deps.verifyBatch
+          ? await this.#deps.verifyBatch(members).catch((err) => {
+              log.warn('批量巡检成员状态失败，回退逐个校验', String(err));
+              return null;
+            })
+          : null;
+
+      for (const member of members) {
         try {
-          const state = await verify(member);
+          const state = batchStates?.get(member.id) ?? (await verify(member));
           if (state === 'node_offline') {
             // 远端笔记本休眠或短暂断网时保留成员身份，等待节点自动重连
             continue;

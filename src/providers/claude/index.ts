@@ -7,7 +7,7 @@ import { detectClaude } from './detect.ts';
 import {
   fetchClaudeHistory,
   pollClaudeTranscript,
-  resolveClaudeSessionByPid,
+  resolveClaudeSessionByPidAsync,
   resolveClaudeTranscript,
 } from './history.ts';
 import { installClaudeHook, uninstallClaudeHook } from './hook-config.ts';
@@ -79,9 +79,9 @@ export const claudeProvider: AgentProvider = {
   normalizeHook: normalizeClaudeHook,
   pollTranscript: pollClaudeTranscript,
   fetchHistory: fetchClaudeHistory,
-  resolveNativeSession: ({ paneId, agentPid, cwd, allowCwdFallback, env }) => {
+  resolveNativeSession: async ({ paneId, agentPid, cwd, allowCwdFallback, env }) => {
     // 严格模式也能凭 PID 精准命中 cl / clt 会话（/proc/<pid>/environ + sessions/<pid>.json 或 fd）
-    const byPid = resolveClaudeSessionByPid(agentPid, env);
+    const byPid = await resolveClaudeSessionByPidAsync(agentPid, env);
     if (byPid) return byPid;
     if (!allowCwdFallback) return null;
     const transcriptPath = resolveClaudeTranscript({ paneId, cwd }, env, { strict: false });

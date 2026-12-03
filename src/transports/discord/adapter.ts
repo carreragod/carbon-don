@@ -9,6 +9,7 @@ import {
   MessageFlags,
   Partials,
   PermissionFlagsBits,
+  Status,
   type Guild,
   type Message,
   type MessageReaction,
@@ -114,6 +115,7 @@ import {
 } from './roles.ts';
 import {
   archiveSoloThread,
+  cleanupOrphanSoloChannels,
   createSoloChannel,
   createSoloThread,
   deleteSoloChannel,
@@ -267,6 +269,19 @@ export class DiscordTransport implements ChatTransport {
       }
     });
     this.#client.on(Events.Error, (err) => log.error('Discord Gateway 错误', err));
+    this.#client.on(Events.Warn, (info) => log.warn('Discord Gateway 警告', info));
+    this.#client.on(Events.ShardDisconnect, (event, shardId) =>
+      log.warn('Discord Gateway 断连', { shardId, code: event.code, reason: event.reason }),
+    );
+    this.#client.on(Events.ShardReconnecting, (shardId) =>
+      log.warn('Discord Gateway 正在重连...', { shardId }),
+    );
+    this.#client.on(Events.ShardResume, (shardId, replayedEvents) =>
+      log.info('Discord Gateway 已恢复会话', { shardId, replayedEvents }),
+    );
+    this.#client.on(Events.ShardReady, (shardId) =>
+      log.info('Discord Gateway Shard 就绪', { shardId }),
+    );
 
     const readyPromise = new Promise<void>((resolve, reject) => {
       this.#client.once(Events.ClientReady, () => resolve());
@@ -404,10 +419,12 @@ export class DiscordTransport implements ChatTransport {
           : `💬 直接 **Reply** 我或输入 \`@${member.alias}\` 即可下达指令。`,
       );
     } else if (soloRoomKind === 'channel') {
-      lines.push('💬 专属单聊频道：直接打字即注入终端，发 `退下` 或点下方按钮可随时收工并清理本频道。');
+      lines.push(
+        '💬 专属单聊频道：直接打字即注入终端，发 `/end`（或 `结束` / `退下`）或点下方按钮可随时收工并清理本频道。',
+      );
     } else {
       lines.push(
-        '💬 专属单聊子区：直接打字即注入终端，发 `退下` 或点下方按钮可随时收工。（给 Bot 身份组开启「管理频道」权限后将自动升级为独立频道）',
+        '💬 专属单聊子区：直接打字即注入终端，发 `/end`（或 `结束` / `退下`）或点下方按钮可随时收工。（给 Bot 身份组开启「管理频道」权限后将自动升级为独立频道）',
       );
     }
 
@@ -468,13 +485,16 @@ export class DiscordTransport implements ChatTransport {
     );
   }
 
-  async dismissPersona(member: Member, reasonText: string): Promise<{ roleDeleted: boolean }> {
+  async dismissPersona(
+    member: Member,
+    reasonText: string,
+  ): Promise<{ roleDeleted: boolean; soloChannelDeleted?: boolean }> {
     const guild = this.#requireGuild();
 
     if (member.scope === 'solo' && member.soloRoomKind === 'channel') {
       if (member.threadId) this.#soloWebhooks.delete(member.threadId);
-      await deleteSoloChannel(guild, member.threadId, reasonText);
-      return { roleDeleted: true };
+      const soloChannelDeleted = await deleteSoloChannel(guild, member.threadId, reasonText);
+      return { roleDeleted: true, soloChannelDeleted };
     }
 
     const webhook = await this.#resolveWebhook(member);
@@ -573,8 +593,26 @@ export class DiscordTransport implements ChatTransport {
     return cleanupOrphanGuildRoles(guild, activeRoleIds, knownRoleIds);
   }
 
+  async cleanupOrphanSoloChannels(
+    activeChannelIds: Set<string>,
+    knownChannelIds: Set<string>,
+  ): Promise<string[]> {
+    const guild = this.#requireGuild();
+    return cleanupOrphanSoloChannels(guild, activeChannelIds, knownChannelIds);
+  }
+
   async syncAvatarAssets(files: AvatarAssetFile[]): Promise<string[]> {
     return syncDiscordAvatarAssets(this.#client, files);
+  }
+
+  getConnectionHealth(): { status: string; pingMs?: number } {
+    const rawStatus = this.#client.ws.status;
+    const statusName = typeof Status[rawStatus] === 'string' ? Status[rawStatus].toLowerCase() : String(rawStatus);
+    const ping = this.#client.ws.ping;
+    return {
+      status: statusName,
+      ...(Number.isFinite(ping) && ping >= 0 ? { pingMs: Math.round(ping) } : {}),
+    };
   }
 
   async #onMessage(msg: Message): Promise<void> {
@@ -722,7 +760,14 @@ export class DiscordTransport implements ChatTransport {
     const cacheKey = encodePaneRef(paneId, nodeId);
     const preview = await this.#handlers!.peekPaneContext(paneId, nodeId);
     if (preview) {
-      this.#cachedPeeks.set(cacheKey, { preview, at: Date.now() });
+      const now = Date.now();
+      this.#cachedPeeks.delete(cacheKey);
+      this.#cachedPeeks.set(cacheKey, { preview, at: now });
+      for (const [k, v] of this.#cachedPeeks.entries()) {
+        if (now - v.at > 60_000 || this.#cachedPeeks.size > 30) {
+          this.#cachedPeeks.delete(k);
+        }
+      }
     } else {
       this.#cachedPeeks.delete(cacheKey);
     }

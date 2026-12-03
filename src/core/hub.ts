@@ -5,7 +5,8 @@
  * 本文件零平台 SDK 依赖（不 import discord.js），可配合内存 MockTransport 全链路单测。
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import {
   NodeOfflineError,
@@ -70,11 +71,25 @@ import {
   loadCustomAvatarUrls,
   pickRandomAvatar,
 } from './avatars.ts';
-import { detectSinglePane, discoverAgentPanes, verifyMemberPresence, type PresenceState } from './discover.ts';
+import {
+  detectPaneFrom,
+  detectSinglePane,
+  discoverAgentPanes,
+  takePresenceSnapshot,
+  verifyMemberPresence,
+  verifyMemberPresenceFromSnapshot,
+  type PresenceState,
+} from './discover.ts';
 import { EchoGuard } from './echo-guard.ts';
 import { injectToMember } from './injector.ts';
 import { LiveProgressTracker } from './live-progress.ts';
-import { formatInboundWithAttachments, validateOutboundFiles } from './media.ts';
+import {
+  formatInboundWithAttachments,
+  MAX_OUTBOUND_FILE_BYTES,
+  MAX_OUTBOUND_FILES,
+  validateInlineFiles,
+  validateOutboundFiles,
+} from './media.ts';
 import { Reaper } from './reaper.ts';
 import { MemberRegistry, sanitizeAlias } from './registry.ts';
 import { routeInboundMessage } from './router.ts';
@@ -115,7 +130,7 @@ export class CarbonDonHub {
   readonly registry: MemberRegistry;
   readonly sessionIndex = new SessionIndex();
   readonly echoGuard = new EchoGuard();
-  readonly liveProgress = new LiveProgressTracker();
+  readonly liveProgress: LiveProgressTracker;
   readonly watcher: TranscriptWatcher;
   readonly reaper: Reaper;
 
@@ -125,6 +140,7 @@ export class CarbonDonHub {
   #transport: ChatTransport;
   #startedAt = Date.now();
   #dismissing = new Set<string>();
+  #joining = new Map<string, Promise<JoinOutcome>>();
   #syncedAvatarUrls: string[] = [];
   /** 记住每个小弟正在处理的那条老大消息，驱动 📨 → 👀 → ✅/❌ 反应流转，以及点 👀 临时追看实时过程 */
   #pendingMsg = new Map<
@@ -155,6 +171,7 @@ export class CarbonDonHub {
     capturePaneFn?: (paneId: string, lines?: number) => Promise<string>;
     questionDismissDelayMs?: number;
     modelSwitchWaitMs?: number;
+    liveEditThrottleMs?: number;
   }) {
     this.#cfg = opts.config;
     this.#localNodeLabel = sanitizeNodeName(
@@ -162,6 +179,7 @@ export class CarbonDonHub {
     );
     this.registry = opts.registry;
     this.#transport = opts.transport;
+    this.liveProgress = new LiveProgressTracker({ editThrottleMs: opts.liveEditThrottleMs });
     this.#verifyPresence = opts.verifyPresence ?? verifyMemberPresence;
     this.#sendKeysFn = opts.sendKeysFn;
     this.#sendRawKeysFn = opts.sendRawKeysFn ?? sendRawKeys;
@@ -180,6 +198,29 @@ export class CarbonDonHub {
     this.reaper = new Reaper({
       registry: this.registry,
       verifyPresence: (m) => this.#verifyPresenceForMember(m),
+      ...(opts.verifyPresence
+        ? {}
+        : {
+            verifyBatch: async (members: Member[]) => {
+              const states = new Map<string, PresenceState>();
+              const locals = members.filter((m) => !m.nodeId);
+              const remotes = members.filter((m) => Boolean(m.nodeId));
+              if (locals.length) {
+                const snap = await takePresenceSnapshot();
+                for (const m of locals) {
+                  states.set(m.id, verifyMemberPresenceFromSnapshot(m, snap));
+                }
+              }
+              if (remotes.length) {
+                await Promise.all(
+                  remotes.map(async (m) => {
+                    states.set(m.id, await this.#verifyPresenceForMember(m));
+                  }),
+                );
+              }
+              return states;
+            },
+          }),
       onOffline: async (member, state) => {
         const reason =
           state === 'pane_dead'
@@ -191,6 +232,7 @@ export class CarbonDonHub {
       },
       onCleanupOrphans: async () => {
         await this.cleanupOrphanRoles();
+        await this.cleanupOrphanSoloChannels();
       },
     });
   }
@@ -504,6 +546,9 @@ export class CarbonDonHub {
 
     const pane = await getPane(paneId);
     if (!pane) return { ok: false, error: `找不到 pane ${paneId}` };
+    if (this.#cfg.sessionAllowlist.length && !this.#cfg.sessionAllowlist.includes(pane.session)) {
+      return { ok: false, error: `session "${pane.session}" 不在 SESSION_ALLOWLIST 中` };
+    }
     const screenTail = await this.#capturePaneFn(paneId, args.lines ?? 45).catch(() => '');
     return { ok: true, pane: this.#toTmuxPaneView(pane, undefined), screenTail };
   }
@@ -532,6 +577,14 @@ export class CarbonDonHub {
       }
     }
 
+    if (this.#cfg.sessionAllowlist.length) {
+      const pane = await getPane(paneId);
+      if (!pane) return { ok: false, error: `找不到 pane ${paneId}` };
+      if (!this.#cfg.sessionAllowlist.includes(pane.session)) {
+        return { ok: false, error: `session "${pane.session}" 不在 SESSION_ALLOWLIST 中` };
+      }
+    }
+
     try {
       await this.#sendRawKeysFn(paneId, args.keys);
       const waitMs = Math.max(0, Math.min(args.waitMs ?? 350, 5_000));
@@ -552,6 +605,12 @@ export class CarbonDonHub {
     const targetNodeId = normalizeNodeId(args.nodeId ?? parsed.nodeId, this.#localNodeLabel);
     const nodeLabel = targetNodeId ?? this.#localNodeLabel;
 
+    const matchesSession = (m: Member, session: string): boolean => {
+      if (m.paneSession) return m.paneSession === session;
+      const prefix = m.nodeId ? `${m.nodeId} · ${session} · ` : `${session} · `;
+      return m.paneDisplay.startsWith(prefix);
+    };
+
     // 若待关闭的 pane / session 中有已入群小弟，提前找出来并在关闭后立刻优雅退场
     const toDismiss =
       args.kind === 'pane'
@@ -560,7 +619,7 @@ export class CarbonDonHub {
           )
         : this.registry
             .listByNode(targetNodeId)
-            .filter((m) => m.paneDisplay.includes(`${cleanTarget} ·`));
+            .filter((m) => matchesSession(m, cleanTarget));
 
     if (targetNodeId) {
       if (!this.#cluster?.isOnline(targetNodeId)) {
@@ -576,6 +635,19 @@ export class CarbonDonHub {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     } else {
+      if (this.#cfg.sessionAllowlist.length) {
+        if (args.kind === 'session') {
+          if (!this.#cfg.sessionAllowlist.includes(cleanTarget)) {
+            return { ok: false, error: `session "${cleanTarget}" 不在 SESSION_ALLOWLIST 中` };
+          }
+        } else {
+          const pane = await getPane(cleanTarget);
+          if (!pane) return { ok: false, error: `找不到 pane ${cleanTarget}` };
+          if (!this.#cfg.sessionAllowlist.includes(pane.session)) {
+            return { ok: false, error: `session "${pane.session}" 不在 SESSION_ALLOWLIST 中` };
+          }
+        }
+      }
       try {
         if (args.kind === 'session') await killSession(cleanTarget);
         else await killPane(cleanTarget);
@@ -699,17 +771,23 @@ export class CarbonDonHub {
   async #fetchHistoryForMember(
     member: Member,
     limit: number,
+    timeoutMs?: number,
   ): Promise<{ entries: ChatEntry[]; source?: string }> {
     if (member.nodeId) {
       if (!this.#cluster?.isOnline(member.nodeId)) return { entries: [] };
-      return this.#cluster.call(member.nodeId, 'fetchHistory', {
-        providerId: member.providerId,
-        paneId: member.paneId,
-        sessionId: member.sessionId,
-        transcriptPath: member.transcriptPath,
-        cwd: member.cwd,
-        limit,
-      });
+      return this.#cluster.call(
+        member.nodeId,
+        'fetchHistory',
+        {
+          providerId: member.providerId,
+          paneId: member.paneId,
+          sessionId: member.sessionId,
+          transcriptPath: member.transcriptPath,
+          cwd: member.cwd,
+          limit,
+        },
+        timeoutMs,
+      );
     }
     const provider = getProvider(member.providerId);
     if (!provider) return { entries: [] };
@@ -724,6 +802,49 @@ export class CarbonDonHub {
     );
   }
 
+  /** 单聊新入场时自动回放最近 1~2 条原生对话历史，方便老大直接衔接上下文。 */
+  async #postSoloRecentHistory(member: Member): Promise<void> {
+    if (member.scope !== 'solo') return;
+    if (!member.sessionId && !member.transcriptPath) return;
+    try {
+      const { entries } = await this.#fetchHistoryForMember(member, 2, 5_000);
+      const turns = entries
+        .filter((e) => e.role === 'user' || (e.role === 'assistant' && e.isFinal !== false))
+        .slice(-2);
+      if (!turns.length) return;
+
+      const postedIds: string[] = [];
+      for (const e of turns) {
+        const text = e.text.trim();
+        if (!text) continue;
+        const ids = await this.#transport.postAs(
+          member,
+          e.role === 'user'
+            ? {
+                style: 'user_echo',
+                title: '📜 最近历史 · 👤 我',
+                text: text.length > 800 ? `${text.slice(0, 799)}…` : text,
+              }
+            : {
+                style: 'reply',
+                title: '📜 最近历史',
+                text,
+              },
+        );
+        postedIds.push(...ids);
+      }
+      if (postedIds.length) {
+        this.registry.recordMessages(member.id, postedIds);
+      }
+    } catch (err) {
+      log.debug('单聊回放最近历史失败（忽略）', {
+        alias: member.alias,
+        nodeId: member.nodeId,
+        err: String(err),
+      });
+    }
+  }
+
   async #resolveAttachmentsForMember(
     member: Member,
     attachments: InboundAttachment[],
@@ -733,17 +854,26 @@ export class CarbonDonHub {
     const cached = nodeCache.get(member.nodeId);
     if (cached) return cached;
 
-    const payloads: SerializedFilePayload[] = [];
-    const payloadIndices: number[] = [];
+    const MAX_BATCH_RAW_BYTES = 18 * 1024 * 1024; // 单批 base64 后 ≤ 24MB，低于 32MB WS 帧上限
+    const items: { origIdx: number; payload: SerializedFilePayload; rawBytes: number }[] = [];
     for (let i = 0; i < attachments.length; i++) {
       const att = attachments[i]!;
       if (att.localPath && existsSync(att.localPath)) {
         try {
-          payloads.push({
-            name: att.name,
-            base64: readFileSync(att.localPath).toString('base64'),
+          const buf = await readFile(att.localPath);
+          if (buf.byteLength > MAX_OUTBOUND_FILE_BYTES) {
+            log.warn('跳过超过单文件 20MB 上限的远端附件', {
+              nodeId: member.nodeId,
+              name: att.name,
+              bytes: buf.byteLength,
+            });
+            continue;
+          }
+          items.push({
+            origIdx: i,
+            payload: { name: att.name, base64: buf.toString('base64') },
+            rawBytes: buf.byteLength,
           });
-          payloadIndices.push(i);
         } catch {
           /* 读取失败保留为传输失败 */
         }
@@ -755,26 +885,42 @@ export class CarbonDonHub {
       localPath: undefined,
     }));
 
-    if (payloads.length && this.#cluster?.isOnline(member.nodeId)) {
-      try {
-        const res = await this.#cluster.call(
-          member.nodeId,
-          'saveInboundFiles',
-          { files: payloads },
-          30_000,
-        );
-        for (let k = 0; k < payloadIndices.length; k++) {
-          const origIdx = payloadIndices[k]!;
-          const remotePath = res.localPaths[k];
-          if (remotePath) {
-            cloned[origIdx]!.localPath = remotePath;
-          }
+    if (items.length && this.#cluster?.isOnline(member.nodeId)) {
+      const batches: (typeof items)[] = [];
+      let curBatch: typeof items = [];
+      let curBytes = 0;
+      for (const item of items) {
+        if (curBatch.length && curBytes + item.rawBytes > MAX_BATCH_RAW_BYTES) {
+          batches.push(curBatch);
+          curBatch = [];
+          curBytes = 0;
         }
-      } catch (err) {
-        log.warn('向远端节点传输附件失败', {
-          nodeId: member.nodeId,
-          err: String(err),
-        });
+        curBatch.push(item);
+        curBytes += item.rawBytes;
+      }
+      if (curBatch.length) batches.push(curBatch);
+
+      for (const batch of batches) {
+        try {
+          const res = await this.#cluster.call(
+            member.nodeId,
+            'saveInboundFiles',
+            { files: batch.map((b) => b.payload) },
+            30_000,
+          );
+          for (let k = 0; k < batch.length; k++) {
+            const origIdx = batch[k]!.origIdx;
+            const remotePath = res.localPaths[k];
+            if (remotePath) {
+              cloned[origIdx]!.localPath = remotePath;
+            }
+          }
+        } catch (err) {
+          log.warn('向远端节点传输附件失败', {
+            nodeId: member.nodeId,
+            err: String(err),
+          });
+        }
       }
     }
 
@@ -872,20 +1018,24 @@ export class CarbonDonHub {
             : '主群';
         return `${m.emoji} **${m.alias}** 已${res.updated ? '更新并' : ''}进入${where}（\`${m.paneDisplay}\`）`;
       },
-      onLeaveCommand: async ({ target, all }) => {
+      onLeaveCommand: async ({ target, all, channelId, reason }) => {
         if (all || target?.toLowerCase() === 'all') {
           const allMembers = this.registry.list();
           if (!allMembers.length) return '作战室里目前没有在场的小弟。';
           for (const m of allMembers) {
-            await this.dismissMember(m.id, '🚪 老大下令全员退下');
+            await this.dismissMember(m.id, reason ?? '🚪 老大下令全员退下');
           }
           return `✅ 已让全部 ${allMembers.length} 名小弟退下。`;
         }
-        if (!target) return '请指定要退下的小弟，或传 `all: true` 清场。';
-        const m = this.registry.findByTarget(target);
-        if (!m) return `找不到在场的小弟 \`${target}\`。`;
-        await this.dismissMember(m.id, '🚪 老大在群里请出退下');
-        return `✅ **${m.alias}** 已退下。`;
+        const resolved = target
+          ? this.registry.findByTarget(target)
+          : channelId
+            ? this.registry.findByThread(channelId)
+            : undefined;
+        if (!target && !resolved) return '请指定要退下的小弟，或传 `all: true` 清场。';
+        if (!resolved) return `找不到在场的小弟 \`${target}\`。`;
+        await this.dismissMember(resolved.id, reason ?? '🚪 老大在群里请出退下');
+        return `✅ **${resolved.alias}** 已退下。`;
       },
       onRenameCommand: async ({ target, newName }) => {
         const res = await this.renameMember(target, newName);
@@ -901,7 +1051,7 @@ export class CarbonDonHub {
           if (mode === 'verbose') {
             turn.active = true;
             turn.dirty = true;
-            await this.liveProgress.flush(updated, this.#liveIo());
+            await this.liveProgress.flush(updated, this.#liveIo(), { force: true });
           } else if (!turn.viaReaction) {
             turn.active = false;
           }
@@ -933,6 +1083,7 @@ export class CarbonDonHub {
         );
         if (!turns.length) return `未找到 **${m.alias}** 的原生会话历史。`;
         // 一条消息一条消息分开推送，明确区分「我的话」与「Agent 的话」
+        const postedIds: string[] = [];
         for (const e of turns) {
           const ids = await this.#transport.postAs(
             m,
@@ -940,8 +1091,9 @@ export class CarbonDonHub {
               ? { style: 'user_echo', title: '👤 我（历史记录）', text: e.text }
               : { style: 'reply', text: e.text },
           );
-          this.registry.recordMessages(m.id, ids);
+          postedIds.push(...ids);
         }
+        this.registry.recordMessages(m.id, postedIds);
         return `✅ 已逐条拉取 **${m.alias}** 最近 ${turns.length} 条对话历史。`;
       },
       onAllCommand: async ({ text }) => {
@@ -999,11 +1151,13 @@ export class CarbonDonHub {
       tmuxKill: (args) => this.tmuxKill(args),
       getHealthSummary: async () => {
         const panes = await this.listDiscoverablePanes();
+        const transport = this.#transport.getConnectionHealth?.();
         return {
           members: this.registry.list().length,
           panes: panes.length,
           uptimeSec: Math.floor((Date.now() - this.#startedAt) / 1000),
           nodes: this.listClusterNodes(),
+          ...(transport ? { transport } : {}),
         };
       },
     };
@@ -1022,13 +1176,16 @@ export class CarbonDonHub {
   async stop(): Promise<void> {
     this.reaper.stop();
     this.watcher.stop();
+    this.liveProgress.stop();
+    this.registry.flush();
     await this.#transport.stop();
   }
 
-  /** 启动时对账：清理离线期间死掉的小弟与残留的孤儿 Role，同步本机头像库到平台 CDN，并为成员补齐或升级头像。 */
+  /** 启动时对账：清理离线期间死掉的小弟与残留的孤儿 Role/单聊频道，同步本机头像库到平台 CDN，并为成员补齐或升级头像。 */
   async reconcileOnStart(): Promise<void> {
     await this.reaper.sweep();
     await this.cleanupOrphanRoles();
+    await this.cleanupOrphanSoloChannels();
     await this.#syncLocalAvatarPool();
 
     const pool = this.#resolveAvatarPool();
@@ -1093,6 +1250,20 @@ export class CarbonDonHub {
     if (resolved.length) {
       this.registry.clearKnownOrphans(resolved);
       log.info('已清理残留孤儿 Role', { count: resolved.length });
+    }
+    return resolved.length;
+  }
+
+  async cleanupOrphanSoloChannels(): Promise<number> {
+    if (!this.#transport.cleanupOrphanSoloChannels) return 0;
+    const active = this.registry.activeSoloChannelIds();
+    const known = this.registry.knownSoloChannelIds();
+    const hasOrphans = [...known].some((id) => !active.has(id));
+    if (!hasOrphans) return 0;
+    const resolved = await this.#transport.cleanupOrphanSoloChannels(active, known);
+    if (resolved.length) {
+      this.registry.clearKnownOrphanSoloChannels(resolved);
+      log.info('已清理残留孤儿单聊频道', { count: resolved.length });
     }
     return resolved.length;
   }
@@ -1208,6 +1379,9 @@ export class CarbonDonHub {
     const detected = await detectSinglePane(paneId);
     if (!detected) return null;
     const { pane, provider, agentPid } = detected;
+    if (this.#cfg.sessionAllowlist.length && !this.#cfg.sessionAllowlist.includes(pane.session)) {
+      return null;
+    }
     const existing = this.registry.findByPane(pane.paneId, '');
     const indexed = this.sessionIndex.get(paneStorageKey(pane.paneId));
 
@@ -1236,7 +1410,7 @@ export class CarbonDonHub {
 
     // 还没收到 hook 时，通过 provider 自己的原生会话反查（如 agy 的 /proc/<pid>/fd）
     if (!sessionId && !transcriptPath && provider.resolveNativeSession) {
-      const resolved = provider.resolveNativeSession({
+      const resolved = await provider.resolveNativeSession({
         paneId: pane.paneId,
         agentPid,
         cwd: pane.cwd,
@@ -1278,7 +1452,25 @@ export class CarbonDonHub {
     const parsed = parsePaneRef(input.paneId);
     const paneId = parsed.paneId;
     const targetNodeId = normalizeNodeId(input.nodeId ?? parsed.nodeId, this.#localNodeLabel);
+    const lockKey = paneStorageKey(paneId, targetNodeId);
 
+    const inflight = this.#joining.get(lockKey);
+    if (inflight) return inflight;
+
+    const task = this.#joinMemberInner(input, paneId, targetNodeId).finally(() => {
+      if (this.#joining.get(lockKey) === task) {
+        this.#joining.delete(lockKey);
+      }
+    });
+    this.#joining.set(lockKey, task);
+    return task;
+  }
+
+  async #joinMemberInner(
+    input: JoinInput,
+    paneId: string,
+    targetNodeId: string | undefined,
+  ): Promise<JoinOutcome> {
     if (targetNodeId) {
       if (!this.#cluster?.isOnline(targetNodeId)) {
         return { ok: false, error: `节点 ${targetNodeId} 当前离线，无法加入 pane ${paneId}` };
@@ -1316,6 +1508,7 @@ export class CarbonDonHub {
           notifyMode: input.notifyMode ?? existing.notifyMode,
           sessionId: resolvedSessionId ?? existing.sessionId,
           transcriptPath: resolvedTranscriptPath ?? existing.transcriptPath,
+          paneSession: detected.session,
           paneDisplay,
           cwd: detected.cwd,
           lastActiveAt: new Date().toISOString(),
@@ -1353,6 +1546,7 @@ export class CarbonDonHub {
         paneId: detected.paneId,
         panePid: detected.panePid,
         paneTty: detected.paneTty,
+        paneSession: detected.session,
         paneDisplay,
         cwd: detected.cwd,
         sessionId: resolvedSessionId,
@@ -1376,6 +1570,7 @@ export class CarbonDonHub {
         log.warn('远端节点锚定会话游标失败', { nodeId: targetNodeId, paneId, err: String(err) });
       });
       this.#syncNodeMembers(targetNodeId);
+      await this.#postSoloRecentHistory(member);
       log.info('远端小弟入群', {
         nodeId: targetNodeId,
         alias: member.alias,
@@ -1391,7 +1586,7 @@ export class CarbonDonHub {
       return { ok: false, error: `session "${pane.session}" 不在 SESSION_ALLOWLIST 中` };
     }
 
-    const detected = await detectSinglePane(pane.paneId);
+    const detected = await detectPaneFrom(pane);
     const indexed = this.sessionIndex.get(paneStorageKey(pane.paneId));
     const providerId = input.providerId || detected?.provider.id || indexed?.providerId;
     if (!providerId) {
@@ -1408,7 +1603,7 @@ export class CarbonDonHub {
     // 若尚未通过 hook 拿到原生会话，尝试通过进程 PID 精确反查（严格模式，不靠 cwd 瞎猜）
     const nativeResolved =
       !input.sessionId && !input.transcriptPath && !indexed?.transcriptPath && provider?.resolveNativeSession
-        ? provider.resolveNativeSession({
+        ? await provider.resolveNativeSession({
             paneId: pane.paneId,
             agentPid: detected?.agentPid,
             cwd: pane.cwd,
@@ -1427,6 +1622,7 @@ export class CarbonDonHub {
         notifyMode: input.notifyMode ?? existing.notifyMode,
         sessionId: resolvedSessionId ?? existing.sessionId,
         transcriptPath: resolvedTranscriptPath ?? existing.transcriptPath,
+        paneSession: pane.session,
         paneDisplay: pane.display,
         cwd: pane.cwd,
         lastActiveAt: new Date().toISOString(),
@@ -1463,6 +1659,7 @@ export class CarbonDonHub {
       paneId: pane.paneId,
       panePid: pane.pid,
       paneTty: pane.tty,
+      paneSession: pane.session,
       paneDisplay: pane.display,
       cwd: pane.cwd,
       sessionId: resolvedSessionId,
@@ -1484,6 +1681,7 @@ export class CarbonDonHub {
 
     // 立刻将游标锚定在当前 transcript 末尾，避免入群吐陈年历史，同时不错过下一句话
     await this.watcher.anchorNow(member);
+    await this.#postSoloRecentHistory(member);
     log.info('小弟入群', { alias: member.alias, paneId: member.paneId, scope: member.scope });
     return { ok: true, member, updated: false };
   }
@@ -1550,8 +1748,15 @@ export class CarbonDonHub {
         if (res.roleDeleted) {
           this.registry.markRoleDeleted(member.roleId);
         }
+        if (
+          member.scope === 'solo' &&
+          member.soloRoomKind === 'channel' &&
+          res.soloChannelDeleted !== false
+        ) {
+          this.registry.markSoloChannelDeleted(member.threadId);
+        }
       } catch (err) {
-        log.warn('平台侧退场清理异常（已保留 roleId 待巡检重试删除）', {
+        log.warn('平台侧退场清理异常（已保留 roleId/channelId 待巡检重试删除）', {
           alias: member.alias,
           err: String(err),
         });
@@ -2162,7 +2367,15 @@ export class CarbonDonHub {
 
     const validated = validateOutboundFiles(filePaths);
     if (!validated.ok) return { ok: false, error: validated.error };
-    const allFiles: OutboundFile[] = [...validated.files, ...inlineFiles];
+    const validatedInline = validateInlineFiles(inlineFiles);
+    if (!validatedInline.ok) return { ok: false, error: validatedInline.error };
+    const allFiles: OutboundFile[] = [...validated.files, ...validatedInline.files];
+    if (allFiles.length > MAX_OUTBOUND_FILES) {
+      return {
+        ok: false,
+        error: `单次最多发送 ${MAX_OUTBOUND_FILES} 个文件（当前 ${allFiles.length} 个）`,
+      };
+    }
 
     const ids = await this.#transport.postAs(member, {
       text: text || undefined,
@@ -2208,7 +2421,7 @@ export class CarbonDonHub {
       provider.resolveNativeSession
     ) {
       const detected = await detectSinglePane(member.paneId).catch(() => null);
-      const liveSession = provider.resolveNativeSession({
+      const liveSession = await provider.resolveNativeSession({
         paneId: member.paneId,
         agentPid: detected?.agentPid,
         cwd: member.cwd,
@@ -2255,7 +2468,7 @@ export class CarbonDonHub {
         hasActiveTurn ? this.#currentPrompt.get(member.id) : undefined,
       );
       if (hasActiveTurn) {
-        await this.liveProgress.flush(member, this.#liveIo());
+        await this.liveProgress.flush(member, this.#liveIo(), { force: true });
       }
     } else if (ev.type === 'turn_done') {
       await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
@@ -2341,7 +2554,7 @@ export class CarbonDonHub {
         } else {
           matchedLocal = true;
         }
-        await this.liveProgress.flush(member, this.#liveIo());
+        await this.liveProgress.flush(member, this.#liveIo(), { force: true });
       }
     }
 
@@ -2626,9 +2839,10 @@ export class CarbonDonHub {
     }
 
     let postedAny = false;
+    const postedIds: string[] = [];
     for (const pkt of userEchoPackets) {
       const ids = await this.#transport.postAs(member, { style: pkt.style, text: pkt.text });
-      this.registry.recordMessages(member.id, ids);
+      postedIds.push(...ids);
       postedAny = true;
     }
 
@@ -2650,7 +2864,7 @@ export class CarbonDonHub {
           text: pkt.text,
           replyTo: pkt.replyTo,
         });
-        this.registry.recordMessages(member.id, ids);
+        postedIds.push(...ids);
         postedAny = true;
       }
       await this.#markPendingDone(member.id, '✅');
@@ -2658,6 +2872,9 @@ export class CarbonDonHub {
       await this.liveProgress.flush(member, this.#liveIo());
     }
 
+    if (postedIds.length) {
+      this.registry.recordMessages(member.id, postedIds);
+    }
     if (postedAny || liveTouched) {
       this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
     }

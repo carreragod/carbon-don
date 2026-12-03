@@ -5,11 +5,14 @@
  * 当紧凑版 transcript.jsonl 的 truncated_fields 含 "content" 时，按 step_index
  * 回读同目录的 transcript_full.jsonl 拿回未截断正文。
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import type { ChatEntry, PromptQuestion, TranscriptPollResult, TranscriptRef } from '../types.ts';
+
+const execFileAsync = promisify(execFile);
 import {
   findRecordsByStepIndex,
   readIncremental,
@@ -98,6 +101,40 @@ function listOpenPathsByPid(agentPid: number): string[] {
     }
   }
   return paths;
+}
+
+async function listOpenPathsByPidAsync(agentPid: number): Promise<string[]> {
+  if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync('lsof', ['-Fn', '-p', String(agentPid)], {
+        encoding: 'utf8',
+        timeout: 2500,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      return parseLsofPaths(stdout);
+    } catch {
+      return [];
+    }
+  }
+  return listOpenPathsByPid(agentPid);
+}
+
+/** 异步版 PID → agy 原生会话反查：macOS 下异步调 lsof，不阻塞事件循环。 */
+export async function resolveAgySessionByPidAsync(
+  agentPid: number | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ sessionId: string; transcriptPath?: string } | null> {
+  if (!agentPid || agentPid <= 1) return null;
+  for (const target of await listOpenPathsByPidAsync(agentPid)) {
+    const m = AGY_FD_UUID_RE.exec(target);
+    if (m?.[1]) {
+      const sessionId = m[1];
+      const transcriptPath =
+        resolveAgyTranscript({ paneId: '', sessionId }, env) ?? undefined;
+      return { sessionId, transcriptPath };
+    }
+  }
+  return null;
 }
 
 /**

@@ -30,6 +30,8 @@ export type Member = {
   paneId: string;
   panePid: number;
   paneTty: string;
+  /** 所在 tmux session 名（精确匹配 /tmux kill，避免依赖 paneDisplay 子串误伤） */
+  paneSession?: string;
   paneDisplay: string;
   cwd: string;
   sessionId?: string;
@@ -216,7 +218,12 @@ export type TransportHandlers = {
     alias?: string;
     task?: string;
   }): Promise<string>;
-  onLeaveCommand(args: { target?: string; all?: boolean }): Promise<string>;
+  onLeaveCommand(args: {
+    target?: string;
+    all?: boolean;
+    channelId?: string;
+    reason?: string;
+  }): Promise<string>;
   onRenameCommand(args: { target: string; newName: string }): Promise<string>;
   onModeCommand(args: { target: string; mode: NotifyMode }): Promise<string>;
   onHistoryCommand(args: { target: string; limit: number }): Promise<string>;
@@ -301,6 +308,7 @@ export type TransportHandlers = {
     panes: number;
     uptimeSec: number;
     nodes?: ClusterNodeSummary[];
+    transport?: { status: string; pingMs?: number };
   }>;
 };
 
@@ -322,7 +330,10 @@ export interface ChatTransport {
     joinMessageId?: string;
   }>;
   renamePersona(member: Member, oldAlias: string): Promise<string[]>;
-  dismissPersona(member: Member, reasonText: string): Promise<{ roleDeleted: boolean }>;
+  dismissPersona(
+    member: Member,
+    reasonText: string,
+  ): Promise<{ roleDeleted: boolean; soloChannelDeleted?: boolean }>;
   postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
   /** 可选：原地编辑小弟发出的某条消息卡片（用于单张实时进展卡片滚动刷新） */
   editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;
@@ -331,6 +342,13 @@ export interface ChatTransport {
   replyNotice(targetChannelOrThreadId: string, messageId: string, text: string): Promise<void>;
   /** 清理残留的孤儿临时 Role，返回已确认删除（或已不存在）的 roleId 列表 */
   cleanupOrphanRoles(activeRoleIds: Set<string>, knownRoleIds: Set<string>): Promise<string[]>;
+  /** 可选：清理残留的孤儿独立单聊频道，返回已确认删除（或已不存在）的 channelId 列表 */
+  cleanupOrphanSoloChannels?(
+    activeChannelIds: Set<string>,
+    knownChannelIds: Set<string>,
+  ): Promise<string[]>;
   /** 可选：将本机头像库文件托管到平台 CDN，返回永久公网直链 */
   syncAvatarAssets?(files: AvatarAssetFile[]): Promise<string[]>;
+  /** 可选：返回传输层实时连接状态与心跳延迟（供 /health 与 doctor 诊断） */
+  getConnectionHealth?(): { status: string; pingMs?: number };
 }

@@ -129,16 +129,42 @@ export async function deleteSoloChannel(
   guild: Guild,
   channelId: string | undefined,
   reason = 'carbon-don solo member dismissed',
-): Promise<void> {
-  if (!channelId) return;
-  try {
-    const ch = await guild.channels.fetch(channelId).catch(() => null);
-    if (ch && ch.type === ChannelType.GuildText) {
-      await ch.delete(reason);
+): Promise<boolean> {
+  if (!channelId) return true;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const ch = await guild.channels.fetch(channelId);
+      if (!ch) return true;
+      if (ch.type === ChannelType.GuildText) {
+        await ch.delete(reason);
+      }
+      return true;
+    } catch (err) {
+      const msg = String(err);
+      if (/Unknown Channel|10003/i.test(msg)) return true;
+      log.warn(`删除单聊独立频道失败（第 ${attempt}/3 次）`, { channelId, err: msg });
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 800 * attempt));
     }
-  } catch (err) {
-    log.warn('删除单聊独立频道失败', { channelId, err: String(err) });
   }
+  return false;
+}
+
+export async function cleanupOrphanSoloChannels(
+  guild: Guild,
+  activeChannelIds: Set<string>,
+  knownChannelIds: Set<string>,
+): Promise<string[]> {
+  const resolved: string[] = [];
+  for (const channelId of knownChannelIds) {
+    if (activeChannelIds.has(channelId)) continue;
+    try {
+      const ok = await deleteSoloChannel(guild, channelId, 'carbon-don orphan solo channel cleanup');
+      if (ok) resolved.push(channelId);
+    } catch (err) {
+      log.debug('清理孤儿单聊频道跳过', { channelId, err: String(err) });
+    }
+  }
+  return resolved;
 }
 
 export async function createSoloThread(channel: TextChannel, member: Member): Promise<string> {

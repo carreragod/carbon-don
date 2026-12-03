@@ -142,7 +142,9 @@ export function groupAgyModels(raw: readonly RawAgyModel[]): ModelFamilyOption[]
   });
 }
 
-async function fetchAgyCatalog(): Promise<{ raw: RawAgyModel[]; families: ModelFamilyOption[] }> {
+async function fetchAgyCatalog(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ raw: RawAgyModel[]; families: ModelFamilyOption[] }> {
   if (catalogCache && Date.now() - catalogCache.at < CATALOG_CACHE_TTL_MS) {
     return { raw: catalogCache.raw, families: catalogCache.families };
   }
@@ -153,6 +155,7 @@ async function fetchAgyCatalog(): Promise<{ raw: RawAgyModel[]; families: ModelF
       const { stdout } = await execFileAsync('agy', ['models'], {
         timeout: 15_000,
         maxBuffer: 1024 * 1024,
+        env,
       });
       const raw = parseAgyModelsOutput(stdout);
       if (raw.length) {
@@ -176,6 +179,12 @@ async function fetchAgyCatalog(): Promise<{ raw: RawAgyModel[]; families: ModelF
 /** 后台静默预热模型列表缓存，确保首次打开 /keys 遥控面板秒开不等待。 */
 export function warmAgyModelCatalog(): void {
   void fetchAgyCatalog().catch(() => {});
+}
+
+/** 仅供测试清理模型目录缓存。 */
+export function resetAgyModelCatalogCache(): void {
+  catalogCache = null;
+  inflightCatalog = null;
 }
 
 function readLastModelIdFromTranscript(transcriptPath?: string): string | undefined {
@@ -321,7 +330,7 @@ export async function inspectAgyModelState(ctx: {
   transcriptPath?: string;
   env?: NodeJS.ProcessEnv;
 }): Promise<ModelStateSnapshot> {
-  const { raw, families } = await fetchAgyCatalog();
+  const { raw, families } = await fetchAgyCatalog(ctx.env);
 
   let detected = detectAgyModelFromScreen(ctx.screenTail, raw, families);
   if (!detected) {

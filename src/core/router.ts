@@ -22,6 +22,8 @@ export type RouteDecision =
   | { kind: 'ignore' };
 
 const QUICK_DISMISS_RE = /^(\/leave|(?:退下|退出|退群|下去|离开)(?:吧|啦|了)?)$/i;
+const SOLO_QUICK_DISMISS_RE =
+  /^(\/(?:leave|end)|(?:退下|退出|退群|下去|离开|结束(?:单聊|对话|聊天)?|收工|散会)(?:吧|啦|了)?)$/i;
 const QUICK_RENAME_RE = /^(?:\/rename|改名叫?|更名为?|叫)\s+(.+)$/i;
 const QUICK_KEY_RE = /^[!！]([a-zA-Z0-9_^+\- ]{1,36})$/;
 
@@ -50,11 +52,11 @@ export function routeInboundMessage(msg: InboundMessage, registry: MemberRegistr
   const rawText = msg.text.trim();
   const hasAttachments = msg.attachments.length > 0;
 
-  // P0: 单聊专属子区
+  // P0: 单聊专属子区/频道
   if (msg.threadId) {
     const solo = registry.findByThread(msg.threadId);
     if (!solo) return { kind: 'ignore' };
-    if (!hasAttachments && QUICK_DISMISS_RE.test(rawText)) {
+    if (!hasAttachments && SOLO_QUICK_DISMISS_RE.test(rawText)) {
       return { kind: 'dismiss', target: solo };
     }
     const rn = !hasAttachments ? matchQuickRename(rawText) : null;

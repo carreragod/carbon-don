@@ -189,7 +189,10 @@ export interface AgentProvider {
     cwd: string;
     allowCwdFallback?: boolean;
     env?: NodeJS.ProcessEnv;
-  }): { sessionId?: string; transcriptPath?: string } | null;
+  }):
+    | Promise<{ sessionId?: string; transcriptPath?: string } | null>
+    | { sessionId?: string; transcriptPath?: string }
+    | null;
 
   /**
    * 幂等安装本 Agent 的全局 Hook 配置。

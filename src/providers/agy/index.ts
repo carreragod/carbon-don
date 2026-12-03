@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { COMMON_NAV_SHORTCUTS } from '../shortcuts.ts';
 import type { AgentProvider, ProviderShortcut } from '../types.ts';
 import { detectAgy } from './detect.ts';
-import { fetchAgyHistory, pollAgyTranscript, resolveAgySessionByPid } from './history.ts';
+import { fetchAgyHistory, pollAgyTranscript, resolveAgySessionByPidAsync } from './history.ts';
 import { installAgyHook, uninstallAgyHook } from './hook-config.ts';
 import {
   buildAgySwitchEffortCommand,
@@ -64,7 +64,7 @@ export const agyProvider: AgentProvider = {
   normalizeHook: normalizeAgyHook,
   pollTranscript: pollAgyTranscript,
   fetchHistory: fetchAgyHistory,
-  resolveNativeSession: ({ agentPid, env }) => resolveAgySessionByPid(agentPid, env),
+  resolveNativeSession: ({ agentPid, env }) => resolveAgySessionByPidAsync(agentPid, env),
   installHook: installAgyHook,
   uninstallHook: uninstallAgyHook,
   globalSkillDirs: (env = process.env) => [join(env.HOME || homedir(), '.gemini', 'config', 'skills')],

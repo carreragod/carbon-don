@@ -9,7 +9,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { backupAndWriteJson, loadJsonObject } from '../hook-fs.ts';
+import { backupAndWriteJson, formatHookCommand, loadJsonObject } from '../hook-fs.ts';
 import type { HookInstallContext, HookInstallReport } from '../types.ts';
 
 const HOOK_KEY = 'carbon-don';
@@ -25,7 +25,7 @@ export function installAgyHook(ctx: HookInstallContext): HookInstallReport {
     return { providerId: 'agy', path, action: 'skipped', note: '文件不是合法 JSON，未修改' };
   }
   const existed = existsSync(path);
-  const command = `${ctx.hookScriptPath} --provider agy`;
+  const command = formatHookCommand(ctx.hookScriptPath, 'agy');
   const handler = { type: 'command', command, timeout: 5 };
 
   const spec = {

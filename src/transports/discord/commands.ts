@@ -1770,6 +1770,10 @@ export function buildSlashCommands() {
       .addBooleanOption((opt) => opt.setName('all').setDescription('一键让所有在场小弟退下')),
 
     new SlashCommandBuilder()
+      .setName('end')
+      .setDescription('结束当前单聊并清理本频道/子区（仅退出作战室，不杀终端进程）'),
+
+    new SlashCommandBuilder()
       .setName('rename')
       .setDescription('给在场的小弟改名（同步更新 @Role 和子区名）')
       .addStringOption((opt) =>
@@ -2112,11 +2116,66 @@ export async function handleSlashCommand(
       return;
     }
 
+    case 'end': {
+      const solo = handlers
+        .listActiveMembers()
+        .find((m) => m.scope === 'solo' && m.threadId === interaction.channelId);
+      if (!solo) {
+        await interaction.editReply(
+          '⚠️ `/end` 仅用于单聊频道或单聊子区；主群请用 `/leave` 指定小弟退下。',
+        );
+        return;
+      }
+      // 独立频道删除/子区归档会使原频道立即失效，先回确认提示再执行退场清理
+      await interaction
+        .editReply(
+          solo.soloRoomKind === 'channel'
+            ? `👋 正在结束与 **${solo.alias}** 的单聊并清理本频道…`
+            : `✅ 已结束与 **${solo.alias}** 的单聊（子区即将归档）。`,
+        )
+        .catch(() => {});
+      await handlers.onLeaveCommand({
+        target: solo.id,
+        channelId: interaction.channelId,
+        reason: '🚪 老大执行 /end 结束了单聊',
+      });
+      return;
+    }
+
     case 'leave': {
       const target = interaction.options.getString('target') ?? undefined;
       const all = interaction.options.getBoolean('all') ?? false;
-      const msg = await handlers.onLeaveCommand({ target, all });
-      await interaction.editReply(msg);
+      const roomSolo = handlers
+        .listActiveMembers()
+        .find((m) => m.scope === 'solo' && m.threadId === interaction.channelId);
+      const matchesRoomSolo =
+        Boolean(roomSolo) &&
+        (!target ||
+          target === roomSolo!.id ||
+          target === roomSolo!.paneId ||
+          target.toLowerCase() === roomSolo!.alias.toLowerCase());
+
+      if (!all && roomSolo && matchesRoomSolo) {
+        await interaction
+          .editReply(
+            roomSolo.soloRoomKind === 'channel'
+              ? `👋 正在结束与 **${roomSolo.alias}** 的单聊并清理本频道…`
+              : `✅ **${roomSolo.alias}** 已退下（子区即将归档）。`,
+          )
+          .catch(() => {});
+        await handlers.onLeaveCommand({
+          target: roomSolo.id,
+          channelId: interaction.channelId,
+        });
+        return;
+      }
+
+      const msg = await handlers.onLeaveCommand({
+        target,
+        all,
+        channelId: interaction.channelId,
+      });
+      await interaction.editReply(msg).catch(() => {});
       return;
     }
 

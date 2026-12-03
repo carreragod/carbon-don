@@ -19,6 +19,7 @@ type PersistedState = {
   messageToMember: [string, string][];
   dismissedMsgToAlias: [string, string][];
   knownRoleIds: string[];
+  knownSoloChannelIds?: string[];
 };
 
 const EMPTY_STATE: PersistedState = {
@@ -27,6 +28,7 @@ const EMPTY_STATE: PersistedState = {
   messageToMember: [],
   dismissedMsgToAlias: [],
   knownRoleIds: [],
+  knownSoloChannelIds: [],
 };
 
 /**
@@ -63,6 +65,9 @@ export class MemberRegistry {
   #msgToMember = new Map<string, string>();
   #dismissedMsgToAlias = new Map<string, string>();
   #knownRoleIds = new Set<string>();
+  #knownSoloChannelIds = new Set<string>();
+  #persistTimer?: NodeJS.Timeout;
+  #dirty = false;
 
   constructor(stateFile?: string) {
     this.#file = stateFile;
@@ -71,6 +76,9 @@ export class MemberRegistry {
       for (const m of Object.values(data.members ?? {})) {
         this.#members.set(m.id, m);
         if (m.roleId) this.#knownRoleIds.add(m.roleId);
+        if (m.scope === 'solo' && m.soloRoomKind === 'channel' && m.threadId) {
+          this.#knownSoloChannelIds.add(m.threadId);
+        }
       }
       for (const [msgId, memberId] of data.messageToMember ?? []) {
         this.#msgToMember.set(msgId, memberId);
@@ -81,10 +89,18 @@ export class MemberRegistry {
       for (const roleId of data.knownRoleIds ?? []) {
         this.#knownRoleIds.add(roleId);
       }
+      for (const chId of data.knownSoloChannelIds ?? []) {
+        this.#knownSoloChannelIds.add(chId);
+      }
     }
   }
 
   #persist(): void {
+    if (this.#persistTimer) {
+      clearTimeout(this.#persistTimer);
+      this.#persistTimer = undefined;
+    }
+    this.#dirty = false;
     if (!this.#file) return;
     const payload: PersistedState = {
       version: 1,
@@ -92,8 +108,31 @@ export class MemberRegistry {
       messageToMember: [...this.#msgToMember.entries()].slice(-MAX_MSG_INDEX),
       dismissedMsgToAlias: [...this.#dismissedMsgToAlias.entries()].slice(-MAX_DISMISSED_MSG_INDEX),
       knownRoleIds: [...this.#knownRoleIds],
+      knownSoloChannelIds: [...this.#knownSoloChannelIds],
     };
     writeJsonAtomic(this.#file, payload);
+  }
+
+  #schedulePersist(delayMs = 500): void {
+    if (!this.#file) return;
+    this.#dirty = true;
+    if (this.#persistTimer) return;
+    this.#persistTimer = setTimeout(() => {
+      this.#persistTimer = undefined;
+      if (this.#dirty) this.#persist();
+    }, delayMs);
+    this.#persistTimer.unref?.();
+  }
+
+  /** 将待合并落盘的状态立即刷盘（进程优雅退出时调用）。 */
+  flush(): void {
+    if (this.#persistTimer) {
+      clearTimeout(this.#persistTimer);
+      this.#persistTimer = undefined;
+    }
+    if (this.#dirty) {
+      this.#persist();
+    }
   }
 
   newId(): string {
@@ -200,6 +239,9 @@ export class MemberRegistry {
   upsert(member: Member): Member {
     this.#members.set(member.id, member);
     if (member.roleId) this.#knownRoleIds.add(member.roleId);
+    if (member.scope === 'solo' && member.soloRoomKind === 'channel' && member.threadId) {
+      this.#knownSoloChannelIds.add(member.threadId);
+    }
     this.#persist();
     return member;
   }
@@ -210,7 +252,15 @@ export class MemberRegistry {
     const next: Member = { ...cur, ...partial };
     this.#members.set(id, next);
     if (next.roleId) this.#knownRoleIds.add(next.roleId);
-    this.#persist();
+    if (next.scope === 'solo' && next.soloRoomKind === 'channel' && next.threadId) {
+      this.#knownSoloChannelIds.add(next.threadId);
+    }
+    const keys = Object.keys(partial);
+    if (keys.length === 1 && keys[0] === 'lastActiveAt' && partial.lastActiveAt !== undefined) {
+      this.#schedulePersist();
+    } else {
+      this.#persist();
+    }
     return next;
   }
 
@@ -234,6 +284,11 @@ export class MemberRegistry {
   markRoleDeleted(roleId: string | undefined): void {
     if (!roleId) return;
     if (this.#knownRoleIds.delete(roleId)) this.#persist();
+  }
+
+  markSoloChannelDeleted(channelId: string | undefined): void {
+    if (!channelId) return;
+    if (this.#knownSoloChannelIds.delete(channelId)) this.#persist();
   }
 
   recordMessages(memberId: string, messageIds: string[]): void {
@@ -272,6 +327,28 @@ export class MemberRegistry {
     let dirty = false;
     for (const id of deletedIds) {
       if (this.#knownRoleIds.delete(id)) dirty = true;
+    }
+    if (dirty) this.#persist();
+  }
+
+  activeSoloChannelIds(): Set<string> {
+    const out = new Set<string>();
+    for (const m of this.#members.values()) {
+      if (m.scope === 'solo' && m.soloRoomKind === 'channel' && m.threadId) {
+        out.add(m.threadId);
+      }
+    }
+    return out;
+  }
+
+  knownSoloChannelIds(): Set<string> {
+    return new Set(this.#knownSoloChannelIds);
+  }
+
+  clearKnownOrphanSoloChannels(deletedIds: Iterable<string>): void {
+    let dirty = false;
+    for (const id of deletedIds) {
+      if (this.#knownSoloChannelIds.delete(id)) dirty = true;
     }
     if (dirty) this.#persist();
   }

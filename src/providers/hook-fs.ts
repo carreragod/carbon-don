@@ -22,3 +22,10 @@ export function backupAndWriteJson(path: string, doc: Record<string, unknown>): 
   }
   writeFileSync(path, JSON.stringify(doc, null, 2) + '\n', 'utf8');
 }
+
+/** 构造安全的 Hook 命令行：仅当脚本路径含空白或 shell 元字符时加单引号，保持常规路径向后兼容。 */
+export function formatHookCommand(hookScriptPath: string, providerId: string): string {
+  const needsQuote = /[\s'"$`\\]/.test(hookScriptPath);
+  const cmd = needsQuote ? `'${hookScriptPath.replace(/'/g, "'\\''")}'` : hookScriptPath;
+  return `${cmd} --provider ${providerId}`;
+}

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { CarbonDonHub } from '../src/core/hub.ts';
 import { startHubHttpServer } from '../src/core/hub-http.ts';
 import { MemberRegistry } from '../src/core/registry.ts';
 import { agyProvider } from '../src/providers/agy/index.ts';
+import { resetAgyModelCatalogCache } from '../src/providers/agy/models.ts';
 import { claudeProvider } from '../src/providers/claude/index.ts';
 import { clearProviders, registerProvider } from '../src/providers/registry.ts';
 import type { ChatTransport, Member, OutboundMessage } from '../src/transports/types.ts';
@@ -82,6 +83,30 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
     registerProvider(agyProvider);
     registerProvider(claudeProvider);
     const dir = mkdtempSync(join(tmpdir(), 'cd-e2e-'));
+    const fakeBinDir = join(dir, 'bin');
+    mkdirSync(fakeBinDir, { recursive: true });
+    const fakeAgyPath = join(fakeBinDir, 'agy');
+    writeFileSync(
+      fakeAgyPath,
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "models" ]; then',
+        "  printf '%s\\n' \\",
+        "    'gemini-4-neon-low\tGemini 4 Neon (Low)' \\",
+        "    'gemini-4-neon-medium\tGemini 4 Neon (Medium)' \\",
+        "    'gemini-4-neon-high\tGemini 4 Neon (High)' \\",
+        "    'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)' \\",
+        "    'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)' \\",
+        "    'gemini-4-carbon-high\tGemini 4 Carbon (High)'",
+        'fi',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    chmodSync(fakeAgyPath, 0o755);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${fakeBinDir}${prevPath ? `${delimiter}${prevPath}` : ''}`;
+    resetAgyModelCatalogCache();
     const transcript = join(dir, 'transcript.jsonl');
     writeFileSync(
       transcript,
@@ -507,7 +532,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.match(keyView?.screenTail ?? '', /Gemini 4 Neon \(XHigh\)/);
       assert.equal(keyView?.modelState?.currentModelLabel, 'Gemini 4 Neon');
       assert.equal(keyView?.modelState?.currentEffort, 'xhigh');
-      assert.ok((keyView?.modelState?.models.length ?? 0) > 0, 'should parse real agy models catalog');
+      assert.ok((keyView?.modelState?.models.length ?? 0) > 0, 'should parse agy models catalog');
       assert.ok(keyView?.shortcuts.some((s) => s.id === 'alt_m'));
 
       // 切模型（切到 Carbon，保留或降级到支持的档位）
@@ -692,6 +717,12 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.equal(registry.list().length, 0);
     } finally {
       await http.close();
+      if (prevPath === undefined) {
+        delete process.env.PATH;
+      } else {
+        process.env.PATH = prevPath;
+      }
+      resetAgyModelCatalogCache();
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -5,9 +5,9 @@
  *  - 维护一条主动连往主 Hub（Tailscale `HUB_URL`）的 WebSocket，合盖休眠/切网后自动指数退避重连；
  *  - 用本机原生 `fs.watch`（macOS FSEvents / Linux inotify）实时监听已入群成员的会话变化并推回主 Hub。
  */
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket, type RawData } from 'ws';
@@ -20,6 +20,7 @@ import {
   type PresenceState,
 } from '../core/discover.ts';
 import {
+  MAX_CLUSTER_FRAME_RAW_BYTES,
   pruneOldInboxMedia,
   saveInboundAttachment,
   validateOutboundFiles,
@@ -27,6 +28,7 @@ import {
 import { MemberRegistry } from '../core/registry.ts';
 import { SessionIndex } from '../core/session-index.ts';
 import { TranscriptWatcher } from '../core/transcript-watcher.ts';
+import { readRawBody, sendJson, verifyBearer, verifyHmac } from '../infra/http-utils.ts';
 import { logger } from '../infra/logger.ts';
 import {
   capturePane,
@@ -68,6 +70,8 @@ export type CarbonDonNodeOptions = {
   localPort?: number;
   sessionAllowlist?: string[];
   watcherIntervalMs?: number;
+  /** 客户端心跳看门狗超时（默认 50s，传 0 关闭）；超时未收到主 Hub ping/帧则主动断开重连 */
+  heartbeatTimeoutMs?: number;
   cursorFile?: string;
   /** 可选注入依赖，便于单元测试 mock tmux/进程发现 */
   discoverPanesFn?: (allowlist?: string[]) => Promise<DetectedPane[]>;
@@ -89,52 +93,6 @@ type PendingCli = {
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
 };
-
-function readRawBody(req: IncomingMessage): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    req.on('data', (chunk: Buffer) => {
-      total += chunk.length;
-      if (total > MAX_HTTP_BODY) {
-        reject(new Error('Body too large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
-  });
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  const raw = JSON.stringify(body);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(raw),
-  });
-  res.end(raw);
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const ba = Buffer.from(a);
-  const bb = Buffer.from(b);
-  if (ba.length !== bb.length) return false;
-  return timingSafeEqual(ba, bb);
-}
-
-function verifyBearer(req: IncomingMessage, secret: string): boolean {
-  const auth = req.headers.authorization;
-  if (typeof auth !== 'string' || !auth.startsWith('Bearer ')) return false;
-  return safeEqual(auth.slice(7).trim(), secret);
-}
-
-function verifyHmac(rawBody: Buffer, sigHeader: string | string[] | undefined, secret: string): boolean {
-  if (typeof sigHeader !== 'string' || !sigHeader.startsWith('sha256=')) return false;
-  const expected = `sha256=${createHmac('sha256', secret).update(rawBody).digest('hex')}`;
-  return safeEqual(sigHeader, expected);
-}
 
 /** 补齐 macOS launchd 环境下可能缺失的 Homebrew / ~/.local/bin PATH。 */
 function ensureCommonBinPaths(): void {
@@ -163,6 +121,8 @@ export class CarbonDonNode {
   #pendingCli = new Map<string, PendingCli>();
   #reconnectTimer?: NodeJS.Timeout;
   #reconnectDelayMs = 1000;
+  #livenessTimer?: NodeJS.Timeout;
+  #heartbeatTimeoutMs: number;
   #stopped = false;
 
   #discoverPanesFn: (allowlist?: string[]) => Promise<DetectedPane[]>;
@@ -193,6 +153,7 @@ export class CarbonDonNode {
     this.#killPaneFn = opts.killPaneFn ?? killPane;
     this.#killSessionFn = opts.killSessionFn ?? killSession;
     this.#shellInitDelayMs = opts.shellInitDelayMs ?? 300;
+    this.#heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? 50_000;
 
     this.watcher = new TranscriptWatcher({
       registry: this.registry,
@@ -230,6 +191,7 @@ export class CarbonDonNode {
 
   async stop(): Promise<void> {
     this.#stopped = true;
+    this.#clearLiveness();
     if (this.#reconnectTimer) clearTimeout(this.#reconnectTimer);
     this.#reconnectTimer = undefined;
     this.watcher.stop();
@@ -267,6 +229,35 @@ export class CarbonDonNode {
     }
   }
 
+  #clearLiveness(): void {
+    if (this.#livenessTimer) clearTimeout(this.#livenessTimer);
+    this.#livenessTimer = undefined;
+  }
+
+  #resetLiveness(ws: WebSocket): void {
+    this.#clearLiveness();
+    if (this.#stopped || this.#heartbeatTimeoutMs <= 0) return;
+    this.#livenessTimer = setTimeout(() => {
+      this.#livenessTimer = undefined;
+      if (this.#ws !== ws || this.#stopped) return;
+      log.warn('节点心跳看门狗超时，主动断开半开连接准备重连', {
+        nodeId: this.nodeId,
+        timeoutMs: this.#heartbeatTimeoutMs,
+      });
+      try {
+        ws.terminate();
+      } catch {
+        /* ignore */
+      }
+    }, this.#heartbeatTimeoutMs);
+    this.#livenessTimer.unref?.();
+  }
+
+  #isSessionAllowed(session: string): boolean {
+    const allow = this.#opts.sessionAllowlist ?? [];
+    return !allow.length || allow.includes(session);
+  }
+
   #connectWs(): void {
     if (this.#stopped) return;
     const ts = String(Date.now());
@@ -285,6 +276,7 @@ export class CarbonDonNode {
 
     ws.on('open', () => {
       this.#reconnectDelayMs = 1000;
+      this.#resetLiveness(ws);
       log.info('已连接主 Hub', { nodeId: this.nodeId, hubUrl: this.#opts.hubUrl });
       this.#send({
         type: 'hello',
@@ -294,14 +286,22 @@ export class CarbonDonNode {
       });
     });
 
+    ws.on('ping', () => {
+      this.#resetLiveness(ws);
+    });
+
     ws.on('message', (raw: RawData) => {
+      this.#resetLiveness(ws);
       void this.#handleHubFrame(raw).catch((err) =>
         log.error('处理主 Hub 指令异常', err),
       );
     });
 
     ws.on('close', (code, reason) => {
-      if (this.#ws === ws) this.#ws = undefined;
+      if (this.#ws === ws) {
+        this.#clearLiveness();
+        this.#ws = undefined;
+      }
       for (const p of this.#pendingCli.values()) {
         clearTimeout(p.timer);
         p.reject(new Error('与主 Hub 的连接已断开'));
@@ -404,20 +404,20 @@ export class CarbonDonNode {
           ? p.sessionAllowlist
           : (this.#opts.sessionAllowlist ?? []);
         const detected = await this.#discoverPanesFn(allow);
-        return detected.map((d) => this.#toRemoteDetected(d, false));
+        return Promise.all(detected.map((d) => this.#toRemoteDetected(d, false)));
       }
 
       case 'detectPane': {
         const p = rawParams as NodeRpcMap['detectPane']['params'];
         const detected = await this.#detectSinglePaneFn(p.paneId);
-        if (!detected) return null;
+        if (!detected || !this.#isSessionAllowed(detected.pane.session)) return null;
         return this.#toRemoteDetected(detected, Boolean(p.resolveSession));
       }
 
       case 'peekPane': {
         const p = rawParams as NodeRpcMap['peekPane']['params'];
         const detected = await this.#detectSinglePaneFn(p.paneId);
-        if (!detected) return null;
+        if (!detected || !this.#isSessionAllowed(detected.pane.session)) return null;
         const { pane, provider, agentPid } = detected;
         const indexed = this.sessionIndex.get(pane.paneId);
         const existing = this.registry.findByPane(pane.paneId);
@@ -425,7 +425,7 @@ export class CarbonDonNode {
         let transcriptPath = existing?.transcriptPath ?? indexed?.transcriptPath;
 
         if (!sessionId && !transcriptPath && provider.resolveNativeSession) {
-          const resolved = provider.resolveNativeSession({
+          const resolved = await provider.resolveNativeSession({
             paneId: pane.paneId,
             agentPid,
             cwd: pane.cwd,
@@ -462,7 +462,7 @@ export class CarbonDonNode {
         }
 
         return {
-          pane: this.#toRemoteDetected(detected, false),
+          pane: await this.#toRemoteDetected(detected, false),
           recentTurns: recentTurns.slice(-60),
           screenTail,
         };
@@ -505,6 +505,16 @@ export class CarbonDonNode {
       case 'sendRawKeys': {
         const p = rawParams as NodeRpcMap['sendRawKeys']['params'];
         try {
+          if ((this.#opts.sessionAllowlist ?? []).length) {
+            const targetPane = (await this.#listAllPanesFn()).find((x) => x.paneId === p.paneId);
+            if (!targetPane) return { ok: false, error: `找不到 pane ${p.paneId}` };
+            if (!this.#isSessionAllowed(targetPane.session)) {
+              return {
+                ok: false,
+                error: `session "${targetPane.session}" 不在本节点 SESSION_ALLOWLIST 中`,
+              };
+            }
+          }
           await this.#sendRawKeysFn(p.paneId, p.keys);
           return { ok: true };
         } catch (err) {
@@ -514,6 +524,10 @@ export class CarbonDonNode {
 
       case 'capturePane': {
         const p = rawParams as NodeRpcMap['capturePane']['params'];
+        if ((this.#opts.sessionAllowlist ?? []).length) {
+          const targetPane = (await this.#listAllPanesFn()).find((x) => x.paneId === p.paneId);
+          if (!targetPane || !this.#isSessionAllowed(targetPane.session)) return '';
+        }
         return this.#capturePaneFn(p.paneId, p.lines ?? 24).catch(() => '');
       }
 
@@ -664,8 +678,24 @@ export class CarbonDonNode {
         const p = rawParams as NodeRpcMap['tmuxKill']['params'];
         try {
           if (p.kind === 'session') {
+            if (!this.#isSessionAllowed(p.target.trim())) {
+              return {
+                ok: false,
+                error: `session "${p.target}" 不在本节点 SESSION_ALLOWLIST 中`,
+              };
+            }
             await this.#killSessionFn(p.target);
           } else {
+            if ((this.#opts.sessionAllowlist ?? []).length) {
+              const targetPane = (await this.#listAllPanesFn()).find((x) => x.paneId === p.target);
+              if (!targetPane) return { ok: false, error: `找不到 pane ${p.target}` };
+              if (!this.#isSessionAllowed(targetPane.session)) {
+                return {
+                  ok: false,
+                  error: `session "${targetPane.session}" 不在本节点 SESSION_ALLOWLIST 中`,
+                };
+              }
+            }
             await this.#killPaneFn(p.target);
           }
           return { ok: true };
@@ -676,12 +706,12 @@ export class CarbonDonNode {
     }
   }
 
-  #toRemoteDetected(d: DetectedPane, resolveSession: boolean): RemoteDetectedPane {
+  async #toRemoteDetected(d: DetectedPane, resolveSession: boolean): Promise<RemoteDetectedPane> {
     const indexed = this.sessionIndex.get(d.pane.paneId);
     let sessionId = indexed?.sessionId;
     let transcriptPath = indexed?.transcriptPath;
     if (resolveSession && !transcriptPath && d.provider.resolveNativeSession) {
-      const resolved = d.provider.resolveNativeSession({
+      const resolved = await d.provider.resolveNativeSession({
         paneId: d.pane.paneId,
         agentPid: d.agentPid,
         cwd: d.pane.cwd,
@@ -763,7 +793,7 @@ export class CarbonDonNode {
         }
 
         if (method === 'POST' && url === '/ingress') {
-          const raw = await readRawBody(req);
+          const raw = await readRawBody(req, MAX_HTTP_BODY);
           if (!verifyHmac(raw, req.headers['x-carbon-don-signature'], this.#opts.secret)) {
             sendJson(res, 401, { ok: false, error: 'invalid signature' });
             return;
@@ -824,7 +854,7 @@ export class CarbonDonNode {
         }
 
         if (method === 'POST' && url === '/v1/members/join') {
-          const raw = await readRawBody(req);
+          const raw = await readRawBody(req, MAX_HTTP_BODY);
           const body = JSON.parse(raw.toString('utf8') || '{}') as {
             paneId?: string;
             alias?: string;
@@ -843,7 +873,7 @@ export class CarbonDonNode {
         }
 
         if (method === 'POST' && url === '/v1/members/leave') {
-          const raw = await readRawBody(req);
+          const raw = await readRawBody(req, MAX_HTTP_BODY);
           const body = JSON.parse(raw.toString('utf8') || '{}') as {
             target?: string;
             paneId?: string;
@@ -855,7 +885,7 @@ export class CarbonDonNode {
         }
 
         if (method === 'POST' && url === '/v1/members/rename') {
-          const raw = await readRawBody(req);
+          const raw = await readRawBody(req, MAX_HTTP_BODY);
           const body = JSON.parse(raw.toString('utf8') || '{}') as {
             target?: string;
             paneId?: string;
@@ -867,7 +897,7 @@ export class CarbonDonNode {
         }
 
         if (method === 'POST' && url === '/v1/members/say') {
-          const raw = await readRawBody(req);
+          const raw = await readRawBody(req, MAX_HTTP_BODY);
           const body = JSON.parse(raw.toString('utf8') || '{}') as {
             target?: string;
             paneId?: string;
@@ -884,9 +914,19 @@ export class CarbonDonNode {
               sendJson(res, 400, { ok: false, error: validated.error });
               return;
             }
-            serializedFiles = validated.files.map((f) => ({
+            const buffers = await Promise.all(validated.files.map((f) => readFile(f.path!)));
+            const totalRawBytes = buffers.reduce((sum, b) => sum + b.byteLength, 0);
+            if (totalRawBytes > MAX_CLUSTER_FRAME_RAW_BYTES) {
+              const mb = (totalRawBytes / (1024 * 1024)).toFixed(1);
+              sendJson(res, 400, {
+                ok: false,
+                error: `远端单次发送附件总大小（${mb}MB）超过集群单帧上限（22MB），请分批发送`,
+              });
+              return;
+            }
+            serializedFiles = validated.files.map((f, idx) => ({
               name: f.name,
-              base64: readFileSync(f.path!).toString('base64'),
+              base64: buffers[idx]!.toString('base64'),
             }));
           }
           const out = await this.#forwardCli('say', {

@@ -26,19 +26,36 @@ finish() {
 
 HOME_DIR="${CARBON_DON_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/carbon-don}"
 
+# 遵循 process.env > .env.local > .env 优先级
+ORIG_HUB_HOST="${HUB_HOST:-}"
+ORIG_HUB_PORT="${HUB_PORT:-}"
+ORIG_HUB_SECRET="${HUB_SECRET:-}"
+
 for ENV_FILE in "$HOME_DIR/.env" "$HOME_DIR/.env.local"; do
   if [ -f "$ENV_FILE" ]; then
     while IFS='=' read -r key value; do
+      key="${key#"${key%%[![:space:]]*}"}"
+      key="${key%"${key##*[![:space:]]}"}"
       case "$key" in
         HUB_HOST|HUB_PORT|HUB_SECRET)
-          value="${value%\"}"; value="${value#\"}"
-          value="${value%\'}"; value="${value#\'}"
+          value="${value%$'\r'}"
+          value="${value#"${value%%[![:space:]]*}"}"
+          value="${value%"${value##*[![:space:]]}"}"
+          if [[ "$value" == \"*\" && ${#value} -ge 2 ]]; then
+            value="${value:1:${#value}-2}"
+          elif [[ "$value" == \'*\' && ${#value} -ge 2 ]]; then
+            value="${value:1:${#value}-2}"
+          fi
           export "$key=$value"
           ;;
       esac
-    done < <(grep -E '^(HUB_HOST|HUB_PORT|HUB_SECRET)=' "$ENV_FILE" 2>/dev/null)
+    done < <(grep -E '^[[:space:]]*(HUB_HOST|HUB_PORT|HUB_SECRET)[[:space:]]*=' "$ENV_FILE" 2>/dev/null)
   fi
 done
+
+[ -n "$ORIG_HUB_HOST" ] && HUB_HOST="$ORIG_HUB_HOST"
+[ -n "$ORIG_HUB_PORT" ] && HUB_PORT="$ORIG_HUB_PORT"
+[ -n "$ORIG_HUB_SECRET" ] && HUB_SECRET="$ORIG_HUB_SECRET"
 
 HOST="${HUB_HOST:-127.0.0.1}"
 PORT="${HUB_PORT:-7390}"
@@ -51,22 +68,25 @@ command -v openssl >/dev/null 2>&1 || finish
 
 RAW="$(cat)"
 [ -n "$RAW" ] || finish
-echo "$RAW" | jq -e . >/dev/null 2>&1 || finish
 
 PANE="${TMUX_PANE:-}"
 PAYLOAD="$(
-  echo "$RAW" | jq -c \
+  printf '%s' "$RAW" | jq -ce \
     --arg pane "$PANE" \
     --arg provider "$PROVIDER" \
     --arg cwd "$PWD" \
-    '. + {provider: $provider}
-       + (if $pane != "" then {paneId: $pane} else {} end)
-       + (if (.cwd // "") == "" then {cwd: $cwd} else {} end)'
+    'if type == "object" then
+       . + {provider: $provider}
+         + (if $pane != "" then {paneId: $pane} else {} end)
+         + (if (.cwd // "") == "" then {cwd: $cwd} else {} end)
+     else error("not object") end' 2>/dev/null
 )" || finish
 
-SIG="sha256=$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)"
+SIG_HEX="$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hmac "$SECRET" 2>/dev/null | awk '{print $NF}')"
+[ -n "$SIG_HEX" ] || finish
+SIG="sha256=$SIG_HEX"
 
-curl -sS --max-time 3 -X POST "http://$HOST:$PORT/ingress" \
+curl -sS --noproxy '*' --max-time 3 -X POST "http://$HOST:$PORT/ingress" \
   -H 'Content-Type: application/json' \
   -H "X-Carbon-Don-Signature: $SIG" \
   -H "X-Carbon-Don-Provider: $PROVIDER" \
