@@ -3776,7 +3776,11 @@ export class CarbonDonHub {
         };
       }
 
-      if (args.action === 'send_enter' || args.action === 'send_now') {
+      if (
+        args.action === 'send_enter' ||
+        args.action === 'send_now' ||
+        args.action === 'send_interrupt'
+      ) {
         const idx = args.itemId
           ? queue.findIndex(
               (e) => e.stage === 'queued' && e.deferredText !== undefined && e.id === args.itemId,
@@ -3792,6 +3796,29 @@ export class CarbonDonHub {
         const entry = queue[idx]!;
         const textToSend = entry.deferredText!;
         const wasBusy = this.#isMemberBusy(member.id);
+        const isInterruptResend = args.action === 'send_interrupt' && wasBusy;
+        if (isInterruptResend) {
+          const check = await this.#verifyPresenceForMember(member);
+          if (check !== 'ok') {
+            return {
+              ok: false,
+              notice: `❌ 打断并重发失败：终端当前不可用（${check}）`,
+              view: this.getMemberQueueView(member.id),
+            };
+          }
+          try {
+            await this.#sendRawKeysForMember(member, ['Escape']);
+          } catch (err) {
+            return {
+              ok: false,
+              notice: `❌ 打断当前轮失败：${err instanceof Error ? err.message : String(err)}`,
+              view: this.getMemberQueueView(member.id),
+            };
+          }
+          if (this.#questionDismissDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, this.#questionDismissDelayMs));
+          }
+        }
         const isImmediateSend = args.action === 'send_now' && wasBusy;
         const res = await injectToMember(member, textToSend, {
           echoGuard: this.echoGuard,
@@ -3821,9 +3848,13 @@ export class CarbonDonHub {
         this.#pendingQueue.set(member.id, queue);
 
         await this.#transport.unreact?.(entry.channelId, entry.messageId, '⏳');
-        await this.#transport.react(entry.channelId, entry.messageId, isImmediateSend ? '⚡' : '📨');
+        await this.#transport.react(
+          entry.channelId,
+          entry.messageId,
+          args.action === 'send_enter' ? '📨' : '⚡',
+        );
 
-        if (!wasBusy) {
+        if (!wasBusy || isInterruptResend) {
           this.#setCurrentPrompt(member.id, entry.prompt);
           const lm = this.#liveModeFor(member, entry.watching);
           this.liveProgress.beginTurn(member.id, {
@@ -3841,17 +3872,21 @@ export class CarbonDonHub {
           await this.#syncLiveQueueView(member);
         }
         const notice =
-          args.action === 'send_enter'
+          args.action === 'send_interrupt'
             ? wasBusy
-              ? member.providerId === 'agy'
-                ? '📨 已按回车输进终端（进入 agy 原生队列）！'
-                : '📨 已按回车输进终端！'
+              ? '⏹️ 已先发 Esc 中断当前轮，并把这条消息重新发进终端！'
               : '📨 已立即发进终端开始处理！'
-            : wasBusy
-              ? member.providerId === 'agy'
-                ? '⚡ 已用 Alt+M 立即插队发进终端！'
-                : '⚡ 已立即插队发进终端！'
-              : '📨 已立即发进终端开始处理！';
+            : args.action === 'send_enter'
+              ? wasBusy
+                ? member.providerId === 'agy'
+                  ? '📨 已按回车输进终端（进入 agy 原生队列）！'
+                  : '📨 已按回车输进终端！'
+                : '📨 已立即发进终端开始处理！'
+              : wasBusy
+                ? member.providerId === 'agy'
+                  ? '⚡ 已用 Alt+M 立即插队发进终端！'
+                  : '⚡ 已直接回车插队发进终端！'
+                : '📨 已立即发进终端开始处理！';
         return {
           ok: true,
           notice,

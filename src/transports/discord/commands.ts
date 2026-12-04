@@ -2045,18 +2045,31 @@ export function buildLiveQueueQuickRow(
   memberId: string,
   providerId?: string,
 ): ActionRowBuilder<ButtonBuilder> {
-  const isAgy = providerId === 'agy';
+  if (providerId === 'agy') {
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${LIVE_QACT_PREFIX}send_enter:${memberId}`)
+        .setLabel('输进终端 #1')
+        .setEmoji('📨')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`${LIVE_QACT_PREFIX}send_now:${memberId}`)
+        .setLabel('Alt+M 立即发 #1')
+        .setEmoji('⚡')
+        .setStyle(ButtonStyle.Primary),
+    );
+  }
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
-      .setCustomId(`${LIVE_QACT_PREFIX}send_enter:${memberId}`)
-      .setLabel('输进终端 #1')
-      .setEmoji('📨')
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
       .setCustomId(`${LIVE_QACT_PREFIX}send_now:${memberId}`)
-      .setLabel(isAgy ? 'Alt+M 立即发 #1' : '立即插队发 #1')
+      .setLabel('立即插队发 #1')
       .setEmoji('⚡')
       .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`${LIVE_QACT_PREFIX}send_interrupt:${memberId}`)
+      .setLabel('打断并重发 #1')
+      .setEmoji('⏹️')
+      .setStyle(ButtonStyle.Danger),
   );
 }
 
@@ -2079,13 +2092,16 @@ export function buildQueuePanel(
     lines.push('');
   }
 
+  const isAgy = member.providerId === 'agy';
   if (!items.length) {
     lines.push('当前待发队列为空，新发送的消息会直接注入终端。');
   } else {
     lines.push(
       paused
         ? `⏸️ **队列已暂停（${items.length} 条）** — 点下方按钮放行，或点「🗑️ 清空队列」`
-        : `⏳ **排队中（${items.length} 条）** — 本轮结束后自动发送；也可直接「📨 输进终端」按回车输入，或「⚡ 立即发」插队`,
+        : isAgy
+          ? `⏳ **排队中（${items.length} 条）** — 本轮结束后自动发送；也可「📨 输进终端」入原队列，或「⚡ Alt+M 立即发」插队`
+          : `⏳ **排队中（${items.length} 条）** — 本轮结束后自动发送；也可「⚡ 立即插队发」直接转向，或「⏹️ 打断并重发」中断当前轮`,
     );
     lines.push('');
     const shown = items.slice(0, 8);
@@ -2116,9 +2132,9 @@ export function buildQueuePanel(
   const components: ActionRowBuilder<ButtonBuilder>[] = [];
   if (items.length > 0) {
     const first = items[0]!;
-    const isAgy = member.providerId === 'agy';
-    components.push(
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
+    const primaryRow = new ActionRowBuilder<ButtonBuilder>();
+    if (isAgy) {
+      primaryRow.addComponents(
         new ButtonBuilder()
           .setCustomId(`${QUEUE_ACT_PREFIX}send_enter:${member.id}:${first.id}`)
           .setLabel('输进终端 #1')
@@ -2126,21 +2142,41 @@ export function buildQueuePanel(
           .setStyle(ButtonStyle.Secondary),
         new ButtonBuilder()
           .setCustomId(`${QUEUE_ACT_PREFIX}send_now:${member.id}:${first.id}`)
-          .setLabel(paused ? '立即发送 #1' : isAgy ? 'Alt+M 立即发 #1' : '立即插队发 #1')
+          .setLabel(paused ? '立即发送 #1' : 'Alt+M 立即发 #1')
           .setEmoji('⚡')
           .setStyle(ButtonStyle.Primary),
+      );
+    } else {
+      primaryRow.addComponents(
         new ButtonBuilder()
-          .setCustomId(`${QUEUE_ACT_PREFIX}clear:${member.id}`)
-          .setLabel('清空队列')
-          .setEmoji('🗑️')
-          .setStyle(ButtonStyle.Danger),
-        new ButtonBuilder()
-          .setCustomId(`${QUEUE_ACT_PREFIX}refresh:${member.id}`)
-          .setLabel('刷新')
-          .setEmoji('🔄')
-          .setStyle(ButtonStyle.Secondary),
-      ),
+          .setCustomId(`${QUEUE_ACT_PREFIX}send_now:${member.id}:${first.id}`)
+          .setLabel(paused ? '立即发送 #1' : '立即插队发 #1')
+          .setEmoji('⚡')
+          .setStyle(ButtonStyle.Primary),
+      );
+      if (!paused) {
+        primaryRow.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${QUEUE_ACT_PREFIX}send_interrupt:${member.id}:${first.id}`)
+            .setLabel('打断并重发 #1')
+            .setEmoji('⏹️')
+            .setStyle(ButtonStyle.Danger),
+        );
+      }
+    }
+    primaryRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${QUEUE_ACT_PREFIX}clear:${member.id}`)
+        .setLabel('清空队列')
+        .setEmoji('🗑️')
+        .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(`${QUEUE_ACT_PREFIX}refresh:${member.id}`)
+        .setLabel('刷新')
+        .setEmoji('🔄')
+        .setStyle(ButtonStyle.Secondary),
     );
+    components.push(primaryRow);
 
     const cancelRow = new ActionRowBuilder<ButtonBuilder>();
     for (let i = 0; i < Math.min(items.length, 4); i++) {

@@ -768,6 +768,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       const registry = new MemberRegistry();
       const transport = new MockTransport();
       const sendEvents: string[] = [];
+      const rawKeyTimeline: string[] = [];
       const sendSubmitKeys: { paneId: string; text: string; submitKeys?: readonly string[] }[] = [];
 
       const hub = new CarbonDonHub({
@@ -783,11 +784,15 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         verifyPresence: async () => 'ok',
         sendKeysFn: async (paneId, text, opts) => {
           sendEvents.push(`start:${paneId}:${text}`);
+          rawKeyTimeline.push(`start:${paneId}:${text}`);
           sendSubmitKeys.push({ paneId, text, submitKeys: opts?.submitKeys });
           await new Promise((r) => setTimeout(r, 25));
           sendEvents.push(`end:${paneId}:${text}`);
         },
-        sendRawKeysFn: async () => {},
+        sendRawKeysFn: async (paneId, keys) => {
+          rawKeyTimeline.push(`raw:${paneId}:${keys.join(',')}`);
+        },
+        questionDismissDelayMs: 0,
       });
 
       const agyMember: Member = {
@@ -1148,6 +1153,28 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.deepEqual(sendSubmitKeys[1]?.submitKeys, ['M-m']);
       assert.ok(
         transport.reactions.some((r) => r.messageId === 'agy_q_2' && r.emoji === '⚡'),
+      );
+
+      // 6) Claude 忙碌时点击 [⏹️ 打断并重发 #1]（send_interrupt）：先发 Esc 中断当前轮，再注入队列 #1
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'cl_int_1',
+        mentionedRoleIds: ['role_claude'],
+        text: '<@&role_claude> 改用方案 B 别重构了',
+        attachments: [],
+      });
+      assert.equal(hub.getMemberQueueView('m_claude_q')?.items.length, 1);
+      rawKeyTimeline.length = 0;
+      const intRes = await hub.handleQueueAction({ memberId: 'm_claude_q', action: 'send_interrupt' });
+      assert.equal(intRes.ok, true);
+      assert.match(intRes.notice, /Esc/);
+      assert.equal(intRes.view?.items.length, 0);
+      const escIdx = rawKeyTimeline.indexOf('raw:%72:Escape');
+      const injectIdx = rawKeyTimeline.indexOf('start:%72:改用方案 B 别重构了');
+      assert.ok(escIdx >= 0 && injectIdx > escIdx, `expected Escape before inject, got ${JSON.stringify(rawKeyTimeline)}`);
+      assert.ok(
+        transport.reactions.some((r) => r.messageId === 'cl_int_1' && r.emoji === '⚡'),
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

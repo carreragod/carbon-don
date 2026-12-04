@@ -732,6 +732,56 @@ describe('Discord Format', () => {
     assert.ok(serialized.includes('cd:q:cancel:m_1:q_1'));
     assert.ok(serialized.includes('cd:q:cancel:m_1:q_2'));
     assert.ok(serialized.includes('cd:q:promote:m_1:q_2'));
+
+    // Claude Code 队列面板：忙碌时显示 [⚡ 立即插队发 #1] + [⏹️ 打断并重发 #1]（无重复 send_enter / Alt+M）
+    const claudeMember = {
+      id: 'm_cl_1',
+      alias: '克酱',
+      providerId: 'claude',
+      displayName: 'Claude Code',
+      emoji: '🟠',
+      roleColor: 0xfb6f5f,
+      paneId: '%2',
+      panePid: 2,
+      paneTty: '/dev/pts/2',
+      paneDisplay: 'work:0.1',
+      cwd: '/tmp/a',
+      scope: 'group' as const,
+      roleId: 'r_cl',
+      notifyMode: 'reply' as const,
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    const claudeBusyPanel = buildQueuePanel(
+      {
+        member: claudeMember,
+        activePrompt: { text: '先修登录接口', source: 'discord' },
+        paused: false,
+        items: [{ id: 'cq_1', text: '改方案先别推', channelId: 'ch_1', messageId: 'msg_9', createdAt: Date.now() - 5_000 }],
+      },
+      { guildId: 'g_1' },
+    );
+    const claudeBusyJson = JSON.stringify(claudeBusyPanel.components.map((r) => r.toJSON()));
+    assert.ok(claudeBusyJson.includes('cd:q:send_now:m_cl_1:cq_1'));
+    assert.ok(claudeBusyJson.includes('立即插队发 #1'));
+    assert.ok(claudeBusyJson.includes('cd:q:send_interrupt:m_cl_1:cq_1'));
+    assert.ok(claudeBusyJson.includes('打断并重发 #1'));
+    assert.ok(!claudeBusyJson.includes('cd:q:send_enter:'));
+    assert.ok(!claudeBusyJson.includes('Alt+M'));
+
+    // Claude Code 暂停态队列面板：不再展示多余的「打断并重发」按钮
+    const claudePausedPanel = buildQueuePanel(
+      {
+        member: claudeMember,
+        paused: true,
+        items: [{ id: 'cq_1', text: '继续跑测试', channelId: 'ch_1', messageId: 'msg_10', createdAt: Date.now() - 5_000 }],
+      },
+      { guildId: 'g_1' },
+    );
+    const claudePausedJson = JSON.stringify(claudePausedPanel.components.map((r) => r.toJSON()));
+    assert.ok(claudePausedJson.includes('cd:q:send_now:m_cl_1:cq_1'));
+    assert.ok(claudePausedJson.includes('立即发送 #1'));
+    assert.ok(!claudePausedJson.includes('cd:q:send_interrupt:'));
   });
 
   it('includes group <-> solo switch buttons in agents panel, peek panel, and dismiss row within Discord limits', () => {
@@ -878,6 +928,22 @@ describe('Discord Format', () => {
     assert.ok(liveRow2.includes('cd:live:qact:send_enter:m_g'));
     assert.ok(liveRow2.includes('cd:live:qact:send_now:m_g'));
     assert.ok(liveRow2.includes('Alt+M 立即发 #1'));
+
+    // Claude 实况进展卡有排队消息时，第二行挂 [⚡ 立即插队发 #1] 与 [⏹️ 打断并重发 #1]
+    const claudeGrpMember = { ...grpMember, id: 'm_c_g', providerId: 'claude', displayName: 'Claude Code' };
+    const claudeLiveWithQueue = resolveOutboundComponents(claudeGrpMember, {
+      style: 'tool',
+      text: '实时进展',
+      quickActions: 'live_controls',
+      queuedCount: 1,
+    });
+    assert.equal(claudeLiveWithQueue?.length, 2);
+    const claudeRow2 = JSON.stringify(claudeLiveWithQueue![1]!.toJSON());
+    assert.ok(claudeRow2.includes('cd:live:qact:send_now:m_c_g'));
+    assert.ok(claudeRow2.includes('立即插队发 #1'));
+    assert.ok(claudeRow2.includes('cd:live:qact:send_interrupt:m_c_g'));
+    assert.ok(claudeRow2.includes('打断并重发 #1'));
+    assert.ok(!claudeRow2.includes('cd:live:qact:send_enter:'));
 
     const liveNoQueue = resolveOutboundComponents(grpMember, {
       style: 'tool',
