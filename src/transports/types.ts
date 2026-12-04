@@ -525,6 +525,27 @@ export type TransportHandlers = {
     peerId?: string;
     hops?: number;
   }): Promise<{ ok: boolean; notice: string; snapshot: CollabTrustSnapshot }>;
+  onDmMessage?(ev: InboundDmMessage): Promise<void>;
+  onDmBind?(args: {
+    target: string;
+    mode?: 'draft' | 'auto';
+  }): Promise<{ ok: boolean; notice: string; snapshot?: DmReceptionSnapshot }>;
+  onDmDisable?(): Promise<{ ok: boolean; notice: string; snapshot?: DmReceptionSnapshot }>;
+  getDmSnapshot?(): DmReceptionSnapshot;
+  onDmGateAction?(args: {
+    gateId: string;
+    action: DmGateAction;
+  }): Promise<{ ok: boolean; notice: string }>;
+  getPendingDmDraft?(draftId: string): DmDraftCardPayload | null;
+  onDmDraftAction?(args: {
+    draftId: string;
+    action: DmDraftAction;
+    editedText?: string;
+  }): Promise<{ ok: boolean; notice: string }>;
+  onDmConfigAction?(args: {
+    action: DmConfigAction;
+    guestUserId?: string;
+  }): Promise<{ ok: boolean; notice: string; snapshot: DmReceptionSnapshot }>;
   getHealthSummary(): Promise<{
     members: number;
     panes: number;
@@ -532,6 +553,72 @@ export type TransportHandlers = {
     nodes?: ClusterNodeSummary[];
     transport?: { status: string; pingMs?: number };
   }>;
+};
+
+export type DmGuestMode = 'auto' | 'draft' | 'blocked';
+
+export type DmGuestRecord = {
+  userId: string;
+  displayName: string;
+  username: string;
+  mode: DmGuestMode;
+  updatedAt: string;
+};
+
+export type DmReceptionSnapshot = {
+  enabled: boolean;
+  agentMemberId?: string;
+  agentAlias?: string;
+  agentEmoji?: string;
+  agentOnline: boolean;
+  defaultMode: 'draft' | 'auto';
+  guests: DmGuestRecord[];
+  pendingGateCount: number;
+  pendingDraftCount: number;
+};
+
+export type InboundDmMessage = {
+  userId: string;
+  displayName: string;
+  username: string;
+  channelId: string;
+  messageId: string;
+  text: string;
+  attachments: InboundAttachment[];
+};
+
+export type DmGateAction = 'draft_trust' | 'auto_trust' | 'once_draft' | 'block';
+export type DmDraftAction = 'send' | 'edit' | 'cancel';
+export type DmConfigAction =
+  | 'mode_draft'
+  | 'mode_auto'
+  | 'disable'
+  | 'refresh'
+  | 'guest_cycle'
+  | 'guest_remove';
+
+export type DmGateCardPayload = {
+  gateId: string;
+  guestUserId: string;
+  guestName: string;
+  guestUsername: string;
+  text: string;
+  attachmentCount: number;
+  agentAlias: string;
+  status: 'pending' | 'resolved';
+  resolutionNote?: string;
+};
+
+export type DmDraftCardPayload = {
+  draftId: string;
+  guestUserId: string;
+  guestName: string;
+  guestUsername: string;
+  originalText: string;
+  draftText: string;
+  agentAlias: string;
+  status: 'pending' | 'sent' | 'cancelled';
+  sentText?: string;
 };
 
 export type AvatarAssetFile = {
@@ -595,6 +682,21 @@ export interface ChatTransport {
   ): Promise<ResolvedCollabMention[]>;
   /** 可选：在协作频道发送仅老大可点的外部消息确认卡片，返回消息 ID。 */
   postCollabConfirmCard?(payload: CollabConfirmCardPayload): Promise<string | undefined>;
+  /** 可选：直接通过 Bot DM 给访客发送私信回复（自动分片），返回消息 ID 列表。 */
+  sendDm?(args: {
+    channelId?: string;
+    userId?: string;
+    text: string;
+    replyToMessageId?: string;
+  }): Promise<string[]>;
+  /** 可选：在老大私人主群发送 DM 陌生访客门卫确认卡，返回消息 ID。 */
+  postDmGateCard?(payload: DmGateCardPayload): Promise<string | undefined>;
+  /** 可选：更新已发出的 DM 访客门卫卡状态。 */
+  updateDmGateCard?(messageId: string, payload: DmGateCardPayload): Promise<void>;
+  /** 可选：在老大私人主群发送 DM 回复草稿审批卡，返回消息 ID。 */
+  postDmDraftCard?(payload: DmDraftCardPayload): Promise<string | undefined>;
+  /** 可选：更新已发出的 DM 草稿审批卡状态。 */
+  updateDmDraftCard?(messageId: string, payload: DmDraftCardPayload): Promise<void>;
   /** 可选：删除 Bot 自己发出的指定消息（如已处理完的确认卡片）。 */
   deleteMessage?(channelId: string, messageId: string): Promise<void>;
   postAs(member: Member, msg: OutboundMessage): Promise<string[]>;

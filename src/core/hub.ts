@@ -52,7 +52,15 @@ import type {
   CollabPeerKind,
   CollabTrustSnapshot,
   DiscoveredPane,
+  DmConfigAction,
+  DmDraftAction,
+  DmDraftCardPayload,
+  DmGateAction,
+  DmGateCardPayload,
+  DmGuestMode,
+  DmReceptionSnapshot,
   InboundAttachment,
+  InboundDmMessage,
   InboundMessage,
   InboundReaction,
   Member,
@@ -86,6 +94,7 @@ import {
   resolveEmojiForAvatarUrl,
 } from './avatars.ts';
 import { CollabTrustStore } from './collab-trust.ts';
+import { DmReceptionStore } from './dm-reception.ts';
 import {
   detectPaneFrom,
   detectSinglePane,
@@ -134,6 +143,33 @@ type PendingCollabConfirm = {
   createdAt: number;
 };
 
+type DmTurnContext = {
+  guestUserId: string;
+  guestName: string;
+  guestUsername: string;
+  dmChannelId: string;
+  dmMessageId: string;
+  deliveryMode: 'auto' | 'draft';
+  originalText: string;
+};
+
+type PendingDmGate = {
+  gateId: string;
+  cardMessageId?: string;
+  ev: InboundDmMessage;
+  agentAlias: string;
+  createdAt: number;
+};
+
+type PendingDmDraft = {
+  draftId: string;
+  cardMessageId?: string;
+  dm: DmTurnContext;
+  memberAlias: string;
+  draftText: string;
+  createdAt: number;
+};
+
 type PendingTurn = {
   id: string;
   channelId: string;
@@ -144,6 +180,8 @@ type PendingTurn = {
   normalizedText: string;
   /** 若为 Hub 托管延迟发送（stage === 'queued'），保存待注入的完整文本（含已落盘附件路径） */
   deferredText?: string;
+  /** 若本轮来自外部访客 DM，记录回传目标与交付模式（auto / draft） */
+  dmContext?: DmTurnContext;
   createdAt: number;
   injectedAt?: number;
 };
@@ -159,6 +197,7 @@ export type HubConfig = {
   watcherIntervalMs: number;
   cursorFile?: string;
   collabTrustFile?: string;
+  dmReceptionFile?: string;
   collabMaxHops?: number;
   collabTrustedPeers?: string[];
   collabDefaultRoom?: { guildId: string; channelId: string; aliasPrefix?: string };
@@ -183,6 +222,7 @@ export type JoinOutcome =
 export class CarbonDonHub {
   readonly registry: MemberRegistry;
   readonly collabTrust: CollabTrustStore;
+  readonly dmReception: DmReceptionStore;
   readonly sessionIndex = new SessionIndex();
   readonly echoGuard = new EchoGuard();
   readonly liveProgress: LiveProgressTracker;
@@ -227,6 +267,14 @@ export class CarbonDonHub {
   #localAutoHops = new Map<string, number>();
   /** 待老大点击确认的协作群外部请求卡片 */
   #pendingCollabConfirms = new Map<string, PendingCollabConfirm>();
+  /** 待老大处理的 DM 陌生访客门卫卡片 */
+  #pendingDmGates = new Map<string, PendingDmGate>();
+  /** 待老大审批的 DM 代理回复草稿卡片 */
+  #pendingDmDrafts = new Map<string, PendingDmDraft>();
+  /** 防 turn_done hook 先于 watcher.tick() 到达时丢失 dmContext 的短时暂存（60s TTL） */
+  #completedDmTurns = new Map<string, { dm: DmTurnContext; at: number }[]>();
+  /** 访客首次自动礼貌回复节流（5 分钟内同一访客不重复刷 greeting） */
+  #dmGreetAt = new Map<string, number>();
 
   constructor(opts: {
     config: HubConfig;
@@ -250,6 +298,7 @@ export class CarbonDonHub {
       preTrustedIds: opts.config.collabTrustedPeers,
       defaultRoom: opts.config.collabDefaultRoom,
     });
+    this.dmReception = new DmReceptionStore(opts.config.dmReceptionFile);
     this.#transport = opts.transport;
     this.liveProgress = new LiveProgressTracker({ editThrottleMs: opts.liveEditThrottleMs });
     this.#verifyPresence = opts.verifyPresence ?? verifyMemberPresence;
@@ -1336,6 +1385,14 @@ export class CarbonDonHub {
       onCollabConfirmAction: (args) => this.handleCollabConfirmAction(args),
       onCollabTrustAdd: (peers) => this.handleCollabTrustAdd(peers),
       onCollabTrustAction: (args) => this.handleCollabTrustAction(args),
+      onDmMessage: (ev) => this.handleInboundDm(ev),
+      onDmBind: (args) => this.bindDmAgent(args),
+      onDmDisable: () => this.disableDmReception(),
+      getDmSnapshot: () => this.getDmSnapshot(),
+      onDmGateAction: (args) => this.handleDmGateAction(args),
+      getPendingDmDraft: (draftId) => this.getPendingDmDraft(draftId),
+      onDmDraftAction: (args) => this.handleDmDraftAction(args),
+      onDmConfigAction: (args) => this.handleDmConfigAction(args),
       onSendKeyAction: (args) => this.sendKeysToMember(args.target, args.keySpec, {
         waitCaptureMs: args.waitCaptureMs,
       }),
@@ -2217,6 +2274,7 @@ export class CarbonDonHub {
     try {
       this.#clearDrainTimer(member.id);
       this.#pendingQueue.delete(member.id);
+      this.#completedDmTurns.delete(member.id);
       this.#queuePaused.delete(member.id);
       this.#currentPrompt.delete(member.id);
       this.#usageCache.delete(member.id);
@@ -2990,7 +3048,14 @@ export class CarbonDonHub {
           this.liveProgress.setQueuedItems(member.id, [], { paused: false });
         }
         await this.liveProgress.finishTurn(member, 'done', this.#liveIo());
-        await this.#markPendingDone(member.id, '✅');
+        const doneItems = await this.#markPendingDone(member.id, '✅');
+        for (const item of doneItems) {
+          if (item.dmContext) {
+            const list = this.#completedDmTurns.get(member.id) ?? [];
+            list.push({ dm: item.dmContext, at: Date.now() });
+            this.#completedDmTurns.set(member.id, list);
+          }
+        }
         if (!this.#queuePaused.has(member.id) && this.#hasDeferredItem(member.id)) {
           this.#scheduleDeferredDrain(member, 600);
         }
@@ -3455,6 +3520,11 @@ export class CarbonDonHub {
       const replyUsage = replyPackets.length
         ? await this.#captureUsageForMember(member, { fresh: true })
         : undefined;
+      const completedReplyText = replyPackets
+        .map((p) => p.text)
+        .filter(Boolean)
+        .join('\n\n')
+        .trim();
       for (const pkt of replyPackets) {
         const prepared = await this.#prepareOutboundMentions(member, pkt.text);
         const ids = await this.#transport.postAs(member, {
@@ -3474,7 +3544,25 @@ export class CarbonDonHub {
       replyPackets = [];
       sawFinalReply = false;
       liveTouched = false;
-      await this.#markPendingDone(member.id, '✅');
+      const doneItems = await this.#markPendingDone(member.id, '✅');
+      let dmCtx = doneItems.find((d) => d.dmContext)?.dmContext;
+      if (!dmCtx) {
+        const stashed = this.#completedDmTurns.get(member.id);
+        if (stashed?.length) {
+          const now = Date.now();
+          while (stashed.length) {
+            const first = stashed.shift()!;
+            if (now - first.at <= 60_000) {
+              dmCtx = first.dm;
+              break;
+            }
+          }
+          if (!stashed.length) this.#completedDmTurns.delete(member.id);
+        }
+      }
+      if (dmCtx && completedReplyText) {
+        await this.#handleDmTurnCompleted(member, dmCtx, completedReplyText);
+      }
       if (drainAfter && !this.#queuePaused.has(member.id) && this.#hasDeferredItem(member.id)) {
         await this.#drainNextDeferred(member);
       }
@@ -4098,15 +4186,15 @@ export class CarbonDonHub {
     }
   }
 
-  async #markPendingDone(memberId: string, emoji: '✅' | '❌'): Promise<void> {
+  async #markPendingDone(memberId: string, emoji: '✅' | '❌'): Promise<PendingTurn[]> {
     const queue = this.#prunePendingQueue(memberId);
-    if (!queue.length) return;
+    if (!queue.length) return [];
 
     const doneItems: PendingTurn[] = [];
     while (queue.length && queue[0]!.stage !== 'queued') {
       doneItems.push(queue.shift()!);
     }
-    if (!doneItems.length) return;
+    if (!doneItems.length) return [];
 
     if (queue.length) this.#pendingQueue.set(memberId, queue);
     else this.#pendingQueue.delete(memberId);
@@ -4123,6 +4211,7 @@ export class CarbonDonHub {
       await this.#transport.unreact?.(p.channelId, p.messageId, '⏳');
       await this.#transport.unreact?.(p.channelId, p.messageId, '👀');
     }
+    return doneItems;
   }
 
   getCollabTrustSnapshot(): CollabTrustSnapshot {
@@ -4919,5 +5008,448 @@ export class CarbonDonHub {
         c.targetIds = remaining;
       }
     }
+  }
+
+  // ==================== Bot DM 访客接待 / 个人代理人模式 (/dm) ====================
+
+  #pruneDmPending(now = Date.now()): void {
+    for (const [id, g] of [...this.#pendingDmGates.entries()]) {
+      if (now - g.createdAt > COLLAB_CONFIRM_STALE_MS) {
+        this.#pendingDmGates.delete(id);
+      }
+    }
+    for (const [id, d] of [...this.#pendingDmDrafts.entries()]) {
+      if (now - d.createdAt > COLLAB_CONFIRM_STALE_MS) {
+        this.#pendingDmDrafts.delete(id);
+      }
+    }
+  }
+
+  getDmSnapshot(): DmReceptionSnapshot {
+    this.#pruneDmPending();
+    const agentId = this.dmReception.getAgentMemberId();
+    const member = agentId ? this.registry.get(agentId) : undefined;
+    return {
+      enabled: this.dmReception.isEnabled(),
+      agentMemberId: agentId,
+      agentAlias: member?.alias,
+      agentEmoji: member?.emoji,
+      agentOnline: Boolean(member),
+      defaultMode: this.dmReception.getDefaultMode(),
+      guests: this.dmReception.listGuests(),
+      pendingGateCount: this.#pendingDmGates.size,
+      pendingDraftCount: this.#pendingDmDrafts.size,
+    };
+  }
+
+  async bindDmAgent(args: {
+    target: string;
+    mode?: 'draft' | 'auto';
+  }): Promise<{ ok: boolean; notice: string; snapshot?: DmReceptionSnapshot }> {
+    const member = this.registry.findByTarget(args.target);
+    if (!member) {
+      return { ok: false, notice: `❌ 找不到在场成员「${args.target}」，请先拉入事务所以后再绑定。` };
+    }
+    if (member.scope === 'collab') {
+      return {
+        ok: false,
+        notice: `❌ **${member.alias}** 当前派驻在公开协作群，不能兼任私信代理人（避免把私信内容镜像到公开频道）；请先 \`/collab back\` 撤回私人主群，或改绑其他私人小弟。`,
+      };
+    }
+    this.dmReception.bindAgent(member.id, args.mode);
+    const snap = this.getDmSnapshot();
+    const modeLabel = snap.defaultMode === 'auto' ? '⚡ 全自动回复' : '📝 草稿审批';
+    log.info('已绑定 DM 对外代理人', { alias: member.alias, mode: snap.defaultMode });
+    return {
+      ok: true,
+      notice: `✅ 已开启 Bot 私信接待：由 **${member.emoji} ${member.alias}** 担任对外代理人（默认模式：${modeLabel}）。\n任何同服朋友现在都可以直接私聊你的硅基管家 Bot 啦！`,
+      snapshot: snap,
+    };
+  }
+
+  async disableDmReception(): Promise<{ ok: boolean; notice: string; snapshot?: DmReceptionSnapshot }> {
+    this.dmReception.disable();
+    log.info('已关闭 DM 对外接待');
+    return {
+      ok: true,
+      notice: '🔇 已关闭 Bot 私信接待，外部 DM 将不再转发给任何终端。',
+      snapshot: this.getDmSnapshot(),
+    };
+  }
+
+  async handleInboundDm(ev: InboundDmMessage): Promise<void> {
+    this.#pruneDmPending();
+    if (this.#cfg.allowedUsers.includes(ev.userId)) {
+      const snap = this.getDmSnapshot();
+      const statusText = snap.enabled && snap.agentOnline
+        ? `✨ DM 代理人在线：**${snap.agentEmoji ?? ''} ${snap.agentAlias}**（默认 ${snap.defaultMode === 'auto' ? '全自动' : '草稿审批'}，已记录 ${snap.guests.length} 位访客）。\n在私人服务器里用 \`/dm status\` 可随时管理。`
+        : '🔇 DM 对外接待当前未开启。请在私人服务器里运行 `/dm bind <小弟>` 指定代理人。';
+      await this.#transport.sendDm?.({
+        channelId: ev.channelId,
+        userId: ev.userId,
+        text: statusText,
+        replyToMessageId: ev.messageId,
+      });
+      return;
+    }
+
+    const agentId = this.dmReception.getAgentMemberId();
+    const member = this.dmReception.isEnabled() && agentId ? this.registry.get(agentId) : undefined;
+    if (!member) {
+      const last = this.#dmGreetAt.get(ev.userId) ?? 0;
+      if (Date.now() - last > 5 * 60_000) {
+        this.#dmGreetAt.set(ev.userId, Date.now());
+        await this.#transport.sendDm?.({
+          channelId: ev.channelId,
+          userId: ev.userId,
+          text: '老大目前未开启自动接待，请稍后直接联系～',
+          replyToMessageId: ev.messageId,
+        });
+      }
+      return;
+    }
+
+    const guest = this.dmReception.getGuest(ev.userId);
+    if (guest?.mode === 'blocked') return;
+
+    if (!guest) {
+      const now = Date.now();
+      const last = this.#dmGreetAt.get(ev.userId) ?? 0;
+      if (now - last > 5 * 60_000) {
+        this.#dmGreetAt.set(ev.userId, now);
+        await this.#transport.sendDm?.({
+          channelId: ev.channelId,
+          userId: ev.userId,
+          text: this.dmReception.getGreeting(),
+          replyToMessageId: ev.messageId,
+        });
+      }
+      await this.#transport.react(ev.channelId, ev.messageId, '⏳');
+
+      const gateId = `dg_${randomBytes(4).toString('hex')}`;
+      const payload: DmGateCardPayload = {
+        gateId,
+        guestUserId: ev.userId,
+        guestName: ev.displayName,
+        guestUsername: ev.username,
+        text: ev.text,
+        attachmentCount: ev.attachments.length,
+        agentAlias: `${member.emoji} ${member.alias}`,
+        status: 'pending',
+      };
+      const cardMessageId = await this.#transport.postDmGateCard?.(payload);
+      this.#pendingDmGates.set(gateId, {
+        gateId,
+        cardMessageId,
+        ev,
+        agentAlias: payload.agentAlias,
+        createdAt: now,
+      });
+      return;
+    }
+
+    await this.#injectDmToAgent(member, ev, guest.mode);
+  }
+
+  async #injectDmToAgent(
+    member: Member,
+    ev: InboundDmMessage,
+    deliveryMode: 'auto' | 'draft',
+  ): Promise<boolean> {
+    const { text: rawBody } = formatInboundWithAttachments(ev.text, ev.attachments);
+    const wrapped = [
+      `[Discord DM 访客 · ${ev.displayName} (@${ev.username}) · 交付模式:${deliveryMode === 'auto' ? '直接回复' : '草稿待老大审批'}]`,
+      this.dmReception.getSystemHint(),
+      '---',
+      rawBody || '(访客发送了空消息)',
+    ].join('\n');
+
+    const promptRef: OutboundReplyRef = {
+      text: ev.text || `[${ev.attachments.length} 个附件]`,
+      source: 'peer',
+      fromAlias: `${ev.displayName} (DM)`,
+    };
+    const dmContext: DmTurnContext = {
+      guestUserId: ev.userId,
+      guestName: ev.displayName,
+      guestUsername: ev.username,
+      dmChannelId: ev.channelId,
+      dmMessageId: ev.messageId,
+      deliveryMode,
+      originalText: ev.text || `[${ev.attachments.length} 个附件]`,
+    };
+
+    let delivered = false;
+    await this.#serializeMemberDelivery(member.id, async () => {
+      const busy = this.#isMemberBusy(member.id);
+      const hasDeferred = this.#hasDeferredItem(member.id);
+      const shouldQueue = busy || hasDeferred || this.#queuePaused.has(member.id);
+
+      if (shouldQueue) {
+        const entry: PendingTurn = {
+          id: `dm_${randomBytes(4).toString('hex')}`,
+          channelId: ev.channelId,
+          messageId: ev.messageId,
+          stage: 'queued',
+          watching: false,
+          prompt: promptRef,
+          normalizedText: normalizeEchoText(wrapped),
+          deferredText: wrapped,
+          dmContext,
+          createdAt: Date.now(),
+        };
+        const queue = this.#prunePendingQueue(member.id);
+        queue.push(entry);
+        this.#pendingQueue.set(member.id, queue);
+        await this.#transport.react(ev.channelId, ev.messageId, '⏳');
+        await this.#syncLiveQueueView(member);
+        delivered = true;
+        return;
+      }
+
+      const res = await injectToMember(member, wrapped, {
+        echoGuard: this.echoGuard,
+        verifyPresence: (m) => this.#verifyPresenceForMember(m),
+        sendKeysFn: (_paneId, t, opts) => this.#sendKeysForMember(member, t, opts),
+      });
+      if (!res.ok) {
+        log.warn('向 DM 代理人注入消息失败', { alias: member.alias, error: res.error });
+        return;
+      }
+
+      const entry: PendingTurn = {
+        id: `dm_${randomBytes(4).toString('hex')}`,
+        channelId: ev.channelId,
+        messageId: ev.messageId,
+        stage: 'sent',
+        watching: false,
+        prompt: promptRef,
+        normalizedText: normalizeEchoText(wrapped),
+        dmContext,
+        createdAt: Date.now(),
+        injectedAt: Date.now(),
+      };
+      const queue = this.#prunePendingQueue(member.id);
+      queue.push(entry);
+      this.#pendingQueue.set(member.id, queue);
+      this.#setCurrentPrompt(member.id, promptRef);
+      const lm = this.#liveModeFor(member, false);
+      this.liveProgress.beginTurn(member.id, {
+        active: lm.active,
+        compact: lm.compact,
+        viaReaction: false,
+        prompt: promptRef,
+        queuedItems: this.#getDeferredPreviews(member.id),
+        queuePaused: this.#queuePaused.has(member.id),
+      });
+      if (lm.active) {
+        await this.liveProgress.flush(member, this.#liveIo(), { force: true });
+      }
+      await this.#transport.unreact?.(ev.channelId, ev.messageId, '⏳');
+      await this.#transport.react(ev.channelId, ev.messageId, '🚀');
+      this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
+      delivered = true;
+    });
+    return delivered;
+  }
+
+  async #handleDmTurnCompleted(
+    member: Member,
+    dm: DmTurnContext,
+    replyText: string,
+  ): Promise<void> {
+    if (dm.deliveryMode === 'auto') {
+      await this.#transport.sendDm?.({
+        channelId: dm.dmChannelId,
+        userId: dm.guestUserId,
+        text: replyText,
+        replyToMessageId: dm.dmMessageId,
+      });
+      log.info('已自动代回 DM 访客', { alias: member.alias, guest: dm.guestName });
+      return;
+    }
+
+    const draftId = `dd_${randomBytes(4).toString('hex')}`;
+    const payload: DmDraftCardPayload = {
+      draftId,
+      guestUserId: dm.guestUserId,
+      guestName: dm.guestName,
+      guestUsername: dm.guestUsername,
+      originalText: dm.originalText,
+      draftText: replyText,
+      agentAlias: `${member.emoji} ${member.alias}`,
+      status: 'pending',
+    };
+    const cardMessageId = await this.#transport.postDmDraftCard?.(payload);
+    this.#pendingDmDrafts.set(draftId, {
+      draftId,
+      cardMessageId,
+      dm,
+      memberAlias: payload.agentAlias,
+      draftText: replyText,
+      createdAt: Date.now(),
+    });
+    log.info('已生成 DM 回复草稿待老大审批', { alias: member.alias, guest: dm.guestName, draftId });
+  }
+
+  async handleDmGateAction(args: {
+    gateId: string;
+    action: DmGateAction;
+  }): Promise<{ ok: boolean; notice: string }> {
+    this.#pruneDmPending();
+    const pending = this.#pendingDmGates.get(args.gateId);
+    if (!pending) {
+      return { ok: false, notice: '这条访客申请已处理或已过期。' };
+    }
+    this.#pendingDmGates.delete(args.gateId);
+
+    const { ev } = pending;
+    const guestInfo = {
+      userId: ev.userId,
+      displayName: ev.displayName,
+      username: ev.username,
+    };
+
+    const resolveCard = async (resolutionNote: string) => {
+      if (!pending.cardMessageId) return;
+      await this.#transport.updateDmGateCard?.(pending.cardMessageId, {
+        gateId: pending.gateId,
+        guestUserId: ev.userId,
+        guestName: ev.displayName,
+        guestUsername: ev.username,
+        text: ev.text,
+        attachmentCount: ev.attachments.length,
+        agentAlias: pending.agentAlias,
+        status: 'resolved',
+        resolutionNote,
+      });
+    };
+
+    if (args.action === 'block') {
+      this.dmReception.setGuestMode(guestInfo, 'blocked');
+      await resolveCard('🚫 已拉黑，后续私信将静默忽略');
+      return { ok: true, notice: `🚫 已拉黑 **${ev.displayName}**。` };
+    }
+
+    const agentId = this.dmReception.getAgentMemberId();
+    const member = agentId ? this.registry.get(agentId) : undefined;
+    if (!member) {
+      await resolveCard('⚠️ 绑定的代理人已退场，未注入');
+      return { ok: false, notice: '⚠️ 绑定的代理人已不在场，请先 `/dm bind` 重新指定。' };
+    }
+
+    if (args.action === 'draft_trust') {
+      this.dmReception.setGuestMode(guestInfo, 'draft');
+      await this.#injectDmToAgent(member, ev, 'draft');
+      await resolveCard('📝 已放行并加入「草稿审批」名单，代理正在起草回复');
+      return { ok: true, notice: `📝 已放行 **${ev.displayName}**（草稿审批模式），代理拟好后会弹审批卡给你。` };
+    }
+
+    if (args.action === 'auto_trust') {
+      this.dmReception.setGuestMode(guestInfo, 'auto');
+      await this.#injectDmToAgent(member, ev, 'auto');
+      await resolveCard('⚡ 已加入「全自动接待」白名单，代理回复将直接发给对方');
+      return { ok: true, notice: `⚡ 已信任 **${ev.displayName}**（全自动模式），代理正在处理并直接回复。` };
+    }
+
+    await this.#injectDmToAgent(member, ev, 'draft');
+    await resolveCard('👀 已仅本次放行起草（未加入长期白名单）');
+    return { ok: true, notice: `👀 已仅本次交由代理起草回复，完成后弹草稿卡给你审批。` };
+  }
+
+  getPendingDmDraft(draftId: string): DmDraftCardPayload | null {
+    this.#pruneDmPending();
+    const d = this.#pendingDmDrafts.get(draftId);
+    if (!d) return null;
+    return {
+      draftId: d.draftId,
+      guestUserId: d.dm.guestUserId,
+      guestName: d.dm.guestName,
+      guestUsername: d.dm.guestUsername,
+      originalText: d.dm.originalText,
+      draftText: d.draftText,
+      agentAlias: d.memberAlias,
+      status: 'pending',
+    };
+  }
+
+  async handleDmDraftAction(args: {
+    draftId: string;
+    action: DmDraftAction;
+    editedText?: string;
+  }): Promise<{ ok: boolean; notice: string }> {
+    this.#pruneDmPending();
+    const pending = this.#pendingDmDrafts.get(args.draftId);
+    if (!pending) {
+      return { ok: false, notice: '这条草稿已发送或已过期。' };
+    }
+    this.#pendingDmDrafts.delete(args.draftId);
+
+    if (args.action === 'cancel') {
+      if (pending.cardMessageId) {
+        await this.#transport.updateDmDraftCard?.(pending.cardMessageId, {
+          draftId: pending.draftId,
+          guestUserId: pending.dm.guestUserId,
+          guestName: pending.dm.guestName,
+          guestUsername: pending.dm.guestUsername,
+          originalText: pending.dm.originalText,
+          draftText: pending.draftText,
+          agentAlias: pending.memberAlias,
+          status: 'cancelled',
+        });
+      }
+      return { ok: true, notice: `✋ 已取消向 **${pending.dm.guestName}** 发送草稿。` };
+    }
+
+    const finalText = (args.editedText?.trim() || pending.draftText).trim();
+    await this.#transport.sendDm?.({
+      channelId: pending.dm.dmChannelId,
+      userId: pending.dm.guestUserId,
+      text: finalText,
+      replyToMessageId: pending.dm.dmMessageId,
+    });
+    if (pending.cardMessageId) {
+      await this.#transport.updateDmDraftCard?.(pending.cardMessageId, {
+        draftId: pending.draftId,
+        guestUserId: pending.dm.guestUserId,
+        guestName: pending.dm.guestName,
+        guestUsername: pending.dm.guestUsername,
+        originalText: pending.dm.originalText,
+        draftText: pending.draftText,
+        agentAlias: pending.memberAlias,
+        status: 'sent',
+        sentText: finalText,
+      });
+    }
+    return { ok: true, notice: `✅ 已将回复发进 **${pending.dm.guestName}** 的私信！` };
+  }
+
+  async handleDmConfigAction(args: {
+    action: DmConfigAction;
+    guestUserId?: string;
+  }): Promise<{ ok: boolean; notice: string; snapshot: DmReceptionSnapshot }> {
+    let notice = '';
+    if (args.action === 'mode_draft') {
+      this.dmReception.setDefaultMode('draft');
+      notice = '📝 已将默认接待模式切为「草稿审批」。';
+    } else if (args.action === 'mode_auto') {
+      this.dmReception.setDefaultMode('auto');
+      notice = '⚡ 已将默认接待模式切为「全自动回复」。';
+    } else if (args.action === 'disable') {
+      this.dmReception.disable();
+      notice = '🔇 已暂停 Bot 私信接待。';
+    } else if (args.action === 'guest_cycle' && args.guestUserId) {
+      const g = this.dmReception.getGuest(args.guestUserId);
+      if (g) {
+        const next: DmGuestMode = g.mode === 'draft' ? 'auto' : g.mode === 'auto' ? 'blocked' : 'draft';
+        this.dmReception.setGuestMode(g, next);
+        const label = next === 'auto' ? '⚡ 全自动' : next === 'draft' ? '📝 草稿审批' : '🚫 已拉黑';
+        notice = `已将 **${g.displayName}** 切换为：${label}`;
+      }
+    } else if (args.action === 'guest_remove' && args.guestUserId) {
+      const ok = this.dmReception.removeGuest(args.guestUserId);
+      notice = ok ? '🗑️ 已移除该访客记录（下次来访将重新走门卫确认）。' : '未找到该访客记录。';
+    }
+    return { ok: true, notice, snapshot: this.getDmSnapshot() };
   }
 }

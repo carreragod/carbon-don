@@ -34,6 +34,9 @@ import type {
   CollabConfirmCardPayload,
   CollabTrustSnapshot,
   DiscoveredPane,
+  DmDraftCardPayload,
+  DmGateCardPayload,
+  DmReceptionSnapshot,
   Member,
   MemberKeysView,
   MemberQueueView,
@@ -104,6 +107,10 @@ export const TMUX_NEWWIN_MODAL_PREFIX = 'cd:tmux:nwinm:';
 export const COLLAB_CONFIRM_PREFIX = 'cd:cc:';
 export const COLLAB_TRUST_SELECT_ID = 'cd:ct:add';
 export const COLLAB_TRUST_BTN_PREFIX = 'cd:ct:';
+export const DM_GATE_PREFIX = 'cd:dm:gate:';
+export const DM_DRAFT_PREFIX = 'cd:dm:draft:';
+export const DM_DRAFT_MODAL_PREFIX = 'cd:dm:dmodal:';
+export const DM_CFG_PREFIX = 'cd:dm:cfg:';
 
 function formatScopeLabel(scope?: MemberScope): string {
   if (scope === 'solo') return '单聊';
@@ -2455,6 +2462,266 @@ export function buildKeysPanel(
   };
 }
 
+function clipDmCardText(text: string, max = 1400): string {
+  const cleaned = text.trim();
+  if (!cleaned) return '（无文字内容）';
+  if (cleaned.length <= max) return cleaned;
+  return `${cleaned.slice(0, max - 1)}…`;
+}
+
+export function buildDmGateCard(payload: DmGateCardPayload): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+} {
+  const isPending = payload.status === 'pending';
+  const embed = new EmbedBuilder()
+    .setTitle(isPending ? '🚪 DM 访客门卫' : '🚪 DM 访客已处理')
+    .setColor(isPending ? 0xf59e0b : 0x6b7280)
+    .setDescription(
+      [
+        `👤 访客：**${payload.guestName}** (\`${payload.guestUsername}\` · <@${payload.guestUserId}>)`,
+        `🤖 接待代理人：**${payload.agentAlias}**`,
+        '',
+        '💬 **来信内容：**',
+        clipDmCardText(payload.text, 1200),
+        payload.attachmentCount > 0 ? `\n📎 附带 ${payload.attachmentCount} 个附件` : '',
+        !isPending && payload.resolutionNote ? `\n📌 **处理结果：** ${payload.resolutionNote}` : '',
+      ]
+        .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
+        .join('\n'),
+    );
+
+  if (!isPending) {
+    return { embeds: [embed], components: [] };
+  }
+
+  const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${DM_GATE_PREFIX}draft_trust:${payload.gateId}`)
+      .setLabel('放行并审稿')
+      .setEmoji('📝')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`${DM_GATE_PREFIX}auto_trust:${payload.gateId}`)
+      .setLabel('信任并自动回')
+      .setEmoji('⚡')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`${DM_GATE_PREFIX}once_draft:${payload.gateId}`)
+      .setLabel('仅本次起草')
+      .setEmoji('👀')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`${DM_GATE_PREFIX}block:${payload.gateId}`)
+      .setLabel('拉黑')
+      .setEmoji('🚫')
+      .setStyle(ButtonStyle.Danger),
+  );
+
+  return { embeds: [embed], components: [row] };
+}
+
+export function buildDmDraftCard(payload: DmDraftCardPayload): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+} {
+  const isPending = payload.status === 'pending';
+  const title =
+    payload.status === 'sent'
+      ? '✅ DM 回复已发出'
+      : payload.status === 'cancelled'
+        ? '✋ DM 草稿已取消'
+        : '📋 DM 回复草稿审批';
+  const color =
+    payload.status === 'sent' ? 0x22c55e : payload.status === 'cancelled' ? 0x6b7280 : 0x5865f2;
+
+  const replyBody =
+    payload.status === 'sent' && payload.sentText ? payload.sentText : payload.draftText;
+
+  const embed = new EmbedBuilder()
+    .setTitle(title)
+    .setColor(color)
+    .setDescription(
+      [
+        `👤 访客：**${payload.guestName}** (\`${payload.guestUsername}\` · <@${payload.guestUserId}>) · 起草：**${payload.agentAlias}**`,
+        '',
+        `> **来信：** ${clipDmCardText(payload.originalText, 350).replace(/\n/g, '\n> ')}`,
+        '',
+        payload.status === 'sent' ? '📤 **实际发出：**' : '📝 **待审批草稿：**',
+        clipDmCardText(replyBody, 1800),
+      ].join('\n'),
+    );
+
+  if (!isPending) {
+    return { embeds: [embed], components: [] };
+  }
+
+  const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${DM_DRAFT_PREFIX}send:${payload.draftId}`)
+      .setLabel('发出')
+      .setEmoji('✅')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`${DM_DRAFT_PREFIX}edit:${payload.draftId}`)
+      .setLabel('改两句再发')
+      .setEmoji('✏️')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`${DM_DRAFT_PREFIX}cancel:${payload.draftId}`)
+      .setLabel('取消')
+      .setEmoji('✋')
+      .setStyle(ButtonStyle.Danger),
+  );
+
+  return { embeds: [embed], components: [row] };
+}
+
+export function buildDmDraftEditModal(draftId: string, draftText: string): ModalBuilder {
+  const input = new TextInputBuilder()
+    .setCustomId('text')
+    .setLabel('修改后直接私信发给访客')
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(true)
+    .setMaxLength(2000)
+    .setValue(draftText.slice(0, 2000));
+
+  return new ModalBuilder()
+    .setCustomId(`${DM_DRAFT_MODAL_PREFIX}${draftId}`)
+    .setTitle('编辑 DM 回复草稿')
+    .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
+}
+
+export function buildDmStatusPanel(
+  snapshot: DmReceptionSnapshot,
+  notice?: string,
+): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+} {
+  const statusBadge = snapshot.enabled
+    ? snapshot.agentOnline
+      ? '🟢 接待中'
+      : '🟡 已绑定（小弟离线）'
+    : '⚪ 未开启';
+  const agentLine = snapshot.agentAlias
+    ? `${snapshot.agentEmoji ?? '🤖'} **${snapshot.agentAlias}**${snapshot.agentOnline ? '' : '（当前未在场）'}`
+    : '未绑定（用 `/dm bind <小弟>` 绑定）';
+  const modeLine =
+    snapshot.defaultMode === 'auto'
+      ? '⚡ 自动直发（auto）'
+      : '📝 先草稿审批（draft）';
+
+  const guestLines = snapshot.guests.length
+    ? snapshot.guests.slice(0, 12).map((g) => {
+        const tag =
+          g.mode === 'auto' ? '⚡ 自动' : g.mode === 'draft' ? '📝 草稿' : '🚫 拉黑';
+        return `• ${tag} · **${g.displayName}** (\`${g.username}\`)`;
+      })
+    : ['• 暂无已登记访客（陌生人私信 Bot 时会在大厅弹出门卫卡）'];
+
+  const descLines = [
+    `状态：**${statusBadge}**`,
+    `接待代理人：${agentLine}`,
+    `默认放行模式：**${modeLine}**`,
+    `待审门卫卡：\`${snapshot.pendingGateCount}\` · 待审草稿：\`${snapshot.pendingDraftCount}\``,
+    '',
+    '**已登记访客名单（点击下方按钮可循环切换 草稿 → 自动 → 拉黑）：**',
+    ...guestLines,
+  ];
+  if (notice) {
+    descLines.push('', `> ${notice}`);
+  }
+
+  const embed = new EmbedBuilder()
+    .setTitle('📮 Bot 私信接待（代理人模式）')
+    .setColor(snapshot.enabled ? 0x5865f2 : 0x6b7280)
+    .setDescription(descLines.join('\n'));
+
+  const row1 = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${DM_CFG_PREFIX}mode_draft`)
+      .setLabel('默认草稿')
+      .setEmoji('📝')
+      .setStyle(snapshot.defaultMode === 'draft' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+      .setDisabled(snapshot.defaultMode === 'draft'),
+    new ButtonBuilder()
+      .setCustomId(`${DM_CFG_PREFIX}mode_auto`)
+      .setLabel('默认自动')
+      .setEmoji('⚡')
+      .setStyle(snapshot.defaultMode === 'auto' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+      .setDisabled(snapshot.defaultMode === 'auto'),
+  );
+  if (snapshot.enabled) {
+    row1.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${DM_CFG_PREFIX}disable`)
+        .setLabel('关闭接待')
+        .setEmoji('🔇')
+        .setStyle(ButtonStyle.Danger),
+    );
+  }
+  row1.addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${DM_CFG_PREFIX}refresh`)
+      .setLabel('刷新')
+      .setEmoji('🔄')
+      .setStyle(ButtonStyle.Secondary),
+  );
+
+  const components: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [row1];
+
+  if (snapshot.guests.length > 0) {
+    const row2 = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+    for (const g of snapshot.guests.slice(0, 4)) {
+      const emoji = g.mode === 'auto' ? '⚡' : g.mode === 'draft' ? '📝' : '🚫';
+      row2.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${DM_CFG_PREFIX}guest_cycle:${g.userId}`)
+          .setLabel(g.displayName.slice(0, 20))
+          .setEmoji(emoji)
+          .setStyle(g.mode === 'blocked' ? ButtonStyle.Danger : ButtonStyle.Secondary),
+      );
+    }
+    components.push(row2);
+  }
+
+  return { embeds: [embed], components };
+}
+
+function buildDmSlashCommand() {
+  return new SlashCommandBuilder()
+    .setName('dm')
+    .setDescription('管理 Bot 私信接待（让朋友直接私信管家，由你的小弟代为起草或自动回复）')
+    .addSubcommand((sub) =>
+      sub
+        .setName('bind')
+        .setDescription('绑定一个在场小弟担任私信接待代理人')
+        .addStringOption((opt) =>
+          opt
+            .setName('target')
+            .setDescription('要绑定接待私信的小弟')
+            .setRequired(true)
+            .setAutocomplete(true),
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('mode')
+            .setDescription('可选：默认接待模式（默认 draft：先草稿审批更稳妥）')
+            .addChoices(
+              { name: 'draft（先草稿审批：小弟写好后发大厅等你点头）', value: 'draft' },
+              { name: 'auto（自动直发：已信任访客由小弟直接私信回复）', value: 'auto' },
+            ),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub.setName('off').setDescription('关闭 Bot 私信接待（保留已登记的访客名单）'),
+    )
+    .addSubcommand((sub) =>
+      sub.setName('status').setDescription('查看私信接待状态、管理默认模式与访客权限'),
+    );
+}
+
 function buildCollabSlashCommand() {
   return new SlashCommandBuilder()
     .setName('collab')
@@ -2743,6 +3010,8 @@ export function buildSlashCommands() {
 
     buildCollabSlashCommand(),
 
+    buildDmSlashCommand(),
+
     new SlashCommandBuilder().setName('ping').setDescription('检查本机 silico 服务与 tmux 状态'),
   ].map((c) => c.toJSON());
 }
@@ -2837,11 +3106,13 @@ export async function handleAutocomplete(
     const members =
       interaction.commandName === 'solo'
         ? allMembers.filter((m) => m.scope === 'group')
-        : collabSub === 'join'
+        : interaction.commandName === 'dm'
           ? allMembers.filter((m) => m.scope !== 'collab')
-          : collabSub === 'back'
-            ? allMembers.filter((m) => m.scope === 'collab')
-            : allMembers;
+          : collabSub === 'join'
+            ? allMembers.filter((m) => m.scope !== 'collab')
+            : collabSub === 'back'
+              ? allMembers.filter((m) => m.scope === 'collab')
+              : allMembers;
     const choices = members
       .filter((m) => {
         if (!query) return true;
@@ -3460,6 +3731,54 @@ export async function handleSlashCommand(
             `• 自动互通熔断：${hopDesc} · 未信任来源：${snap.policy.unknownPolicy === 'confirm' ? '弹确认卡' : '静默忽略'} · 待确认：${snap.pendingConfirmCount}`,
           ].join('\n'),
         );
+        return;
+      }
+      return;
+    }
+
+    case 'dm': {
+      const sub = interaction.options.getSubcommand(true);
+      if (sub === 'bind') {
+        if (!handlers.onDmBind) {
+          await interaction.editReply('❌ 当前版本未启用 Bot 私信接待能力。');
+          return;
+        }
+        const target = interaction.options.getString('target', true);
+        const mode = (interaction.options.getString('mode') ?? undefined) as
+          | 'draft'
+          | 'auto'
+          | undefined;
+        const res = await handlers.onDmBind({ target, mode });
+        if (res.snapshot) {
+          const sent = await interaction.editReply(buildDmStatusPanel(res.snapshot, res.notice));
+          extras?.onPanelSent?.(sent.id, false);
+        } else {
+          await interaction.editReply(res.notice).catch(() => {});
+        }
+        return;
+      }
+      if (sub === 'off') {
+        if (!handlers.onDmDisable) {
+          await interaction.editReply('❌ 当前版本未启用 Bot 私信接待能力。');
+          return;
+        }
+        const res = await handlers.onDmDisable();
+        if (res.snapshot) {
+          const sent = await interaction.editReply(buildDmStatusPanel(res.snapshot, res.notice));
+          extras?.onPanelSent?.(sent.id, false);
+        } else {
+          await interaction.editReply(res.notice).catch(() => {});
+        }
+        return;
+      }
+      if (sub === 'status') {
+        const snapshot = handlers.getDmSnapshot?.();
+        if (!snapshot) {
+          await interaction.editReply('❌ 当前版本未启用 Bot 私信接待能力。');
+          return;
+        }
+        const sent = await interaction.editReply(buildDmStatusPanel(snapshot));
+        extras?.onPanelSent?.(sent.id, false);
         return;
       }
       return;

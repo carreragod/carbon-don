@@ -37,6 +37,11 @@ import type {
   CollabConfirmCardPayload,
   CollabPeerIdentity,
   DiscoveredPane,
+  DmConfigAction,
+  DmDraftAction,
+  DmDraftCardPayload,
+  DmGateAction,
+  DmGateCardPayload,
   InboundAttachment,
   Member,
   MemberScope,
@@ -79,6 +84,10 @@ import {
   buildCollabTrustPanel,
   buildCustomKeyModal,
   buildDismissRow,
+  buildDmDraftCard,
+  buildDmDraftEditModal,
+  buildDmGateCard,
+  buildDmStatusPanel,
   buildJoinModal,
   buildKeysPanel,
   buildModePanel,
@@ -96,6 +105,10 @@ import {
   COLLAB_TRUST_BTN_PREFIX,
   COLLAB_TRUST_SELECT_ID,
   DISMISS_BTN_PREFIX,
+  DM_CFG_PREFIX,
+  DM_DRAFT_MODAL_PREFIX,
+  DM_DRAFT_PREFIX,
+  DM_GATE_PREFIX,
   formatSwitchScopeResult,
   handleAutocomplete,
   handleSlashCommand,
@@ -136,6 +149,7 @@ import {
   TMUX_SCREEN_PREFIX,
   TMUX_SCREEN_REFRESH_PREFIX,
 } from './commands.ts';
+import { cleanDiscordMarkdown, splitDiscordMessage } from './format.ts';
 import {
   cleanupOrphanGuildRoles,
   createMemberRole,
@@ -279,6 +293,7 @@ export class DiscordTransport implements ChatTransport {
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.GuildMessageReactions,
+        GatewayIntentBits.DirectMessages,
         GatewayIntentBits.MessageContent,
       ],
       partials: [Partials.Message, Partials.Channel, Partials.Reaction],
@@ -1095,6 +1110,100 @@ export class DiscordTransport implements ChatTransport {
     }
   }
 
+  async sendDm(args: {
+    channelId?: string;
+    userId?: string;
+    text: string;
+    replyToMessageId?: string;
+  }): Promise<string[]> {
+    const cleaned = cleanDiscordMarkdown(args.text);
+    const chunks = splitDiscordMessage(cleaned, 1950);
+    if (!chunks.length) return [];
+
+    let dmChannel: { send: (opts: unknown) => Promise<{ id: string }> } | null = null;
+    if (args.channelId) {
+      const fetched = await this.#client.channels.fetch(args.channelId).catch(() => null);
+      if (fetched && fetched.isTextBased() && 'send' in fetched) {
+        dmChannel = fetched as unknown as { send: (opts: unknown) => Promise<{ id: string }> };
+      }
+    }
+    if (!dmChannel && args.userId) {
+      const user = await this.#client.users.fetch(args.userId).catch(() => null);
+      if (user) {
+        const created = await user.createDM().catch(() => null);
+        if (created) {
+          dmChannel = created as unknown as { send: (opts: unknown) => Promise<{ id: string }> };
+        }
+      }
+    }
+    if (!dmChannel) {
+      log.warn('无法定位 DM 频道，跳过发送私信', {
+        channelId: args.channelId,
+        userId: args.userId,
+      });
+      return [];
+    }
+
+    const sentIds: string[] = [];
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i]!;
+      const sent = await dmChannel.send({
+        content: chunk,
+        ...(i === 0 && args.replyToMessageId
+          ? { reply: { messageReference: args.replyToMessageId, failIfNotExists: false } }
+          : {}),
+      });
+      sentIds.push(sent.id);
+    }
+    return sentIds;
+  }
+
+  async postDmGateCard(payload: DmGateCardPayload): Promise<string | undefined> {
+    const ch = this.#channel;
+    if (!ch) return undefined;
+    try {
+      const sent = await ch.send(buildDmGateCard(payload));
+      return sent.id;
+    } catch (err) {
+      log.warn('发送 DM 访客门卫卡失败', String(err));
+      return undefined;
+    }
+  }
+
+  async updateDmGateCard(messageId: string, payload: DmGateCardPayload): Promise<void> {
+    const ch = this.#channel;
+    if (!ch) return;
+    try {
+      const msg = await ch.messages.fetch(messageId);
+      await msg.edit(buildDmGateCard(payload));
+    } catch (err) {
+      log.debug('更新 DM 访客门卫卡失败（忽略）', String(err));
+    }
+  }
+
+  async postDmDraftCard(payload: DmDraftCardPayload): Promise<string | undefined> {
+    const ch = this.#channel;
+    if (!ch) return undefined;
+    try {
+      const sent = await ch.send(buildDmDraftCard(payload));
+      return sent.id;
+    } catch (err) {
+      log.warn('发送 DM 草稿审批卡失败', String(err));
+      return undefined;
+    }
+  }
+
+  async updateDmDraftCard(messageId: string, payload: DmDraftCardPayload): Promise<void> {
+    const ch = this.#channel;
+    if (!ch) return;
+    try {
+      const msg = await ch.messages.fetch(messageId);
+      await msg.edit(buildDmDraftCard(payload));
+    } catch (err) {
+      log.debug('更新 DM 草稿审批卡失败（忽略）', String(err));
+    }
+  }
+
   async syncSoloRoomName(member: Member): Promise<void> {
     if (member.scope !== 'solo' || !member.threadId) return;
     const guild = this.#requireGuild();
@@ -1164,6 +1273,35 @@ export class DiscordTransport implements ChatTransport {
     if (!this.#handlers) return;
     // 永远忽略自己 Bot 及自己名下的任何 Webhook，杜绝自循环
     if (msg.author.id === this.#client.user?.id || this.#isOwnWebhookId(msg.webhookId)) {
+      return;
+    }
+
+    // Bot 私信（DM）：无 guildId，交由 DM 接待代理人管线处理
+    if (!msg.guildId) {
+      if (msg.author.bot) return;
+      const rawText = (msg.content ?? '').trim();
+      const attachments: InboundAttachment[] = [];
+      for (const att of msg.attachments.values()) {
+        const contentType = att.contentType ?? undefined;
+        const localPath = await downloadAttachment(this.#opts.homeDir, att.url, att.name);
+        attachments.push({
+          name: att.name,
+          url: att.url,
+          contentType,
+          isImage: isImageFile(att.name, contentType),
+          localPath,
+        });
+      }
+      if (!rawText && !attachments.length) return;
+      await this.#handlers.onDmMessage?.({
+        userId: msg.author.id,
+        displayName: msg.author.displayName || msg.author.username,
+        username: msg.author.username,
+        channelId: msg.channelId,
+        messageId: msg.id,
+        text: rawText,
+        attachments,
+      });
       return;
     }
 
@@ -1529,6 +1667,99 @@ export class DiscordTransport implements ChatTransport {
             .catch(() => {});
         }
       });
+      return;
+    }
+
+    // DM 访客门卫卡按钮（仅白名单老大可点）
+    if (interaction.isButton() && interaction.customId.startsWith(DM_GATE_PREFIX)) {
+      const rest = interaction.customId.slice(DM_GATE_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const action = (sep >= 0 ? rest.slice(0, sep) : rest) as DmGateAction;
+      const gateId = sep >= 0 ? rest.slice(sep + 1) : '';
+      let acked = false;
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        acked = true;
+      } catch (err) {
+        log.warn('DM 门卫按钮 deferReply 超时，仍继续处理', String(err));
+      }
+      const res = await this.#handlers.onDmGateAction?.({ gateId, action });
+      if (acked) {
+        await interaction.editReply(res?.notice || '⚠️ 该访客请求已处理或已过期。').catch(() => {});
+      }
+      return;
+    }
+
+    // DM 回复草稿审批卡按钮：[✅ 发出] / [✏️ 改两句再发] / [✋ 取消]
+    if (interaction.isButton() && interaction.customId.startsWith(DM_DRAFT_PREFIX)) {
+      const rest = interaction.customId.slice(DM_DRAFT_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const action = (sep >= 0 ? rest.slice(0, sep) : rest) as DmDraftAction;
+      const draftId = sep >= 0 ? rest.slice(sep + 1) : '';
+      if (action === 'edit') {
+        const draft = this.#handlers.getPendingDmDraft?.(draftId);
+        if (!draft || draft.status !== 'pending') {
+          await interaction
+            .reply({ content: '⚠️ 该草稿已处理或已过期。', flags: MessageFlags.Ephemeral })
+            .catch(() => {});
+          return;
+        }
+        await interaction
+          .showModal(buildDmDraftEditModal(draftId, draft.draftText))
+          .catch((err) => log.warn('弹出 DM 草稿编辑框失败', String(err)));
+        return;
+      }
+      let acked = false;
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        acked = true;
+      } catch (err) {
+        log.warn('DM 草稿按钮 deferReply 超时，仍继续处理', String(err));
+      }
+      const res = await this.#handlers.onDmDraftAction?.({ draftId, action });
+      if (acked) {
+        await interaction.editReply(res?.notice || '⚠️ 该草稿已处理或已过期。').catch(() => {});
+      }
+      return;
+    }
+
+    // DM 回复草稿编辑 Modal 提交
+    if (interaction.isModalSubmit() && interaction.customId.startsWith(DM_DRAFT_MODAL_PREFIX)) {
+      const draftId = interaction.customId.slice(DM_DRAFT_MODAL_PREFIX.length);
+      const editedText = interaction.fields.getTextInputValue('text').trim();
+      let acked = false;
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        acked = true;
+      } catch (err) {
+        log.warn('DM 草稿弹窗 deferReply 超时，仍继续发送', String(err));
+      }
+      const res = await this.#handlers.onDmDraftAction?.({
+        draftId,
+        action: 'edit',
+        editedText,
+      });
+      if (acked) {
+        await interaction.editReply(res?.notice || '⚠️ 该草稿已处理或已过期。').catch(() => {});
+      }
+      return;
+    }
+
+    // /dm status 配置管理面板按钮
+    if (interaction.isButton() && interaction.customId.startsWith(DM_CFG_PREFIX)) {
+      const rest = interaction.customId.slice(DM_CFG_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const action = (sep >= 0 ? rest.slice(0, sep) : rest) as DmConfigAction;
+      const guestUserId = sep >= 0 ? rest.slice(sep + 1) : undefined;
+      try {
+        await interaction.deferUpdate();
+        const res = await this.#handlers.onDmConfigAction?.({ action, guestUserId });
+        if (res) {
+          await interaction.editReply(buildDmStatusPanel(res.snapshot, res.notice));
+        }
+      } catch (err) {
+        log.warn('更新 /dm 配置面板失败', String(err));
+      }
       return;
     }
 

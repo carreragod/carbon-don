@@ -47,6 +47,7 @@ export async function runDaemon(): Promise<void> {
       watcherIntervalMs: cfg.watcherIntervalMs,
       cursorFile: join(cfg.homeDir, 'cursors.json'),
       collabTrustFile: join(cfg.homeDir, 'collab-trust.json'),
+      dmReceptionFile: join(cfg.homeDir, 'dm-reception.json'),
       collabMaxHops: cfg.collabMaxHops,
       collabTrustedPeers: cfg.collabTrustedPeers,
       collabDefaultRoom: cfg.collabChannelId
