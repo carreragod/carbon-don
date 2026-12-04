@@ -563,6 +563,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         text: '看下本地 git status',
         source: 'terminal',
       });
+      fallbackHub.watcher.stop();
       // 让原 hub 游标与运行态收口，避免影响后续模型切换与 ask_question 断言
       hub.liveProgress.clear('m_test');
       await hub.watcher.anchorNow(registry.findByPane('%99')!);
@@ -1521,6 +1522,82 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.equal(cancelRes.ok, true);
       assert.equal(hub.getMemberQueueView(m.id)?.items.length, 0);
     } finally {
+      hub.watcher.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('awaits in-flight TranscriptWatcher.tick() and processes mid-flight writes before resolving', async () => {
+    registerProvider(agyProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-watcher-race-'));
+    const transcript = join(dir, 'transcript.jsonl');
+    writeFileSync(transcript, '');
+    const registry = new MemberRegistry(join(dir, 'state.json'));
+    const m: Member = {
+      id: 'm_race',
+      alias: '基米',
+      providerId: 'agy',
+      displayName: 'agy',
+      emoji: '🔵',
+      roleColor: 0x58a6ff,
+      scope: 'group',
+      notifyMode: 'reply',
+      paneId: '%91',
+      panePid: 9100,
+      paneTty: '/dev/pts/91',
+      paneDisplay: 'work:0.0',
+      cwd: dir,
+      sessionId: 'conv-race',
+      transcriptPath: transcript,
+      roleId: 'role_91',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    registry.upsert(m);
+
+    const { TranscriptWatcher } = await import('../src/core/transcript-watcher.ts');
+    const seen: string[] = [];
+    let releaseFirst!: () => void;
+    let enteredFirst!: () => void;
+    const firstEntered = new Promise<void>((r) => {
+      enteredFirst = r;
+    });
+    const watcher = new TranscriptWatcher({
+      registry,
+      onEntries: async (_member, entries) => {
+        for (const e of entries) {
+          seen.push(e.text);
+        }
+        if (seen.length === 1) {
+          enteredFirst();
+          await new Promise<void>((r) => {
+            releaseFirst = r;
+          });
+        }
+      },
+    });
+
+    try {
+      await watcher.anchorNow(m);
+      appendFileSync(
+        transcript,
+        JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '第一条' }) + '\n',
+      );
+      const tick1 = watcher.tick();
+      await firstEntered;
+
+      // 第一轮 tick 仍在处理中时写入第二条，并并发调用 await watcher.tick()
+      appendFileSync(
+        transcript,
+        JSON.stringify({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '第二条' }) + '\n',
+      );
+      const tick2 = watcher.tick();
+      releaseFirst();
+
+      await Promise.all([tick1, tick2]);
+      assert.deepEqual(seen, ['第一条', '第二条']);
+    } finally {
+      watcher.stop();
       rmSync(dir, { recursive: true, force: true });
     }
   });

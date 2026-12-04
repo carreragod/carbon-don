@@ -37,8 +37,8 @@ export class TranscriptWatcher {
   #located = new Set<string>();
   #timer?: NodeJS.Timeout;
   #kickTimer?: NodeJS.Timeout;
-  #running = false;
-  #pendingKick = false;
+  #inFlight?: Promise<void>;
+  #rerunRequested = false;
   #stopped = false;
 
   constructor(deps: WatcherDeps) {
@@ -127,76 +127,82 @@ export class TranscriptWatcher {
   }
 
   async tick(): Promise<void> {
-    if (this.#running) {
-      this.#pendingKick = true;
+    if (this.#inFlight) {
+      this.#rerunRequested = true;
+      await this.#inFlight;
       return;
     }
-    this.#running = true;
+    this.#inFlight = (async () => {
+      try {
+        do {
+          this.#rerunRequested = false;
+          await this.#runSingleTick();
+        } while (this.#rerunRequested && !this.#stopped);
+      } finally {
+        this.#inFlight = undefined;
+      }
+    })();
+    await this.#inFlight;
+  }
+
+  async #runSingleTick(): Promise<void> {
     let dirty = false;
 
-    try {
-      const activePanes = new Set<string>();
-      const maxPerTick = this.#deps.maxPerTick ?? 15;
+    const activePanes = new Set<string>();
+    const maxPerTick = this.#deps.maxPerTick ?? 15;
 
-      for (const member of this.#deps.registry.list()) {
-        if (this.#deps.filterMember && !this.#deps.filterMember(member)) {
-          continue;
-        }
-        if (member.notifyMode === 'quiet' && !this.#deps.isLiveWatching?.(member.id)) {
+    for (const member of this.#deps.registry.list()) {
+      if (this.#deps.filterMember && !this.#deps.filterMember(member)) {
+        continue;
+      }
+      if (member.notifyMode === 'quiet' && !this.#deps.isLiveWatching?.(member.id)) {
+        this.#located.delete(member.paneId);
+        continue;
+      }
+      const provider = getProvider(member.providerId);
+      if (!provider) continue;
+      activePanes.add(member.paneId);
+
+      try {
+        const prev = this.#cursors.get(member.paneId);
+        const res = await provider.pollTranscript(
+          {
+            paneId: member.paneId,
+            sessionId: member.sessionId,
+            transcriptPath: member.transcriptPath,
+            cwd: member.cwd,
+          },
+          prev,
+        );
+        if (!res) {
           this.#located.delete(member.paneId);
           continue;
         }
-        const provider = getProvider(member.providerId);
-        if (!provider) continue;
-        activePanes.add(member.paneId);
-
-        try {
-          const prev = this.#cursors.get(member.paneId);
-          const res = await provider.pollTranscript(
-            {
-              paneId: member.paneId,
-              sessionId: member.sessionId,
-              transcriptPath: member.transcriptPath,
-              cwd: member.cwd,
-            },
-            prev,
-          );
-          if (!res) {
-            this.#located.delete(member.paneId);
-            continue;
-          }
-          this.#located.add(member.paneId);
-          if (JSON.stringify(prev) !== JSON.stringify(res.nextCursor)) {
-            this.#cursors.set(member.paneId, res.nextCursor);
-            dirty = true;
-          }
-          if (res.source) this.#watchFile(member.paneId, res.source);
-
-          if (res.entries.length) {
-            const clipped = res.entries.slice(-maxPerTick);
-            await this.#deps.onEntries(member, clipped);
-          }
-        } catch (err) {
-          this.#located.delete(member.paneId);
-          log.warn('轮询 transcript 失败', { paneId: member.paneId, err: String(err) });
+        this.#located.add(member.paneId);
+        if (JSON.stringify(prev) !== JSON.stringify(res.nextCursor)) {
+          this.#cursors.set(member.paneId, res.nextCursor);
+          dirty = true;
         }
-      }
+        if (res.source) this.#watchFile(member.paneId, res.source);
 
-      for (const paneId of [...this.#watches.keys()]) {
-        if (!activePanes.has(paneId)) this.#closeWatch(paneId);
-      }
-      for (const paneId of [...this.#located]) {
-        if (!activePanes.has(paneId)) this.#located.delete(paneId);
-      }
-
-      if (dirty) this.#persist();
-    } finally {
-      this.#running = false;
-      if (this.#pendingKick) {
-        this.#pendingKick = false;
-        this.kick();
+        if (res.entries.length) {
+          const clipped = res.entries.slice(-maxPerTick);
+          await this.#deps.onEntries(member, clipped);
+        }
+      } catch (err) {
+        this.#located.delete(member.paneId);
+        log.warn('轮询 transcript 失败', { paneId: member.paneId, err: String(err) });
       }
     }
+
+    for (const paneId of [...this.#watches.keys()]) {
+      if (!activePanes.has(paneId)) this.#closeWatch(paneId);
+    }
+    for (const paneId of [...this.#located]) {
+      if (!activePanes.has(paneId)) this.#located.delete(paneId);
+    }
+
+    if (dirty) this.#persist();
   }
 
   #watchFile(paneId: string, path: string): void {
