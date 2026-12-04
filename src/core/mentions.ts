@@ -21,7 +21,7 @@ const SYSTEM_EMBED_PREFIXES = [
   '🛑 已达',
 ];
 
-const QUOTE_BANNER_LINE_RE = /^>\s*(?:↩️|🔁|⌨️|❓)\s*/u;
+const QUOTE_BANNER_LINE_RE = /^>\s*(?:↳|💻|🔗|↩️|🔁|⌨️|❓)\s*/u;
 
 type Segment = { kind: 'text' | 'code'; value: string };
 

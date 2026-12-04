@@ -333,11 +333,11 @@ describe('Discord Format', () => {
         { text: '帮我修一下登录\n顺便跑单测', source: 'discord', channelId: 'ch1', messageId: 'm9' },
         'g1',
       ),
-      '> ↩️ [响应消息](https://discord.com/channels/g1/ch1/m9)：帮我修一下登录 顺便跑单测',
+      '> ↳ [响应消息](https://discord.com/channels/g1/ch1/m9)：帮我修一下登录 顺便跑单测',
     );
     assert.equal(
       formatReplyQuoteBanner({ text: '检查构建日志', source: 'terminal' }, 'g1'),
-      '> ⌨️ 终端提问：检查构建日志',
+      '> 💻 终端提问：检查构建日志',
     );
     assert.equal(
       formatReplyQuoteBanner({ text: '选了方案 A', source: 'question' }, 'g1'),
@@ -998,7 +998,8 @@ describe('Discord Format', () => {
       { name: '老大', avatarUrl: 'https://cdn.discordapp.com/avatars/1/boss.png' },
     );
     assert.equal(echoWithOwner.avatarURL, 'https://cdn.discordapp.com/avatars/1/boss.png');
-    assert.ok(echoWithOwner.username.includes('老大（终端）'));
+    assert.ok(echoWithOwner.username.includes('💻') && echoWithOwner.username.includes('老大（终端）'));
+    assert.ok(!echoWithOwner.username.includes('⌨️'));
     assert.notEqual(
       echoWithOwner.username,
       resolveWebhookIdentity(soloMember, { style: 'reply', text: '答复' }).username,

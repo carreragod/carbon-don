@@ -3207,7 +3207,7 @@ export class CarbonDonHub {
           }
         }
         if (anyOk && !errors.length) {
-          await this.#transport.react(replyTargetChannel, ev.messageId, '⌨️');
+          await this.#transport.react(replyTargetChannel, ev.messageId, '🎛️');
         } else {
           await this.#transport.replyNotice(
             replyTargetChannel,
@@ -3413,7 +3413,7 @@ export class CarbonDonHub {
               ? '⏳'
               : okCount > 0 && cutInCount === okCount
                 ? '⚡'
-                : '📨';
+                : '🚀';
           await this.#transport.react(replyTargetChannel, ev.messageId, emoji);
         } else if (errors.length) {
           await this.#transport.replyNotice(
@@ -3902,7 +3902,7 @@ export class CarbonDonHub {
         await this.#transport.react(
           entry.channelId,
           entry.messageId,
-          args.action === 'send_enter' ? '📨' : '⚡',
+          args.action === 'send_enter' ? '🚀' : '⚡',
         );
 
         if (!wasBusy || isInterruptResend) {
@@ -3925,19 +3925,19 @@ export class CarbonDonHub {
         const notice =
           args.action === 'send_interrupt'
             ? wasBusy
-              ? '⏹️ 已先发 Esc 中断当前轮，并把这条消息重新发进终端！'
-              : '📨 已立即发进终端开始处理！'
+              ? '✂️ 已先发 Esc 中断当前轮，并把这条消息重新发进终端！'
+              : '🚀 已立即发进终端开始处理！'
             : args.action === 'send_enter'
               ? wasBusy
                 ? member.providerId === 'agy'
-                  ? '📨 已按回车输进终端（进入 agy 原生队列）！'
-                  : '📨 已按回车输进终端！'
-                : '📨 已立即发进终端开始处理！'
+                  ? '📥 已按回车输进终端（进入 agy 原生队列）！'
+                  : '📥 已按回车输进终端！'
+                : '🚀 已立即发进终端开始处理！'
               : wasBusy
                 ? member.providerId === 'agy'
                   ? '⚡ 已用 Alt+M 立即插队发进终端！'
                   : '⚡ 已直接回车插队发进终端！'
-                : '📨 已立即发进终端开始处理！';
+                : '🚀 已立即发进终端开始处理！';
         return {
           ok: true,
           notice,
@@ -4028,7 +4028,7 @@ export class CarbonDonHub {
       entry.stage = 'sent';
       entry.injectedAt = Date.now();
       await this.#transport.unreact?.(entry.channelId, entry.messageId, '⏳');
-      await this.#transport.react(entry.channelId, entry.messageId, '📨');
+      await this.#transport.react(entry.channelId, entry.messageId, '🚀');
 
       this.#setCurrentPrompt(member.id, entry.prompt);
       const remaining = this.#getDeferredPreviews(member.id);
@@ -4054,7 +4054,7 @@ export class CarbonDonHub {
     entry.stage = 'seen';
     await this.#transport.react(entry.channelId, entry.messageId, '👀');
     if (prev === 'sent') {
-      await this.#transport.unreact?.(entry.channelId, entry.messageId, '📨');
+      await this.#transport.unreact?.(entry.channelId, entry.messageId, '🚀');
       await this.#transport.unreact?.(entry.channelId, entry.messageId, '⚡');
     } else if (prev === 'queued') {
       await this.#transport.unreact?.(entry.channelId, entry.messageId, '⏳');
@@ -4118,7 +4118,7 @@ export class CarbonDonHub {
     }
     for (const p of doneItems) {
       await this.#transport.react(p.channelId, p.messageId, emoji);
-      await this.#transport.unreact?.(p.channelId, p.messageId, '📨');
+      await this.#transport.unreact?.(p.channelId, p.messageId, '🚀');
       await this.#transport.unreact?.(p.channelId, p.messageId, '⚡');
       await this.#transport.unreact?.(p.channelId, p.messageId, '⏳');
       await this.#transport.unreact?.(p.channelId, p.messageId, '👀');
@@ -4689,7 +4689,7 @@ export class CarbonDonHub {
     }
 
     if (anyOk) {
-      const emoji = okCount > 0 && queuedCount === okCount ? '⏳' : '📨';
+      const emoji = okCount > 0 && queuedCount === okCount ? '⏳' : '🚀';
       await this.#transport.react(args.channelId, args.messageId, emoji);
     }
   }

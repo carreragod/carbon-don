@@ -47,7 +47,7 @@ export function resolveWebhookIdentity(
   if ((msg.style ?? 'reply') === 'user_echo') {
     const label = owner?.name?.trim() ? `${owner.name.trim()}（终端）` : '我（终端）';
     return {
-      username: formatWebhookUsername('⌨️', label),
+      username: formatWebhookUsername('💻', label),
       avatarURL: owner?.avatarUrl,
     };
   }
@@ -82,7 +82,7 @@ export function formatReplyQuoteBanner(replyTo?: OutboundReplyRef, guildId?: str
   const clipped = cleaned.length > 88 ? `${cleaned.slice(0, 87)}…` : cleaned;
   const effectiveGuildId = replyTo.guildId ?? guildId;
   if (replyTo.source === 'terminal') {
-    return `> ⌨️ 终端提问：${clipped}`;
+    return `> 💻 终端提问：${clipped}`;
   }
   if (replyTo.source === 'question') {
     return `> ❓ 选择回答：${clipped}`;
@@ -91,15 +91,15 @@ export function formatReplyQuoteBanner(replyTo?: OutboundReplyRef, guildId?: str
     const who = replyTo.fromAlias ? `@${replyTo.fromAlias}` : '队友';
     if (effectiveGuildId && replyTo.channelId && replyTo.messageId) {
       const url = `https://discord.com/channels/${effectiveGuildId}/${replyTo.channelId}/${replyTo.messageId}`;
-      return `> 🔁 [来自 ${who}](${url})：${clipped}`;
+      return `> 🔗 [来自 ${who}](${url})：${clipped}`;
     }
-    return `> 🔁 来自 ${who}：${clipped}`;
+    return `> 🔗 来自 ${who}：${clipped}`;
   }
   if (effectiveGuildId && replyTo.channelId && replyTo.messageId) {
     const url = `https://discord.com/channels/${effectiveGuildId}/${replyTo.channelId}/${replyTo.messageId}`;
-    return `> ↩️ [响应消息](${url})：${clipped}`;
+    return `> ↳ [响应消息](${url})：${clipped}`;
   }
-  return `> ↩️ 响应消息：${clipped}`;
+  return `> ↳ 响应消息：${clipped}`;
 }
 
 function buildStyledEmbed(

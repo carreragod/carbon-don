@@ -814,8 +814,8 @@ export class DiscordTransport implements ChatTransport {
     if (member.scope === 'collab') {
       lines.push(
         roleId
-          ? `🤝 已派驻至共享协作群：直接 **Reply** 我或提及 <@&${roleId}> 即可协作；随时可点下方「↩️ 撤回主群」。`
-          : `🤝 已派驻至共享协作群：直接 **Reply** 我或输入 \`@${member.alias}\` 即可协作；随时可点下方「↩️ 撤回主群」。`,
+          ? `🤝 已派驻至共享协作群：直接 **Reply** 我或提及 <@&${roleId}> 即可协作；随时可点下方「🏠 撤回主群」。`
+          : `🤝 已派驻至共享协作群：直接 **Reply** 我或输入 \`@${member.alias}\` 即可协作；随时可点下方「🏠 撤回主群」。`,
       );
     } else if (member.scope === 'group') {
       lines.push(
@@ -978,7 +978,7 @@ export class DiscordTransport implements ChatTransport {
             ? {
                 style: 'system' as const,
                 accentColor: 0x6e7681,
-                title: '↩️ 已撤回私人主群',
+                title: '🏠 已撤回私人主群',
                 text: `已离开共享协作群。`,
               }
             : oldMember.scope === 'group'

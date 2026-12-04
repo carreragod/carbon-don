@@ -218,7 +218,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       });
       assert.equal(injected.length, 1);
       assert.equal(injected[0]?.text, '跑一下单测');
-      assert.equal(transport.reactions[0]?.emoji, '📨');
+      assert.equal(transport.reactions[0]?.emoji, '🚀');
       assert.equal(transport.posted.length, 1);
       const compactCard = transport.posted[0]!;
       assert.equal(compactCard.msg.style, 'tool');
@@ -268,7 +268,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       // 完整三段状态反应流转：📨(已投递) → 👀(已收到处理中) → ✅(已回复完成)
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'boss_msg_1').map((r) => r.emoji),
-        ['📨', '👀', '✅'],
+        ['🚀', '👀', '✅'],
       );
 
       // 4b. reply 模式先发精简状态卡 → 中途点 👀 原地展开同一张卡为完整实时进展（补全已走步骤）→ 取消 👀 停更 → 完成定格
@@ -577,7 +577,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         attachments: [],
       });
       assert.deepEqual(sentRawKeys[sentRawKeys.length - 1], { paneId: '%99', keys: ['M-m'] });
-      assert.ok(transport.reactions.some((r) => r.messageId === 'boss_key_1' && r.emoji === '⌨️'));
+      assert.ok(transport.reactions.some((r) => r.messageId === 'boss_key_1' && r.emoji === '🎛️'));
 
       const keyView = await hub.getMemberKeysView('%99');
       assert.match(keyView?.screenTail ?? '', /Gemini 4 Neon \(XHigh\)/);
@@ -945,7 +945,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       });
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'agy_m1').map((r) => r.emoji),
-        ['📨', '👀', '✅'],
+        ['🚀', '👀', '✅'],
       );
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'agy_m3').map((r) => r.emoji),
@@ -977,7 +977,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.ok(sendEvents.includes('end:%71:顺手重启 mbp'));
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'agy_m3').map((r) => r.emoji),
-        ['⏳', '📨'],
+        ['⏳', '🚀'],
       );
 
       // 第二轮执行并完成 → agy_m3 收到 👀 → ✅，答复引用准确指向 agy_m3
@@ -1003,7 +1003,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.equal(reply2?.msg.replyTo?.messageId, 'agy_m3');
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'agy_m3').map((r) => r.emoji),
-        ['⏳', '📨', '👀', '✅'],
+        ['⏳', '🚀', '👀', '✅'],
       );
 
       // 2) Claude Code `!!` 快捷插队并发串行化 + 中途插队（mid-turn steer）
@@ -1035,7 +1035,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       ]);
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'cl_m1').map((r) => r.emoji),
-        ['📨'],
+        ['🚀'],
       );
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'cl_m2').map((r) => r.emoji),
@@ -1069,7 +1069,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       await hub.watcher.tick();
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'cl_m1').map((r) => r.emoji),
-        ['📨', '👀', '✅'],
+        ['🚀', '👀', '✅'],
       );
       assert.deepEqual(
         transport.reactions.filter((r) => r.messageId === 'cl_m2').map((r) => r.emoji),
@@ -1167,7 +1167,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.equal(sendSubmitKeys.length, 1);
       assert.equal(sendSubmitKeys[0]?.submitKeys, undefined);
       assert.ok(
-        transport.reactions.some((r) => r.messageId === 'agy_q_1' && r.emoji === '📨'),
+        transport.reactions.some((r) => r.messageId === 'agy_q_1' && r.emoji === '🚀'),
       );
 
       const altMRes = await hub.handleQueueAction({ memberId: 'm_agy_q', action: 'send_now' });

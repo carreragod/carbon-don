@@ -441,7 +441,7 @@ export function buildAgentsPanel(
         new ButtonBuilder()
           .setCustomId(`${AGENTS_ROW_PEEK_PREFIX}${paneRef}`)
           .setLabel('查看')
-          .setEmoji('👁️')
+          .setEmoji('👀')
           .setStyle(ButtonStyle.Secondary),
       );
 
@@ -709,12 +709,12 @@ export function buildTmuxPanel(
           new ButtonBuilder()
             .setCustomId(`${TMUX_SCREEN_PREFIX}${paneRef}`)
             .setLabel('看屏')
-            .setEmoji('👁️')
+            .setEmoji('👀')
             .setStyle(ButtonStyle.Secondary),
           new ButtonBuilder()
             .setCustomId(`${TMUX_RUN_BTN_PREFIX}${paneRef}`)
             .setLabel('执行命令')
-            .setEmoji('⌨️')
+            .setEmoji('🚀')
             .setStyle(ButtonStyle.Primary),
         ),
       );
@@ -820,7 +820,7 @@ export function buildTmuxScreenPanel(
     new ButtonBuilder()
       .setCustomId(`${TMUX_RUN_BTN_PREFIX}${paneRef}`)
       .setLabel('执行命令')
-      .setEmoji('⌨️')
+      .setEmoji('🚀')
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`${TMUX_SCREEN_CTRLC_PREFIX}${paneRef}`)
@@ -1260,7 +1260,7 @@ export function buildDismissRow(
       new ButtonBuilder()
         .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${member.id}`)
         .setLabel('撤回主群')
-        .setEmoji('↩️')
+        .setEmoji('🏠')
         .setStyle(ButtonStyle.Primary),
       new ButtonBuilder()
         .setCustomId(`${DISMISS_BTN_PREFIX}${member.id}`)
@@ -1363,7 +1363,7 @@ export function buildCollabConfirmCard(payload: CollabConfirmCardPayload): {
         new ButtonBuilder()
           .setCustomId(`${COLLAB_CONFIRM_PREFIX}allow_ro:${cid}`)
           .setLabel('只读放行')
-          .setEmoji('👁️')
+          .setEmoji('👀')
           .setStyle(ButtonStyle.Secondary),
         new ButtonBuilder()
           .setCustomId(`${COLLAB_CONFIRM_PREFIX}set_unlimited:${cid}`)
@@ -1388,7 +1388,7 @@ export function buildCollabConfirmCard(payload: CollabConfirmCardPayload): {
         new ButtonBuilder()
           .setCustomId(`${COLLAB_CONFIRM_PREFIX}allow_ro:${cid}`)
           .setLabel('只读放行')
-          .setEmoji('👁️')
+          .setEmoji('👀')
           .setStyle(ButtonStyle.Primary),
         new ButtonBuilder()
           .setCustomId(`${COLLAB_CONFIRM_PREFIX}trust_auto:${cid}`)
@@ -1413,7 +1413,7 @@ export function buildCollabConfirmCard(payload: CollabConfirmCardPayload): {
         new ButtonBuilder()
           .setCustomId(`${COLLAB_CONFIRM_PREFIX}allow_ro:${cid}`)
           .setLabel('只读放行')
-          .setEmoji('👁️')
+          .setEmoji('👀')
           .setStyle(ButtonStyle.Primary),
         new ButtonBuilder()
           .setCustomId(`${COLLAB_CONFIRM_PREFIX}trust_auto:${cid}`)
@@ -1962,7 +1962,7 @@ export function buildQuestionPromptView(
       new ButtonBuilder()
         .setCustomId(`${ASK_CANCEL_PREFIX}${prompt.askId}`)
         .setLabel('跳过')
-        .setEmoji('⏹️')
+        .setEmoji('✋')
         .setStyle(ButtonStyle.Danger),
     ),
   ];
@@ -2434,7 +2434,7 @@ export function buildKeysPanel(
     new ButtonBuilder()
       .setCustomId(`${KEYS_CUSTOM_PREFIX}${member.id}`)
       .setLabel('自定义')
-      .setEmoji('⌨️')
+      .setEmoji('🚀')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`${KEYS_REFRESH_PREFIX}${member.id}`)
@@ -3077,7 +3077,7 @@ export async function handleSlashCommand(
               new ButtonBuilder()
                 .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${m.id}`)
                 .setLabel(`撤回主群: ${m.alias}`.slice(0, 80))
-                .setEmoji('↩️')
+                .setEmoji('🏠')
                 .setStyle(ButtonStyle.Primary),
             );
           } else {
@@ -3113,7 +3113,7 @@ export async function handleSlashCommand(
               new ButtonBuilder()
                 .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}${toSolo ? 's' : 'g'}:${m.id}`)
                 .setLabel(`${toSolo ? '转单聊' : m.scope === 'collab' ? '撤回主群' : '转群聊'}: ${m.alias}`.slice(0, 80))
-                .setEmoji(toSolo ? '💬' : m.scope === 'collab' ? '↩️' : '👥')
+                .setEmoji(toSolo ? '💬' : m.scope === 'collab' ? '🏠' : '👥')
                 .setStyle(ButtonStyle.Primary),
               new ButtonBuilder()
                 .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
