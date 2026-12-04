@@ -19,6 +19,7 @@ export const DEFAULT_DM_SYSTEM_HINT =
 type PersistedDmReception = {
   version: 1;
   enabled: boolean;
+  manuallyDisabled?: boolean;
   agentMemberId?: string;
   defaultMode: 'draft' | 'auto';
   greeting: string;
@@ -29,6 +30,7 @@ type PersistedDmReception = {
 export class DmReceptionStore {
   #file?: string;
   #enabled = false;
+  #manuallyDisabled = false;
   #agentMemberId?: string;
   #defaultMode: 'draft' | 'auto' = 'draft';
   #greeting = DEFAULT_DM_GREETING;
@@ -48,6 +50,7 @@ export class DmReceptionStore {
       };
       const loaded = readJson<PersistedDmReception>(filePath, empty);
       this.#enabled = Boolean(loaded.enabled && loaded.agentMemberId);
+      this.#manuallyDisabled = Boolean(loaded.manuallyDisabled);
       this.#agentMemberId = loaded.agentMemberId?.trim() || undefined;
       this.#defaultMode = loaded.defaultMode === 'auto' ? 'auto' : 'draft';
       this.#greeting = loaded.greeting?.trim() || DEFAULT_DM_GREETING;
@@ -76,6 +79,7 @@ export class DmReceptionStore {
     const payload: PersistedDmReception = {
       version: 1,
       enabled: this.#enabled,
+      ...(this.#manuallyDisabled ? { manuallyDisabled: true } : {}),
       ...(this.#agentMemberId ? { agentMemberId: this.#agentMemberId } : {}),
       defaultMode: this.#defaultMode,
       greeting: this.#greeting,
@@ -87,6 +91,10 @@ export class DmReceptionStore {
 
   isEnabled(): boolean {
     return this.#enabled && Boolean(this.#agentMemberId);
+  }
+
+  isManuallyDisabled(): boolean {
+    return this.#manuallyDisabled;
   }
 
   getAgentMemberId(): string | undefined {
@@ -108,6 +116,7 @@ export class DmReceptionStore {
   bindAgent(memberId: string, mode?: 'draft' | 'auto'): void {
     this.#agentMemberId = memberId;
     this.#enabled = true;
+    this.#manuallyDisabled = false;
     if (mode === 'draft' || mode === 'auto') {
       this.#defaultMode = mode;
     }
@@ -116,6 +125,15 @@ export class DmReceptionStore {
 
   disable(): void {
     this.#enabled = false;
+    this.#manuallyDisabled = true;
+    this.#persist();
+  }
+
+  enableAuto(): void {
+    this.#manuallyDisabled = false;
+    if (this.#agentMemberId) {
+      this.#enabled = true;
+    }
     this.#persist();
   }
 

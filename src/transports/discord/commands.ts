@@ -2526,26 +2526,37 @@ export function buildDmDraftCard(payload: DmDraftCardPayload): {
   components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
 } {
   const isPending = payload.status === 'pending';
+  const isOutbound = payload.direction === 'outbound';
   const title =
     payload.status === 'sent'
-      ? '✅ DM 回复已发出'
+      ? isOutbound
+        ? '✅ 主动 DM 已发出'
+        : '✅ DM 回复已发出'
       : payload.status === 'cancelled'
-        ? '✋ DM 草稿已取消'
-        : '📋 DM 回复草稿审批';
+        ? isOutbound
+          ? '✋ 主动 DM 已取消'
+          : '✋ DM 草稿已取消'
+        : isOutbound
+          ? '📤 DM 主动发信审批'
+          : '📋 DM 回复草稿审批';
   const color =
     payload.status === 'sent' ? 0x22c55e : payload.status === 'cancelled' ? 0x6b7280 : 0x5865f2;
 
   const replyBody =
     payload.status === 'sent' && payload.sentText ? payload.sentText : payload.draftText;
 
+  const contextLine = isOutbound
+    ? '📤 **发起方式：** 代理主动私信联系'
+    : `> **来信：** ${clipDmCardText(payload.originalText, 350).replace(/\n/g, '\n> ')}`;
+
   const embed = new EmbedBuilder()
     .setTitle(title)
     .setColor(color)
     .setDescription(
       [
-        `👤 访客：**${payload.guestName}** (\`${payload.guestUsername}\` · <@${payload.guestUserId}>) · 起草：**${payload.agentAlias}**`,
+        `👤 ${isOutbound ? '收件人' : '访客'}：**${payload.guestName}** (\`${payload.guestUsername}\` · <@${payload.guestUserId}>) · 起草：**${payload.agentAlias}**`,
         '',
-        `> **来信：** ${clipDmCardText(payload.originalText, 350).replace(/\n/g, '\n> ')}`,
+        contextLine,
         '',
         payload.status === 'sent' ? '📤 **实际发出：**' : '📝 **待审批草稿：**',
         clipDmCardText(replyBody, 1800),
@@ -2599,14 +2610,26 @@ export function buildDmStatusPanel(
   embeds: EmbedBuilder[];
   components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
 } {
-  const statusBadge = snapshot.enabled
-    ? snapshot.agentOnline
-      ? '🟢 接待中'
-      : '🟡 已绑定（小弟离线）'
-    : '⚪ 未开启';
+  const statusBadge = snapshot.manuallyDisabled
+    ? '🔇 已手动暂停'
+    : snapshot.enabled && snapshot.agentOnline
+      ? snapshot.autoAdoptedCollab
+        ? '🟢 接待中（议事厅自动接管）'
+        : '🟢 接待中'
+      : snapshot.enabled
+        ? '🟡 已绑定（小弟离线）'
+        : '⚪ 未开启';
   const agentLine = snapshot.agentAlias
-    ? `${snapshot.agentEmoji ?? '🤖'} **${snapshot.agentAlias}**${snapshot.agentOnline ? '' : '（当前未在场）'}`
-    : '未绑定（用 `/dm bind <小弟>` 绑定）';
+    ? `${snapshot.agentEmoji ?? '🤖'} **${snapshot.agentAlias}**${
+        snapshot.agentOnline
+          ? snapshot.autoAdoptedCollab
+            ? '（议事厅单人自动接管 · DM 内容仅在私人主群审稿）'
+            : ''
+          : '（当前未在场）'
+      }`
+    : (snapshot.collabAgentCount ?? 0) > 1
+      ? `未绑定（议事厅现有 ${snapshot.collabAgentCount} 位小弟，请用 \`/dm bind <小弟>\` 指定 1 位前台）`
+      : '未绑定（派 1 位小弟进议事厅会自动接管，或用 `/dm bind <小弟>` 手动指定）';
   const modeLine =
     snapshot.defaultMode === 'auto'
       ? '⚡ 自动直发（auto）'
@@ -2652,7 +2675,15 @@ export function buildDmStatusPanel(
       .setStyle(snapshot.defaultMode === 'auto' ? ButtonStyle.Primary : ButtonStyle.Secondary)
       .setDisabled(snapshot.defaultMode === 'auto'),
   );
-  if (snapshot.enabled) {
+  if (snapshot.manuallyDisabled) {
+    row1.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${DM_CFG_PREFIX}enable`)
+        .setLabel('恢复接待')
+        .setEmoji('🟢')
+        .setStyle(ButtonStyle.Success),
+    );
+  } else if (snapshot.enabled) {
     row1.addComponents(
       new ButtonBuilder()
         .setCustomId(`${DM_CFG_PREFIX}disable`)
@@ -3106,13 +3137,11 @@ export async function handleAutocomplete(
     const members =
       interaction.commandName === 'solo'
         ? allMembers.filter((m) => m.scope === 'group')
-        : interaction.commandName === 'dm'
+        : collabSub === 'join'
           ? allMembers.filter((m) => m.scope !== 'collab')
-          : collabSub === 'join'
-            ? allMembers.filter((m) => m.scope !== 'collab')
-            : collabSub === 'back'
-              ? allMembers.filter((m) => m.scope === 'collab')
-              : allMembers;
+          : collabSub === 'back'
+            ? allMembers.filter((m) => m.scope === 'collab')
+            : allMembers;
     const choices = members
       .filter((m) => {
         if (!query) return true;

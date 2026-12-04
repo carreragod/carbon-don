@@ -42,6 +42,8 @@ import type {
   DmDraftCardPayload,
   DmGateAction,
   DmGateCardPayload,
+  DmRecipientCandidate,
+  DmRecipientLookupResult,
   InboundAttachment,
   Member,
   MemberScope,
@@ -1147,15 +1149,107 @@ export class DiscordTransport implements ChatTransport {
     const sentIds: string[] = [];
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
-      const sent = await dmChannel.send({
-        content: chunk,
-        ...(i === 0 && args.replyToMessageId
-          ? { reply: { messageReference: args.replyToMessageId, failIfNotExists: false } }
-          : {}),
-      });
-      sentIds.push(sent.id);
+      try {
+        const sent = await dmChannel.send({
+          content: chunk,
+          ...(i === 0 && args.replyToMessageId
+            ? { reply: { messageReference: args.replyToMessageId, failIfNotExists: false } }
+            : {}),
+        });
+        sentIds.push(sent.id);
+      } catch (err) {
+        log.warn('发送 DM 失败', {
+          channelId: args.channelId,
+          userId: args.userId,
+          err: String(err),
+        });
+        break;
+      }
     }
     return sentIds;
+  }
+
+  async findDmRecipients(query: string): Promise<DmRecipientLookupResult> {
+    const clean = query.trim().replace(/^@/, '');
+    if (!clean) return { matches: [] };
+    const myBotId = this.#client.user?.id;
+
+    if (/^\d{17,20}$/.test(clean)) {
+      const user = await this.#client.users.fetch(clean).catch(() => null);
+      if (!user || user.id === myBotId) return { matches: [] };
+      if (user.bot) {
+        return { matches: [], matchedBotName: user.displayName || user.username };
+      }
+      return {
+        matches: [
+          {
+            userId: user.id,
+            displayName: user.displayName || user.username,
+            username: user.username,
+            source: 'guild',
+          },
+        ],
+      };
+    }
+
+    const lower = clean.toLowerCase();
+    const guilds: Guild[] = [];
+    const seenGuildIds = new Set<string>();
+    if (this.#collabGuild) {
+      guilds.push(this.#collabGuild);
+      seenGuildIds.add(this.#collabGuild.id);
+    }
+    for (const g of this.#client.guilds.cache.values()) {
+      if (!seenGuildIds.has(g.id)) {
+        guilds.push(g);
+        seenGuildIds.add(g.id);
+      }
+    }
+
+    const byUserId = new Map<string, DmRecipientCandidate>();
+    let matchedBotName: string | undefined;
+
+    for (const guild of guilds) {
+      const pool = new Map(guild.members.cache);
+      const searched = await guild.members.search({ query: clean, limit: 10 }).catch(() => null);
+      if (searched) {
+        for (const [id, gm] of searched) pool.set(id, gm);
+      }
+
+      for (const gm of pool.values()) {
+        if (gm.id === myBotId) continue;
+        const names = [gm.displayName, gm.user.globalName, gm.user.username]
+          .filter((n): n is string => Boolean(n))
+          .map((n) => n.toLowerCase());
+        const matched = names.some((n) => n.includes(lower));
+        if (!matched) continue;
+
+        if (gm.user.bot) {
+          if (!matchedBotName) matchedBotName = gm.displayName || gm.user.username;
+          continue;
+        }
+        if (this.#allowedUsers.has(gm.id)) continue;
+        if (!byUserId.has(gm.id)) {
+          byUserId.set(gm.id, {
+            userId: gm.id,
+            displayName: gm.displayName || gm.user.globalName || gm.user.username,
+            username: gm.user.username,
+            guildName: guild.name,
+            source: 'guild',
+          });
+        }
+      }
+    }
+
+    const rank = (c: DmRecipientCandidate): number => {
+      const dn = c.displayName.toLowerCase();
+      const un = c.username.toLowerCase();
+      if (dn === lower || un === lower) return 0;
+      if (dn.startsWith(lower) || un.startsWith(lower)) return 1;
+      return 2;
+    };
+    const matches = [...byUserId.values()].sort((a, b) => rank(a) - rank(b));
+    return { matches, ...(matchedBotName ? { matchedBotName } : {}) };
   }
 
   async postDmGateCard(payload: DmGateCardPayload): Promise<string | undefined> {

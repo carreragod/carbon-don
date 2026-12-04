@@ -167,6 +167,7 @@ type PendingDmDraft = {
   dm: DmTurnContext;
   memberAlias: string;
   draftText: string;
+  direction?: 'reply' | 'outbound';
   createdAt: number;
 };
 
@@ -1145,6 +1146,26 @@ export class CarbonDonHub {
         const out = await this.postManualMessage(member.id, {
           text: body.text,
           inlineFiles,
+        });
+        return { status: out.ok ? 200 : 400, body: out };
+      }
+
+      case 'dm_guests':
+        return { status: 200, body: { ok: true, snapshot: this.getDmSnapshot() } };
+
+      case 'dm_send': {
+        const to = body.to?.trim() ?? '';
+        const text = body.text?.trim() ?? '';
+        if (!to || !text) {
+          return { status: 400, body: { ok: false, error: 'missing to or text' } };
+        }
+        const lookup = body.target || body.paneId;
+        const caller = lookup ? this.registry.findByTarget(lookup, nodeId) : undefined;
+        const out = await this.initiateOutboundDm({
+          to,
+          text,
+          fromTarget: caller?.id ?? lookup,
+          forceDraft: Boolean(body.draft),
         });
         return { status: out.ok ? 200 : 400, body: out };
       }
@@ -3086,8 +3107,13 @@ export class CarbonDonHub {
       ? Boolean(member.transcriptPath || member.sessionId)
       : this.watcher.isMirroring(member.paneId);
 
+    const hookPostTarget =
+      member.scope === 'collab' && Boolean(this.#peekDmContext(member.id))
+        ? this.#privateMemberView(member)
+        : member;
+
     if (ev.type === 'error' && ev.summary) {
-      const ids = await this.#transport.postAs(member, {
+      const ids = await this.#transport.postAs(hookPostTarget, {
         style: 'error',
         title: '⚠️ 执行出错',
         text: ev.summary,
@@ -3096,7 +3122,7 @@ export class CarbonDonHub {
     } else if (ev.type === 'permission' && ev.summary) {
       // AskUserQuestion 期间 Claude Code 会伴随发一条 permission_prompt 通知；已弹出交互选择卡时不再重复刷「需要授权」
       if (!this.#hasPendingQuestion(member.id)) {
-        const ids = await this.#transport.postAs(member, {
+        const ids = await this.#transport.postAs(hookPostTarget, {
           style: 'error',
           accentColor: 0xf0b132,
           title: '🔐 需要授权',
@@ -3106,7 +3132,7 @@ export class CarbonDonHub {
       }
     } else if (ev.type === 'waiting' && ev.summary && !isMirroring) {
       if (!this.#hasPendingQuestion(member.id)) {
-        const ids = await this.#transport.postAs(member, {
+        const ids = await this.#transport.postAs(hookPostTarget, {
           style: 'system',
           accentColor: 0xf0b132,
           title: '⏳ 等待输入',
@@ -3507,8 +3533,14 @@ export class CarbonDonHub {
     const flushCompletedReplies = async (drainAfter: boolean): Promise<void> => {
       if (!sawFinalReply) return;
       this.#clearDrainTimer(member.id);
+      const peekDmCtx = this.#peekDmContext(member.id);
+      const outboundMember =
+        peekDmCtx && member.scope === 'collab' ? this.#privateMemberView(member) : member;
       for (const pkt of userEchoPackets) {
-        const ids = await this.#transport.postAs(member, { style: pkt.style, text: pkt.text });
+        const ids = await this.#transport.postAs(outboundMember, {
+          style: pkt.style,
+          text: pkt.text,
+        });
         postedIds.push(...ids);
         postedAny = true;
       }
@@ -3526,6 +3558,18 @@ export class CarbonDonHub {
         .join('\n\n')
         .trim();
       for (const pkt of replyPackets) {
+        if (peekDmCtx) {
+          // DM 轮次绝不触发公开协作群 @提及或本地队友互 @，且协作群小弟强制镜像到私人主群
+          const ids = await this.#transport.postAs(outboundMember, {
+            style: pkt.style,
+            text: pkt.text,
+            replyTo: pkt.replyTo,
+            usage: replyUsage,
+          });
+          postedIds.push(...ids);
+          postedAny = true;
+          continue;
+        }
         const prepared = await this.#prepareOutboundMentions(member, pkt.text);
         const ids = await this.#transport.postAs(member, {
           style: pkt.style,
@@ -3763,13 +3807,21 @@ export class CarbonDonHub {
   }
 
   #liveIo() {
+    const route = (m: Member): Member => {
+      const live = this.liveProgress.get(m.id);
+      if (m.scope === 'collab' && (live?.privateMainOnly || Boolean(this.#peekDmContext(m.id)))) {
+        return this.#privateMemberView(m);
+      }
+      return m;
+    };
     return {
-      postAs: (m: Member, msg: OutboundMessage) => this.#transport.postAs(m, msg),
+      postAs: (m: Member, msg: OutboundMessage) => this.#transport.postAs(route(m), msg),
       editAs: this.#transport.editAs
-        ? (m: Member, id: string, msg: OutboundMessage) => this.#transport.editAs!(m, id, msg)
+        ? (m: Member, id: string, msg: OutboundMessage) =>
+            this.#transport.editAs!(route(m), id, msg)
         : undefined,
       deleteAs: this.#transport.deleteAs
-        ? (m: Member, id: string) => this.#transport.deleteAs!(m, id)
+        ? (m: Member, id: string) => this.#transport.deleteAs!(route(m), id)
         : undefined,
       recordMessages: (memberId: string, ids: string[]) =>
         this.registry.recordMessages(memberId, ids),
@@ -4128,6 +4180,7 @@ export class CarbonDonHub {
         prompt: entry.prompt,
         queuedItems: remaining,
         queuePaused: false,
+        privateMainOnly: Boolean(entry.dmContext && member.scope === 'collab'),
       });
       if (lm.active) {
         await this.liveProgress.flush(member, this.#liveIo(), { force: true });
@@ -5025,16 +5078,57 @@ export class CarbonDonHub {
     }
   }
 
+  #privateMemberView(member: Member): Member {
+    if (member.scope !== 'collab') return member;
+    return {
+      ...member,
+      scope: 'group',
+      collabChannelId: undefined,
+      collabGuildId: undefined,
+      threadId: undefined,
+    };
+  }
+
+  #peekDmContext(memberId: string): DmTurnContext | undefined {
+    const queue = this.#prunePendingQueue(memberId);
+    const active = queue.find((e) => e.stage !== 'queued' && e.dmContext)?.dmContext;
+    if (active) return active;
+    const stashed = this.#completedDmTurns.get(memberId);
+    if (!stashed?.length) return undefined;
+    const now = Date.now();
+    return stashed.find((s) => now - s.at <= 60_000)?.dm;
+  }
+
+  #resolveActiveDmAgent(): { member: Member; autoAdoptedCollab: boolean } | null {
+    if (this.dmReception.isManuallyDisabled()) return null;
+    const explicitId = this.dmReception.getAgentMemberId();
+    if (this.dmReception.isEnabled() && explicitId) {
+      const m = this.registry.get(explicitId);
+      if (m) return { member: m, autoAdoptedCollab: false };
+    }
+    const collabMembers = this.registry.list().filter((m) => m.scope === 'collab');
+    if (collabMembers.length === 1) {
+      return { member: collabMembers[0]!, autoAdoptedCollab: true };
+    }
+    return null;
+  }
+
   getDmSnapshot(): DmReceptionSnapshot {
     this.#pruneDmPending();
-    const agentId = this.dmReception.getAgentMemberId();
-    const member = agentId ? this.registry.get(agentId) : undefined;
+    const resolved = this.#resolveActiveDmAgent();
+    const collabAgentCount = this.registry.list().filter((m) => m.scope === 'collab').length;
+    const explicitId = this.dmReception.getAgentMemberId();
+    const explicitMember = explicitId ? this.registry.get(explicitId) : undefined;
+    const activeMember = resolved?.member ?? explicitMember;
     return {
-      enabled: this.dmReception.isEnabled(),
-      agentMemberId: agentId,
-      agentAlias: member?.alias,
-      agentEmoji: member?.emoji,
-      agentOnline: Boolean(member),
+      enabled: Boolean(resolved) || this.dmReception.isEnabled(),
+      agentMemberId: activeMember?.id ?? explicitId,
+      agentAlias: activeMember?.alias,
+      agentEmoji: activeMember?.emoji,
+      agentOnline: Boolean(resolved),
+      autoAdoptedCollab: Boolean(resolved?.autoAdoptedCollab),
+      manuallyDisabled: this.dmReception.isManuallyDisabled(),
+      collabAgentCount,
       defaultMode: this.dmReception.getDefaultMode(),
       guests: this.dmReception.listGuests(),
       pendingGateCount: this.#pendingDmGates.size,
@@ -5050,19 +5144,17 @@ export class CarbonDonHub {
     if (!member) {
       return { ok: false, notice: `❌ 找不到在场成员「${args.target}」，请先拉入事务所以后再绑定。` };
     }
-    if (member.scope === 'collab') {
-      return {
-        ok: false,
-        notice: `❌ **${member.alias}** 当前派驻在公开协作群，不能兼任私信代理人（避免把私信内容镜像到公开频道）；请先 \`/collab back\` 撤回私人主群，或改绑其他私人小弟。`,
-      };
-    }
     this.dmReception.bindAgent(member.id, args.mode);
     const snap = this.getDmSnapshot();
     const modeLabel = snap.defaultMode === 'auto' ? '⚡ 全自动回复' : '📝 草稿审批';
-    log.info('已绑定 DM 对外代理人', { alias: member.alias, mode: snap.defaultMode });
+    const collabPrivacyNote =
+      member.scope === 'collab'
+        ? '\n🔒 已开启隐私隔离：DM 轮次内容仅在私人主群审稿/留档，绝不发进公开协作频道。'
+        : '';
+    log.info('已绑定 DM 对外代理人', { alias: member.alias, scope: member.scope, mode: snap.defaultMode });
     return {
       ok: true,
-      notice: `✅ 已开启 Bot 私信接待：由 **${member.emoji} ${member.alias}** 担任对外代理人（默认模式：${modeLabel}）。\n任何同服朋友现在都可以直接私聊你的硅基管家 Bot 啦！`,
+      notice: `✅ 已开启 Bot 私信接待：由 **${member.emoji} ${member.alias}** 担任对外代理人（默认模式：${modeLabel}）。\n任何同服朋友现在都可以直接私聊你的硅基管家 Bot 啦！${collabPrivacyNote}`,
       snapshot: snap,
     };
   }
@@ -5093,8 +5185,8 @@ export class CarbonDonHub {
       return;
     }
 
-    const agentId = this.dmReception.getAgentMemberId();
-    const member = this.dmReception.isEnabled() && agentId ? this.registry.get(agentId) : undefined;
+    const resolved = this.#resolveActiveDmAgent();
+    const member = resolved?.member;
     if (!member) {
       const last = this.#dmGreetAt.get(ev.userId) ?? 0;
       if (Date.now() - last > 5 * 60_000) {
@@ -5241,6 +5333,7 @@ export class CarbonDonHub {
         prompt: promptRef,
         queuedItems: this.#getDeferredPreviews(member.id),
         queuePaused: this.#queuePaused.has(member.id),
+        privateMainOnly: member.scope === 'collab',
       });
       if (lm.active) {
         await this.liveProgress.flush(member, this.#liveIo(), { force: true });
@@ -5331,11 +5424,10 @@ export class CarbonDonHub {
       return { ok: true, notice: `🚫 已拉黑 **${ev.displayName}**。` };
     }
 
-    const agentId = this.dmReception.getAgentMemberId();
-    const member = agentId ? this.registry.get(agentId) : undefined;
+    const member = this.#resolveActiveDmAgent()?.member;
     if (!member) {
       await resolveCard('⚠️ 绑定的代理人已退场，未注入');
-      return { ok: false, notice: '⚠️ 绑定的代理人已不在场，请先 `/dm bind` 重新指定。' };
+      return { ok: false, notice: '⚠️ 绑定的代理人已不在场，请先 `/dm bind` 重新指定或派小弟进议事厅。' };
     }
 
     if (args.action === 'draft_trust') {
@@ -5370,6 +5462,189 @@ export class CarbonDonHub {
       draftText: d.draftText,
       agentAlias: d.memberAlias,
       status: 'pending',
+      direction: d.direction,
+    };
+  }
+
+  async initiateOutboundDm(args: {
+    to: string;
+    text: string;
+    fromTarget?: string;
+    forceDraft?: boolean;
+  }): Promise<
+    | {
+        ok: true;
+        status: 'sent' | 'draft_pending';
+        recipient: { userId: string; displayName: string; username: string };
+        draftId?: string;
+        notice: string;
+      }
+    | { ok: false; error: string }
+  > {
+    this.#pruneDmPending();
+    const to = args.to.trim().replace(/^@/, '');
+    const text = args.text.trim();
+    if (!to || !text) {
+      return { ok: false, error: '请提供收件人（--to）和消息正文。' };
+    }
+
+    const lower = to.toLowerCase();
+    const guests = this.dmReception.listGuests();
+    let recipient: { userId: string; displayName: string; username: string } | undefined;
+
+    // 1. 优先从已登记访客名单中匹配（精确优先，其次唯一子串）
+    const exactGuest = guests.find(
+      (g) =>
+        g.userId === to ||
+        g.username.toLowerCase() === lower ||
+        g.displayName.toLowerCase() === lower,
+    );
+    if (exactGuest) {
+      recipient = {
+        userId: exactGuest.userId,
+        displayName: exactGuest.displayName,
+        username: exactGuest.username,
+      };
+    } else {
+      const subGuests = guests.filter(
+        (g) =>
+          g.username.toLowerCase().includes(lower) ||
+          g.displayName.toLowerCase().includes(lower),
+      );
+      if (subGuests.length === 1) {
+        const g = subGuests[0]!;
+        recipient = { userId: g.userId, displayName: g.displayName, username: g.username };
+      }
+    }
+
+    // 2. 访客名单未命中则通过传输层在共同服务器中搜索人类用户（排除 Bot）
+    if (!recipient) {
+      const lookup = await this.#transport.findDmRecipients?.(to);
+      const matches = lookup?.matches ?? [];
+      if (!matches.length) {
+        if (lookup?.matchedBotName) {
+          return {
+            ok: false,
+            error: `Discord 平台禁止 Bot 给另一个 Bot（${lookup.matchedBotName}）发私信。若要联系对方的 Bot，请将小弟派驻进协作频道并在频道内直接 @${lookup.matchedBotName}。`,
+          };
+        }
+        return {
+          ok: false,
+          error: `找不到可私信的 Discord 人类用户「${to}」（需与本 Bot 共同在至少一个服务器中）。可先运行 silico dm --list 查看已登记访客，或传精确用户名 / Discord User ID。`,
+        };
+      }
+      const exactMatch = matches.find(
+        (m) =>
+          m.userId === to ||
+          m.username.toLowerCase() === lower ||
+          m.displayName.toLowerCase() === lower,
+      );
+      if (exactMatch) {
+        recipient = {
+          userId: exactMatch.userId,
+          displayName: exactMatch.displayName,
+          username: exactMatch.username,
+        };
+      } else if (matches.length === 1) {
+        const m = matches[0]!;
+        recipient = { userId: m.userId, displayName: m.displayName, username: m.username };
+      } else {
+        const lines = matches
+          .slice(0, 6)
+          .map((m) => `- ${m.displayName} (@${m.username}, id=${m.userId})`);
+        return {
+          ok: false,
+          error: `匹配到多位用户，请改用精确用户名或 User ID：\n${lines.join('\n')}`,
+        };
+      }
+    }
+
+    const existingGuest = this.dmReception.getGuest(recipient.userId);
+    if (existingGuest?.mode === 'blocked') {
+      return { ok: false, error: `对方（${recipient.displayName}）已被拉黑，无法发私信。` };
+    }
+
+    const caller = args.fromTarget
+      ? this.registry.findByTarget(args.fromTarget)
+      : this.#resolveActiveDmAgent()?.member;
+    const agentAlias = caller ? `${caller.emoji} ${caller.alias}` : '🤖 硅基管家';
+    const draftId = `dd_${randomBytes(4).toString('hex')}`;
+
+    if (existingGuest?.mode === 'auto' && !args.forceDraft) {
+      const sentIds = await this.#transport.sendDm?.({
+        userId: recipient.userId,
+        text,
+      });
+      if (!sentIds?.length) {
+        return {
+          ok: false,
+          error: `发送私信给 ${recipient.displayName} 失败（可能对方关闭了「允许来自服务器成员的私信」）。`,
+        };
+      }
+      await this.#transport.postDmDraftCard?.({
+        draftId,
+        guestUserId: recipient.userId,
+        guestName: recipient.displayName,
+        guestUsername: recipient.username,
+        originalText: '',
+        draftText: text,
+        sentText: text,
+        agentAlias,
+        status: 'sent',
+        direction: 'outbound',
+      });
+      log.info('已主动发送 DM 给信任好友', {
+        agent: agentAlias,
+        recipient: recipient.displayName,
+      });
+      return {
+        ok: true,
+        status: 'sent',
+        recipient,
+        notice: `✅ 已直接给 ${recipient.displayName} (@${recipient.username}) 发送私信。`,
+      };
+    }
+
+    const dm: DmTurnContext = {
+      guestUserId: recipient.userId,
+      guestName: recipient.displayName,
+      guestUsername: recipient.username,
+      dmChannelId: '',
+      dmMessageId: '',
+      deliveryMode: 'draft',
+      originalText: '',
+    };
+    const cardMessageId = await this.#transport.postDmDraftCard?.({
+      draftId,
+      guestUserId: recipient.userId,
+      guestName: recipient.displayName,
+      guestUsername: recipient.username,
+      originalText: '',
+      draftText: text,
+      agentAlias,
+      status: 'pending',
+      direction: 'outbound',
+    });
+    this.#pendingDmDrafts.set(draftId, {
+      draftId,
+      cardMessageId,
+      dm,
+      memberAlias: agentAlias,
+      draftText: text,
+      direction: 'outbound',
+      createdAt: Date.now(),
+    });
+    log.info('已生成主动 DM 草稿待老大审批', {
+      agent: agentAlias,
+      recipient: recipient.displayName,
+      draftId,
+    });
+    return {
+      ok: true,
+      status: 'draft_pending',
+      recipient,
+      draftId,
+      notice: `📋 已将发给 ${recipient.displayName} (@${recipient.username}) 的主动私信草稿提交到 #事务所大厅，等待老大点「发出」审批（draftId=${draftId}）。`,
     };
   }
 
@@ -5396,18 +5671,36 @@ export class CarbonDonHub {
           draftText: pending.draftText,
           agentAlias: pending.memberAlias,
           status: 'cancelled',
+          direction: pending.direction,
         });
       }
       return { ok: true, notice: `✋ 已取消向 **${pending.dm.guestName}** 发送草稿。` };
     }
 
     const finalText = (args.editedText?.trim() || pending.draftText).trim();
-    await this.#transport.sendDm?.({
-      channelId: pending.dm.dmChannelId,
+    const sentIds = await this.#transport.sendDm?.({
+      channelId: pending.dm.dmChannelId || undefined,
       userId: pending.dm.guestUserId,
       text: finalText,
-      replyToMessageId: pending.dm.dmMessageId,
+      replyToMessageId: pending.dm.dmMessageId || undefined,
     });
+    if (!sentIds?.length) {
+      this.#pendingDmDrafts.set(args.draftId, pending);
+      return {
+        ok: false,
+        notice: `❌ 私信发出失败（可能对方关闭了服务器私信权限），草稿已保留。`,
+      };
+    }
+    if (!this.dmReception.getGuest(pending.dm.guestUserId)) {
+      this.dmReception.setGuestMode(
+        {
+          userId: pending.dm.guestUserId,
+          displayName: pending.dm.guestName,
+          username: pending.dm.guestUsername,
+        },
+        this.dmReception.getDefaultMode(),
+      );
+    }
     if (pending.cardMessageId) {
       await this.#transport.updateDmDraftCard?.(pending.cardMessageId, {
         draftId: pending.draftId,
@@ -5419,6 +5712,7 @@ export class CarbonDonHub {
         agentAlias: pending.memberAlias,
         status: 'sent',
         sentText: finalText,
+        direction: pending.direction,
       });
     }
     return { ok: true, notice: `✅ 已将回复发进 **${pending.dm.guestName}** 的私信！` };
@@ -5435,6 +5729,9 @@ export class CarbonDonHub {
     } else if (args.action === 'mode_auto') {
       this.dmReception.setDefaultMode('auto');
       notice = '⚡ 已将默认接待模式切为「全自动回复」。';
+    } else if (args.action === 'enable') {
+      this.dmReception.enableAuto();
+      notice = '🟢 已恢复 Bot 私信接待。';
     } else if (args.action === 'disable') {
       this.dmReception.disable();
       notice = '🔇 已暂停 Bot 私信接待。';

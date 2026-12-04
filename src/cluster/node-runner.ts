@@ -940,6 +940,32 @@ export class CarbonDonNode {
           return;
         }
 
+        if (method === 'GET' && url === '/v1/dm/guests') {
+          const out = await this.#forwardCli('dm_guests');
+          sendJson(res, out.status, out.body);
+          return;
+        }
+
+        if (method === 'POST' && url === '/v1/dm/send') {
+          const raw = await readRawBody(req, MAX_HTTP_BODY);
+          const body = JSON.parse(raw.toString('utf8') || '{}') as {
+            to?: string;
+            text?: string;
+            target?: string;
+            paneId?: string;
+            draft?: boolean;
+          };
+          const out = await this.#forwardCli('dm_send', {
+            to: body.to,
+            text: body.text,
+            target: body.target,
+            paneId: body.paneId,
+            draft: Boolean(body.draft),
+          });
+          sendJson(res, out.status, out.body);
+          return;
+        }
+
         sendJson(res, 404, { ok: false, error: 'not found' });
       } catch (err) {
         log.error('节点本地 HTTP 处理异常', err);

@@ -308,7 +308,7 @@ export type NodeToHubFrame =
   | {
       type: 'cli_req';
       id: string;
-      action: 'members' | 'join' | 'leave' | 'rename' | 'say';
+      action: 'members' | 'join' | 'leave' | 'rename' | 'say' | 'dm_guests' | 'dm_send';
       body?: {
         paneId?: string;
         target?: string;
@@ -320,6 +320,8 @@ export type NodeToHubFrame =
         notifyMode?: NotifyMode;
         note?: string;
         text?: string;
+        to?: string;
+        draft?: boolean;
         files?: SerializedFilePayload[];
       };
     };

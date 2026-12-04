@@ -42,6 +42,8 @@ export type LiveTurnState = {
   queuedItems?: QueuedMessagePreview[];
   /** 中断或报错后待发队列是否处于暂停状态 */
   queuePaused?: boolean;
+  /** 本轮为协作群小弟处理的 DM 轮次，实况卡片强制发往私人主群绝不外泄 */
+  privateMainOnly?: boolean;
   /** 最近一次原地 editAs 时间戳（0 表示尚未编辑过，首次进展更新立即生效） */
   lastEditAt?: number;
   dirty: boolean;
@@ -297,6 +299,7 @@ export class LiveProgressTracker {
       prompt?: OutboundReplyRef;
       queuedItems?: QueuedMessagePreview[];
       queuePaused?: boolean;
+      privateMainOnly?: boolean;
     },
   ): LiveTurnState {
     this.#clearHeartbeatTimer(memberId);
@@ -315,6 +318,7 @@ export class LiveProgressTracker {
       prompt: opts.prompt,
       queuedItems: opts.queuedItems?.length ? [...opts.queuedItems] : undefined,
       queuePaused: opts.queuePaused,
+      privateMainOnly: opts.privateMainOnly,
       lastEditAt: 0,
       dirty: opts.active,
     };

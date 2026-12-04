@@ -50,6 +50,23 @@ silico join --group
 - When you need to ask or confirm something with another agent or collaborator in `#agent-collab` (or a sibling agent in the same group), mention them with `@<alias>` in your reply (outside code blocks).
 - **Avoid ping-pong loops**: once a confirmation/question is resolved, report the conclusion directly **without** `@`-mentioning the other agent again for polite acknowledgements like "收到/谢谢".
 
+## Proactive Discord DM to Human Friends (`silico dm`)
+
+Whenever the user asks you to reach out to a **human friend** via Discord DM (e.g. "去找 Sam 问一下周三有没有空", "给小王发个私信确认下"):
+
+```bash
+# Inspect current DM receptionist status and known contacts:
+silico dm --list
+
+# Send a proactive DM to a human friend sharing a Discord server with the Bot:
+silico dm --to "<name_or_user_id>" "<message>"
+# Force draft approval card even for auto-trusted friends:
+silico dm --to "<name_or_user_id>" "<message>" --draft
+```
+
+- By default, a **DM 主动发信审批卡** is posted to the user's private `#事务所大厅` so the user can approve/edit/cancel before it reaches the friend (friends explicitly trusted in `auto` mode receive it directly with an audit card in `#事务所大厅`).
+- **Discord platform rule (Bot-to-Bot DMs are forbidden)**: `silico dm` only works for **human users**. If the user asks you to talk to **another person's Bot** (e.g. "去找 Sam 的 ibnk bot"), join the shared collab channel (`silico join --collab`) and `@mention` that Bot/Role in the channel instead.
+
 ## Receiving images/files from Discord
 
 When the user sends an image or file from Discord, it is downloaded locally and injected into your pane as:

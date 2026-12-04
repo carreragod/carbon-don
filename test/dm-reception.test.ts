@@ -24,6 +24,7 @@ import type {
   ChatTransport,
   DmDraftCardPayload,
   DmGateCardPayload,
+  DmRecipientLookupResult,
   Member,
   OutboundMessage,
   TransportHandlers,
@@ -39,6 +40,7 @@ class DmMockTransport implements ChatTransport {
   draftCards: { messageId: string; payload: DmDraftCardPayload }[] = [];
   reactions: { channelId: string; messageId: string; emoji: string }[] = [];
   unreactions: { channelId: string; messageId: string; emoji: string }[] = [];
+  lookupResult: DmRecipientLookupResult = { matches: [] };
 
   async start(handlers: TransportHandlers) {
     this.handlers = handlers;
@@ -88,6 +90,10 @@ class DmMockTransport implements ChatTransport {
   }) {
     this.sentDms.push(args);
     return [`dm_${++this.seq}`];
+  }
+
+  async findDmRecipients() {
+    return this.lookupResult;
   }
 
   async postDmGateCard(payload: DmGateCardPayload) {
@@ -412,33 +418,9 @@ describe('CarbonDonHub DM Receptionist E2E', () => {
     }
   });
 
-  it('preserves dmContext when turn_done hook arrives before watcher.tick() and blocks binding collab members', async () => {
+  it('preserves dmContext when turn_done hook arrives before watcher.tick()', async () => {
     const { dir, transcript, transport, hub, injected } = await createHubFixture();
     try {
-      // Refuse binding a collab-scoped member
-      hub.registry.upsert({
-        id: 'm_collab',
-        alias: '公开小弟',
-        providerId: 'agy',
-        displayName: 'Antigravity',
-        emoji: '🤝',
-        roleColor: 0x5865f2,
-        scope: 'collab',
-        notifyMode: 'reply',
-        paneId: '%99',
-        panePid: 9900,
-        paneTty: '/dev/pts/99',
-        paneDisplay: 'work:collab',
-        cwd: dir,
-        collabChannelId: 'ch_collab',
-        joinedAt: new Date().toISOString(),
-        lastActiveAt: new Date().toISOString(),
-      });
-      const collabBind = await hub.bindDmAgent({ target: '公开小弟', mode: 'draft' });
-      assert.equal(collabBind.ok, false);
-      assert.match(collabBind.notice, /公开协作群/);
-
-      // Bind private member and trust Sam in draft mode
       await hub.bindDmAgent({ target: '小秘', mode: 'draft' });
       hub.dmReception.setGuestMode(
         { userId: 'friend_race', displayName: 'Race', username: 'race' },
@@ -477,6 +459,165 @@ describe('CarbonDonHub DM Receptionist E2E', () => {
 
       assert.equal(transport.draftCards.length, 1);
       assert.match(transport.draftCards[0]!.payload.draftText, /竞态场景下草稿卡依然正常送达/);
+    } finally {
+      await hub.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-adopts a single collab agent for DM with zero-leak private routing and supports pause/resume', async () => {
+    const { dir, transcript, transport, hub, injected } = await createHubFixture();
+    try {
+      // Switch 小秘 into collab scope (议事厅) without ever calling /dm bind
+      hub.registry.patch('m_proxy', { scope: 'collab', collabChannelId: 'ch_collab' });
+
+      const snap1 = hub.getDmSnapshot();
+      assert.equal(snap1.enabled, true);
+      assert.equal(snap1.agentOnline, true);
+      assert.equal(snap1.autoAdoptedCollab, true);
+      assert.equal(snap1.agentAlias, '小秘');
+
+      // Stranger DMs -> gate card -> approve in draft mode
+      await hub.handleInboundDm({
+        userId: 'friend_leak',
+        displayName: 'Alice',
+        username: 'alice',
+        channelId: 'dm_alice',
+        messageId: 'm_alice_1',
+        text: '悄悄问个私事',
+        attachments: [],
+      });
+      assert.equal(transport.gateCards.length, 1);
+      await hub.handleDmGateAction({
+        gateId: transport.gateCards[0]!.payload.gateId,
+        action: 'draft_trust',
+      });
+      assert.equal(injected.length, 1);
+
+      // Agent replies with an @mention inside the DM reply
+      appendFileSync(
+        transcript,
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          content: '放心，这件事只有我们知道 @OtherBot',
+        }) + '\n',
+      );
+      await hub.watcher.tick();
+
+      // ZERO-LEAK ASSERTION: every postAs call during a DM turn MUST route to scope='group', NEVER 'collab'!
+      assert.ok(transport.posted.length >= 1);
+      assert.equal(
+        transport.posted.some((p) => p.member.scope === 'collab'),
+        false,
+        'DM turn on a collab member must NEVER post to public collab channel',
+      );
+      assert.equal(transport.draftCards.length, 1);
+      assert.match(transport.draftCards[0]!.payload.draftText, /只有我们知道/);
+
+      // /dm off pauses auto-adoption; enable resumes it
+      await hub.disableDmReception();
+      assert.equal(hub.getDmSnapshot().agentOnline, false);
+      assert.equal(hub.getDmSnapshot().manuallyDisabled, true);
+
+      const resumed = await hub.handleDmConfigAction({ action: 'enable' });
+      assert.equal(resumed.snapshot.agentOnline, true);
+      assert.equal(resumed.snapshot.autoAdoptedCollab, true);
+
+      // Removing the collab member stops auto-adoption cleanly
+      await hub.dismissMember('m_proxy', 'done');
+      assert.equal(hub.getDmSnapshot().agentOnline, false);
+    } finally {
+      await hub.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports proactive outbound DM (draft approval + auto-register, auto direct send, and bot-to-bot error)', async () => {
+    const { dir, transport, hub, injected } = await createHubFixture();
+    try {
+      await hub.bindDmAgent({ target: '小秘', mode: 'draft' });
+
+      // 1. Targeting a Bot returns clear Discord Bot-to-Bot guidance
+      transport.lookupResult = { matches: [], matchedBotName: 'sam-ibnk-bot' };
+      const botRes = await hub.initiateOutboundDm({
+        to: 'sam-ibnk-bot',
+        text: '查一下接口',
+        fromTarget: '小秘',
+      });
+      assert.equal(botRes.ok, false);
+      if (!botRes.ok) {
+        assert.match(botRes.error, /禁止 Bot 给另一个 Bot/);
+      }
+
+      // 2. Targeting a human friend -> posts outbound draft card -> approve sends DM & auto-registers guest
+      transport.lookupResult = {
+        matches: [
+          {
+            userId: 'u_sam_out',
+            displayName: 'Sam',
+            username: 'sam_dev',
+            guildName: '硅基联合议事厅',
+            source: 'guild',
+          },
+        ],
+      };
+      const outRes = await hub.initiateOutboundDm({
+        to: 'Sam',
+        text: '周三下午三点有空喝咖啡吗？',
+        fromTarget: '小秘',
+      });
+      assert.equal(outRes.ok, true);
+      if (outRes.ok) {
+        assert.equal(outRes.status, 'draft_pending');
+        assert.ok(outRes.draftId);
+      }
+      assert.equal(transport.sentDms.length, 0);
+      assert.equal(transport.draftCards.length, 1);
+      assert.equal(transport.draftCards[0]!.payload.direction, 'outbound');
+
+      // Owner approves -> sends DM and auto-registers Sam so his reply skips gate card
+      const approveRes = await hub.handleDmDraftAction({
+        draftId: transport.draftCards[0]!.payload.draftId,
+        action: 'send',
+      });
+      assert.equal(approveRes.ok, true);
+      assert.equal(transport.sentDms.length, 1);
+      assert.equal(transport.sentDms[0]!.userId, 'u_sam_out');
+      assert.equal(hub.dmReception.getGuest('u_sam_out')?.mode, 'draft');
+
+      // Sam replies back -> bypasses gate card and goes straight to receptionist agent
+      await hub.handleInboundDm({
+        userId: 'u_sam_out',
+        displayName: 'Sam',
+        username: 'sam_dev',
+        channelId: 'dm_sam_out',
+        messageId: 'm_sam_reply',
+        text: '周三三点可以！',
+        attachments: [],
+      });
+      assert.equal(transport.gateCards.length, 0, 'auto-registered friend skips stranger gate');
+      assert.equal(injected.length, 1);
+
+      // 3. Auto-trusted friend receives proactive DM directly + audit card
+      hub.dmReception.setGuestMode(
+        { userId: 'u_sam_out', displayName: 'Sam', username: 'sam_dev' },
+        'auto',
+      );
+      const directRes = await hub.initiateOutboundDm({
+        to: 'Sam',
+        text: '那老地方见！',
+        fromTarget: '小秘',
+      });
+      assert.equal(directRes.ok, true);
+      if (directRes.ok) {
+        assert.equal(directRes.status, 'sent');
+      }
+      assert.equal(transport.sentDms.length, 2);
+      assert.equal(transport.draftCards.length, 2);
+      assert.equal(transport.draftCards[1]!.payload.status, 'sent');
+      assert.equal(transport.draftCards[1]!.payload.direction, 'outbound');
     } finally {
       await hub.stop();
       rmSync(dir, { recursive: true, force: true });
@@ -557,6 +698,7 @@ describe('Discord DM UI Builders & Slash Command Scope', () => {
       agentAlias: '小秘',
       agentEmoji: '✨',
       agentOnline: true,
+      autoAdoptedCollab: true,
       defaultMode: 'draft',
       guests: [
         {
@@ -571,9 +713,37 @@ describe('Discord DM UI Builders & Slash Command Scope', () => {
       pendingDraftCount: 0,
     });
     assert.equal(panel.components.length, 2);
+    assert.match(panel.embeds[0]!.toJSON().description ?? '', /议事厅自动接管/);
     const row2Ids = panel.components[1]!.toJSON().components.map((c) =>
       'custom_id' in c ? c.custom_id : '',
     );
     assert.deepEqual(row2Ids, [`${DM_CFG_PREFIX}guest_cycle:u1`]);
+
+    const outboundCard = buildDmDraftCard({
+      draftId: 'd2',
+      guestUserId: 'u1',
+      guestName: 'Sam',
+      guestUsername: 'sam',
+      originalText: '',
+      draftText: '周三有空吗',
+      agentAlias: '小秘',
+      status: 'pending',
+      direction: 'outbound',
+    });
+    assert.equal(outboundCard.embeds[0]!.toJSON().title, '📤 DM 主动发信审批');
+
+    const pausedPanel = buildDmStatusPanel({
+      enabled: false,
+      agentOnline: false,
+      manuallyDisabled: true,
+      defaultMode: 'draft',
+      guests: [],
+      pendingGateCount: 0,
+      pendingDraftCount: 0,
+    });
+    const pausedRow1Ids = pausedPanel.components[0]!.toJSON().components.map((c) =>
+      'custom_id' in c ? c.custom_id : '',
+    );
+    assert.ok(pausedRow1Ids.includes(`${DM_CFG_PREFIX}enable`));
   });
 });

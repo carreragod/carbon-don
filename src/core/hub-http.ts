@@ -162,6 +162,34 @@ export function startHubHttpServer(opts: {
         return;
       }
 
+      if (method === 'GET' && url === '/v1/dm/guests') {
+        sendJson(res, 200, { ok: true, snapshot: opts.hub.getDmSnapshot() });
+        return;
+      }
+
+      if (method === 'POST' && url === '/v1/dm/send') {
+        const raw = await readRawBody(req, MAX_BODY_BYTES);
+        const body = JSON.parse(raw.toString('utf8') || '{}') as {
+          to?: string;
+          text?: string;
+          target?: string;
+          paneId?: string;
+          draft?: boolean;
+        };
+        if (!body.to?.trim() || !body.text?.trim()) {
+          sendJson(res, 400, { ok: false, error: 'missing to or text' });
+          return;
+        }
+        const out = await opts.hub.initiateOutboundDm({
+          to: body.to,
+          text: body.text,
+          fromTarget: body.target || body.paneId,
+          forceDraft: Boolean(body.draft),
+        });
+        sendJson(res, out.ok ? 200 : 400, out);
+        return;
+      }
+
       sendJson(res, 404, { ok: false, error: 'not found' });
     } catch (err) {
       log.error('HTTP 处理异常', err);

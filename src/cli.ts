@@ -18,7 +18,7 @@ import {
   type ServiceRole,
 } from './service.ts';
 import { runSetup } from './setup.ts';
-import type { Member, MemberScope, NotifyMode } from './transports/types.ts';
+import type { DmReceptionSnapshot, Member, MemberScope, NotifyMode } from './transports/types.ts';
 
 function parseFlags(argv: string[]): {
   positionals: string[];
@@ -126,6 +126,8 @@ function usage(): void {
   silico leave [--target <代号|%N>] [--note <退场备注>]
   silico send <文件路径...> [--text <说明>] [--target <代号|%N>]   向 Discord 发送本地图片或文件
   silico say [正文] [--file <路径>]... [--target <代号|%N>]        发文字或附带图片/文件
+  silico dm --to <用户名|ID> "<正文>" [--draft]                    主动给同服朋友发私信（默认经草稿卡审批，自动白名单直发）
+  silico dm --list                                                 查看 DM 接待状态与已登记访客名单
   silico crew                          查看当前在场的事务所成员花名册
   silico setup [--node] [--autostart] [--provider <id>] [--uninstall]  安装/卸载 Hook、Skill、CLI 与可选开机自启
   silico service <install|uninstall|status|restart> [--node|--hub]     管理 Linux systemd / macOS launchd 开机自启服务
@@ -400,6 +402,62 @@ async function main(): Promise<void> {
     console.log(
       files.length ? `✅ 已发送消息及 ${files.length} 个附件到 Discord。` : '✅ 已发送到 Discord。',
     );
+    return;
+  }
+
+  if (cmd === 'dm') {
+    if (flags.list === true || positionals[0] === 'list' || positionals[0] === 'status') {
+      const { status, data } = await callHub<
+        { ok: true; snapshot: DmReceptionSnapshot } | { ok: false; error: string }
+      >('GET', '/v1/dm/guests');
+      if (status >= 400 || !data.ok) {
+        console.error(`❌ 获取 DM 接待状态失败：${'error' in data ? data.error : `HTTP ${status}`}`);
+        process.exit(1);
+      }
+      const s = data.snapshot;
+      const agentDesc = s.agentAlias
+        ? `${s.agentEmoji ?? '🤖'} ${s.agentAlias}${s.autoAdoptedCollab ? '（议事厅自动接管）' : ''}${s.agentOnline ? '' : '（离线）'}`
+        : '未绑定';
+      console.log(
+        `📮 DM 接待：${s.manuallyDisabled ? '已手动暂停' : s.enabled && s.agentOnline ? '在线' : '未开启'} | 代理人：${agentDesc} | 默认模式：${s.defaultMode}`,
+      );
+      if (!s.guests.length) {
+        console.log('（暂无已登记访客；也可直接用 --to <同服朋友用户名或ID> 发起私信）');
+      } else {
+        for (const g of s.guests) {
+          console.log(`- [${g.mode}] ${g.displayName} (@${g.username}, id=${g.userId})`);
+        }
+      }
+      return;
+    }
+
+    const explicitTo = strFlag(flags, 'to');
+    const to = explicitTo ?? (positionals.length >= 2 ? positionals[0] : undefined);
+    const text = explicitTo
+      ? positionals.join(' ').trim()
+      : positionals.length >= 2
+        ? positionals.slice(1).join(' ').trim()
+        : '';
+    if (!to || !text) {
+      console.error('❌ 用法：silico dm --to <朋友名字或UserID> "<消息内容>" [--draft]');
+      process.exit(1);
+    }
+    const target = strFlag(flags, 'target');
+    const paneId = target ? undefined : ((await resolveCurrentPaneId(strFlag(flags, 'pane'))) ?? undefined);
+    const { status, data } = await callHub<
+      { ok: true; status: string; notice: string } | { ok: false; error: string }
+    >('POST', '/v1/dm/send', {
+      to,
+      text,
+      target,
+      paneId,
+      draft: flags.draft === true,
+    });
+    if (status >= 400 || !data.ok) {
+      console.error(`❌ 发起私信失败：${'error' in data ? data.error : `HTTP ${status}`}`);
+      process.exit(1);
+    }
+    console.log(data.notice);
     return;
   }
 

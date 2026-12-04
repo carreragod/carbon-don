@@ -571,6 +571,9 @@ export type DmReceptionSnapshot = {
   agentAlias?: string;
   agentEmoji?: string;
   agentOnline: boolean;
+  autoAdoptedCollab?: boolean;
+  manuallyDisabled?: boolean;
+  collabAgentCount?: number;
   defaultMode: 'draft' | 'auto';
   guests: DmGuestRecord[];
   pendingGateCount: number;
@@ -592,10 +595,24 @@ export type DmDraftAction = 'send' | 'edit' | 'cancel';
 export type DmConfigAction =
   | 'mode_draft'
   | 'mode_auto'
+  | 'enable'
   | 'disable'
   | 'refresh'
   | 'guest_cycle'
   | 'guest_remove';
+
+export type DmRecipientCandidate = {
+  userId: string;
+  displayName: string;
+  username: string;
+  guildName?: string;
+  source: 'guest' | 'guild';
+};
+
+export type DmRecipientLookupResult = {
+  matches: DmRecipientCandidate[];
+  matchedBotName?: string;
+};
 
 export type DmGateCardPayload = {
   gateId: string;
@@ -619,6 +636,7 @@ export type DmDraftCardPayload = {
   agentAlias: string;
   status: 'pending' | 'sent' | 'cancelled';
   sentText?: string;
+  direction?: 'reply' | 'outbound';
 };
 
 export type AvatarAssetFile = {
@@ -689,6 +707,8 @@ export interface ChatTransport {
     text: string;
     replyToMessageId?: string;
   }): Promise<string[]>;
+  /** 可选：在 Bot 所在的共同服务器中按名字或 ID 搜索可私信的人类成员（排除 Bot）。 */
+  findDmRecipients?(query: string): Promise<DmRecipientLookupResult>;
   /** 可选：在老大私人主群发送 DM 陌生访客门卫确认卡，返回消息 ID。 */
   postDmGateCard?(payload: DmGateCardPayload): Promise<string | undefined>;
   /** 可选：更新已发出的 DM 访客门卫卡状态。 */
