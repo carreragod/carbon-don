@@ -97,24 +97,44 @@ export class TranscriptWatcher {
     const provider = getProvider(member.providerId);
     if (!provider) return;
     if (!member.sessionId && !member.transcriptPath) return;
-    try {
-      const res = await provider.pollTranscript(
-        {
-          paneId: member.paneId,
-          sessionId: member.sessionId,
-          transcriptPath: member.transcriptPath,
-          cwd: member.cwd,
-        },
-        undefined,
-      );
-      if (!res) return;
-      this.#cursors.set(member.paneId, res.nextCursor);
-      this.#located.add(member.paneId);
-      if (res.source) this.#watchFile(member.paneId, res.source);
-      this.#persist();
-    } catch (err) {
-      log.debug('anchorNow 失败（等待下次 hook 补定位）', { paneId: member.paneId, err: String(err) });
+
+    while (this.#inFlight) {
+      await this.#inFlight;
     }
+
+    this.#inFlight = (async () => {
+      try {
+        try {
+          const res = await provider.pollTranscript(
+            {
+              paneId: member.paneId,
+              sessionId: member.sessionId,
+              transcriptPath: member.transcriptPath,
+              cwd: member.cwd,
+            },
+            undefined,
+          );
+          if (res) {
+            this.#cursors.set(member.paneId, res.nextCursor);
+            this.#located.add(member.paneId);
+            if (res.source) this.#watchFile(member.paneId, res.source);
+            this.#persist();
+          }
+        } catch (err) {
+          log.debug('anchorNow 失败（等待下次 hook 补定位）', {
+            paneId: member.paneId,
+            err: String(err),
+          });
+        }
+        while (this.#rerunRequested && !this.#stopped) {
+          this.#rerunRequested = false;
+          await this.#runSingleTick();
+        }
+      } finally {
+        this.#inFlight = undefined;
+      }
+    })();
+    await this.#inFlight;
   }
 
   kick(): void {

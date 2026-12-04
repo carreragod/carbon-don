@@ -531,6 +531,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         channelId: 'ch_warroom',
         messageId: 'boss_persist_1',
       });
+      restartedHub.watcher.stop();
 
       // 若连持久化 lastPrompt 都没有（如半路入群），自动从 transcript 回捞最近一条 USER_INPUT
       restartedRegistry.patch('m_test', { lastPrompt: undefined });
@@ -565,8 +566,8 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       });
       fallbackHub.watcher.stop();
       // 让原 hub 游标与运行态收口，避免影响后续模型切换与 ask_question 断言
-      hub.liveProgress.clear('m_test');
       await hub.watcher.anchorNow(registry.findByPane('%99')!);
+      hub.liveProgress.clear('m_test');
 
       // 4c. 聊天口令 !alt-m 直接向 agy 发送 M-m 并贴 ⌨️ 反应，非法按键返回提示
       await hub.handleInboundMessage({
@@ -1596,6 +1597,87 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
 
       await Promise.all([tick1, tick2]);
       assert.deepEqual(seen, ['第一条', '第二条']);
+    } finally {
+      watcher.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('serializes anchorNow() with in-flight and concurrent ticks so pre-anchor entries never leak after anchorNow resolves', async () => {
+    registerProvider(agyProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-watcher-anchor-race-'));
+    const transcript = join(dir, 'transcript.jsonl');
+    writeFileSync(transcript, '');
+    const registry = new MemberRegistry(join(dir, 'state.json'));
+    const m: Member = {
+      id: 'm_anchor_race',
+      alias: '基米',
+      providerId: 'agy',
+      displayName: 'agy',
+      emoji: '🔵',
+      roleColor: 0x58a6ff,
+      scope: 'group',
+      notifyMode: 'reply',
+      paneId: '%92',
+      panePid: 9200,
+      paneTty: '/dev/pts/92',
+      paneDisplay: 'work:0.0',
+      cwd: dir,
+      sessionId: 'conv-anchor-race',
+      transcriptPath: transcript,
+      roleId: 'role_92',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    registry.upsert(m);
+
+    const { TranscriptWatcher } = await import('../src/core/transcript-watcher.ts');
+    const seen: string[] = [];
+    let releaseFirst!: () => void;
+    let enteredFirst!: () => void;
+    const firstEntered = new Promise<void>((r) => {
+      enteredFirst = r;
+    });
+    const watcher = new TranscriptWatcher({
+      registry,
+      onEntries: async (_member, entries) => {
+        for (const e of entries) seen.push(e.text);
+        if (seen.length === 1) {
+          enteredFirst();
+          await new Promise<void>((r) => {
+            releaseFirst = r;
+          });
+        }
+      },
+    });
+
+    try {
+      await watcher.anchorNow(m);
+      appendFileSync(
+        transcript,
+        JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '锚定前旧消息1' }) + '\n',
+      );
+      const tickInFlight = watcher.tick();
+      await firstEntered;
+
+      // 在 tick 仍在执行期间写入第二条旧消息，随后并发调用 anchorNow() + tick()
+      appendFileSync(
+        transcript,
+        JSON.stringify({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '锚定前旧消息2' }) + '\n',
+      );
+      const anchorP = watcher.anchorNow(m);
+      const concurrentTick = watcher.tick();
+      releaseFirst();
+      await Promise.all([tickInFlight, anchorP, concurrentTick]);
+
+      // anchorNow() 彻底完成后，不应再有任何旧消息延迟吐出
+      const countAfterAnchor = seen.length;
+      appendFileSync(
+        transcript,
+        JSON.stringify({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '锚定后新消息' }) + '\n',
+      );
+      await watcher.tick();
+      assert.deepEqual(seen.slice(countAfterAnchor), ['锚定后新消息']);
     } finally {
       watcher.stop();
       rmSync(dir, { recursive: true, force: true });
