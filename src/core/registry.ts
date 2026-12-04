@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { normalizeNodeId, parsePaneRef } from '../cluster/protocol.ts';
 import { readJson, writeJsonAtomic } from '../infra/state-fs.ts';
-import type { Member, MemberScope } from '../transports/types.ts';
+import { isMemberInGroup, type Member, type MemberScope } from '../transports/types.ts';
 
 const MAX_MSG_INDEX = 2000;
 const MAX_DISMISSED_MSG_INDEX = 500;
@@ -178,6 +178,9 @@ export class MemberRegistry {
   }
 
   listByScope(scope: MemberScope): Member[] {
+    if (scope === 'group') {
+      return this.list().filter((m) => isMemberInGroup(m));
+    }
     return this.list().filter((m) => m.scope === scope);
   }
 

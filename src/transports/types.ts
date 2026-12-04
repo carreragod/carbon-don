@@ -12,6 +12,21 @@ import type {
 } from '../providers/types.ts';
 
 export type MemberScope = 'group' | 'solo' | 'collab';
+
+/** 判断小弟是否在主群可被 @ / Reply 触达（含纯群聊与单聊兼入主群的双栖小弟）。 */
+export function isMemberInGroup(m: Pick<Member, 'scope' | 'inGroup'>): boolean {
+  return m.scope === 'group' || (m.scope === 'solo' && Boolean(m.inGroup));
+}
+
+/** 计算本轮实际外发目标房间：双栖小弟按最近提问来源（replyTarget）路由，其余沿用 scope。 */
+export function effectiveOutboundScope(
+  m: Pick<Member, 'scope' | 'inGroup' | 'replyTarget'>,
+): MemberScope {
+  if (m.scope === 'solo' && m.inGroup && m.replyTarget === 'group') {
+    return 'group';
+  }
+  return m.scope;
+}
 export type NotifyMode = 'reply' | 'verbose' | 'quiet';
 
 export type Member = {
@@ -41,6 +56,12 @@ export type Member = {
   threadId?: string;
   /** 单聊房间形态：'channel' 为独立文字频道（退场自动删除），'thread' 为子区（缺管理频道权限时自动降级） */
   soloRoomKind?: 'channel' | 'thread';
+  /** 双栖模式：scope === 'solo' 时若同时兼入主群，为 true（同时保留单聊房间与主群 @Role） */
+  inGroup?: boolean;
+  /** 双栖模式下的当前回复目标房间：在哪儿发问就推回哪儿，终端直敲默认推回单聊 */
+  replyTarget?: 'solo' | 'group';
+  /** 双栖模式下在主群发出的兼入卡片消息 ID */
+  groupJoinMessageId?: string;
   /** 仅 scope === 'collab' 时存在：所在协作频道与服务器 ID */
   collabChannelId?: string;
   collabGuildId?: string;
@@ -309,6 +330,7 @@ export type DiscoveredPane = {
   memberId?: string;
   memberAlias?: string;
   memberScope?: MemberScope;
+  memberInGroup?: boolean;
 };
 
 export type PaneContextPreview = {
@@ -399,6 +421,13 @@ export type TransportHandlers = {
     beforeRetireOld?: (nextMember: Member) => Promise<void>;
     retireDelayMs?: number;
   }): Promise<SwitchScopeResult>;
+  onDualGroupCommand?(args: {
+    memberId: string;
+    action: 'add_group' | 'remove_group' | 'add_solo';
+  }): Promise<
+    | { ok: true; member: Member; notice: string }
+    | { ok: false; error: string }
+  >;
   onModeCommand(args: { target: string; mode: NotifyMode }): Promise<string>;
   onHistoryCommand(args: { target: string; limit: number }): Promise<string>;
   onAllCommand(args: { userId: string; text: string }): Promise<string>;
@@ -556,6 +585,16 @@ export interface ChatTransport {
     oldMember: Member,
     newMember: Member,
   ): Promise<{ roleDeleted: boolean; soloChannelDeleted?: boolean }>;
+  /** 可选：为已在单聊中的小弟兼入主群（创建主群 @Role 并在主群发兼入提示，不关闭单聊房间）。 */
+  attachGroupPersona?(member: Member): Promise<{ roleId?: string; groupJoinMessageId?: string }>;
+  /** 可选：将双栖小弟从主群撤出（删除主群 @Role，保留单聊房间继续可用）。 */
+  detachGroupPersona?(member: Member, reasonText?: string): Promise<{ roleDeleted: boolean }>;
+  /** 可选：为已在主群中的小弟兼开专属单聊频道/子区（保留主群 @Role）。 */
+  attachSoloPersona?(member: Member): Promise<{
+    threadId?: string;
+    soloRoomKind?: 'channel' | 'thread';
+    joinMessageId?: string;
+  }>;
   /** 可选：对账并同步单聊频道/子区名称（补齐本机主机名前缀，已一致时零 API 调用）。 */
   syncSoloRoomName?(member: Member): Promise<void>;
   /** 可选：返回主群频道 ID（供跨房跳转提示渲染 <#channelId> 链接）。 */

@@ -1,3 +1,4 @@
+import { effectiveOutboundScope, isMemberInGroup } from '../src/transports/types.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -367,5 +368,77 @@ describe('Provider shortcuts & !key routing', () => {
       assert.equal(r1.targets[0]?.id, 'm1');
       assert.equal(r1.keySpec, 'alt-m');
     }
+  });
+});
+
+describe('Dual solo + group mode', () => {
+  it('routes both solo thread and main group @Role / @alias / reply to dual member and tracks outbound scope', () => {
+    const reg = new MemberRegistry();
+    const dual = makeMember({
+      id: 'm_dual',
+      alias: '双栖专家',
+      scope: 'solo',
+      inGroup: true,
+      roleId: 'r_dual',
+      threadId: 'th_dual',
+      soloRoomKind: 'channel',
+      replyTarget: 'solo',
+      paneId: '%20',
+    });
+    reg.upsert(dual);
+    reg.recordMessages(dual.id, ['msg_group_1']);
+
+    assert.equal(isMemberInGroup(dual), true);
+    assert.equal(reg.listByScope('group').length, 1);
+    assert.equal(reg.listByScope('solo').length, 1);
+    assert.equal(effectiveOutboundScope(dual), 'solo');
+    assert.equal(effectiveOutboundScope({ ...dual, replyTarget: 'group' }), 'group');
+
+    const dSolo = routeInboundMessage(
+      {
+        messageId: 'm1',
+        channelId: 'th_dual',
+        threadId: 'th_dual',
+        userId: 'u1',
+        text: '单聊里跑测试',
+        mentionedRoleIds: [],
+        attachments: [],
+      },
+      reg,
+    );
+    assert.equal(dSolo.kind, 'deliver');
+    if (dSolo.kind === 'deliver') assert.equal(dSolo.targets[0]?.id, 'm_dual');
+
+    const dGroupRole = routeInboundMessage(
+      {
+        messageId: 'm2',
+        channelId: 'ch_main',
+        userId: 'u1',
+        text: '<@&r_dual> 群里同步下进展',
+        mentionedRoleIds: ['r_dual'],
+        attachments: [],
+      },
+      reg,
+    );
+    assert.equal(dGroupRole.kind, 'deliver');
+    if (dGroupRole.kind === 'deliver') {
+      assert.equal(dGroupRole.targets[0]?.id, 'm_dual');
+      assert.equal(dGroupRole.text, '群里同步下进展');
+    }
+
+    const dGroupReply = routeInboundMessage(
+      {
+        messageId: 'm3',
+        channelId: 'ch_main',
+        userId: 'u1',
+        replyToMessageId: 'msg_group_1',
+        text: '展开说说',
+        mentionedRoleIds: [],
+        attachments: [],
+      },
+      reg,
+    );
+    assert.equal(dGroupReply.kind, 'deliver');
+    if (dGroupReply.kind === 'deliver') assert.equal(dGroupReply.targets[0]?.id, 'm_dual');
   });
 });

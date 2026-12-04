@@ -757,7 +757,7 @@ describe('Discord Collab UI Builders & Quote Banner', () => {
 
     // 验证入群卡按钮与跨房切换提示
     const groupRowWithCollab = buildDismissRow(makeMember({ scope: 'group' }), { collabEnabled: true });
-    assert.equal(groupRowWithCollab.components.length, 3);
+    assert.equal(groupRowWithCollab.components.length, 4);
     const collabRow = buildDismissRow(makeMember({ scope: 'collab' }), { collabEnabled: true });
     assert.equal(collabRow.components.length, 2);
 

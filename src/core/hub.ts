@@ -43,6 +43,7 @@ import type {
   PromptQuestion,
   ProviderShortcut,
 } from '../providers/types.ts';
+import { effectiveOutboundScope } from '../transports/types.ts';
 import type {
   ChatTransport,
   ClusterNodeSummary,
@@ -1145,6 +1146,11 @@ export class CarbonDonHub {
         if (!res.ok) return `❌ 改名失败：${res.error}`;
         return `✅ **${res.oldAlias}** 已改名为 **${res.member.alias}**。`;
       },
+      onDualGroupCommand: async ({ memberId, action }) => {
+        if (action === 'add_group') return this.addMemberToGroup(memberId);
+        if (action === 'remove_group') return this.removeMemberFromGroup(memberId);
+        return this.addSoloToGroupMember(memberId);
+      },
       onSwitchScopeCommand: async ({
         target,
         targetScope,
@@ -1527,6 +1533,7 @@ export class CarbonDonHub {
             memberId: existing?.id,
             memberAlias: existing?.alias,
             memberScope: existing?.scope,
+            memberInGroup: existing?.inGroup,
           };
         });
       } catch (err) {
@@ -1555,6 +1562,7 @@ export class CarbonDonHub {
         memberId: existing?.id,
         memberAlias: existing?.alias,
         memberScope: existing?.scope,
+            memberInGroup: existing?.inGroup,
       };
     });
 
@@ -1602,6 +1610,7 @@ export class CarbonDonHub {
         memberId: existing?.id,
         memberAlias: existing?.alias,
         memberScope: existing?.scope,
+            memberInGroup: existing?.inGroup,
       };
       return {
         pane: discovered,
@@ -1636,6 +1645,7 @@ export class CarbonDonHub {
       memberId: existing?.id,
       memberAlias: existing?.alias,
       memberScope: existing?.scope,
+            memberInGroup: existing?.inGroup,
     };
 
     const recentTurns: { role: 'user' | 'assistant'; text: string }[] = [];
@@ -2078,6 +2088,9 @@ export class CarbonDonHub {
         roleId: spawned.roleId,
         threadId: spawned.threadId,
         soloRoomKind: spawned.soloRoomKind,
+        inGroup: undefined,
+        replyTarget: undefined,
+        groupJoinMessageId: undefined,
         collabChannelId: targetScope === 'collab' ? collabChannelId : undefined,
         collabGuildId: targetScope === 'collab' ? collabGuildId : undefined,
         joinMessageId: spawned.joinMessageId,
@@ -2194,6 +2207,125 @@ export class CarbonDonHub {
     } finally {
       this.#switchingScope.delete(existing.id);
     }
+  }
+
+  /** 双栖模式：让已在单聊中的小弟兼入主群（保留单聊频道 + 在主群创建 @Role）。 */
+  async addMemberToGroup(
+    memberId: string,
+  ): Promise<{ ok: true; member: Member; notice: string } | { ok: false; error: string }> {
+    return this.#serializeMemberDelivery(memberId, async () => {
+      const cur = this.registry.get(memberId);
+      if (!cur) return { ok: false, error: '这位小弟已经退下了。' };
+      if (cur.scope === 'group') {
+        return { ok: true, member: cur, notice: `ℹ️ **${cur.alias}** 已经在主群中。` };
+      }
+      if (cur.scope !== 'solo') {
+        return { ok: false, error: '协作群成员需先撤回主群再开启单聊双栖。' };
+      }
+      if (cur.inGroup) {
+        const roleHint = cur.roleId ? `（<@&${cur.roleId}>）` : '';
+        return { ok: true, member: cur, notice: `ℹ️ **${cur.alias}** 已在单聊 + 主群双栖模式${roleHint}。` };
+      }
+      if (!this.#transport.attachGroupPersona) {
+        return { ok: false, error: '当前传输层未启用兼入主群能力。' };
+      }
+      const attached = await this.#transport.attachGroupPersona(cur);
+      const updated = this.registry.patch(cur.id, {
+        inGroup: true,
+        roleId: attached.roleId,
+        groupJoinMessageId: attached.groupJoinMessageId,
+        replyTarget: cur.replyTarget ?? 'solo',
+        lastActiveAt: new Date().toISOString(),
+      })!;
+      if (attached.groupJoinMessageId) {
+        this.registry.recordMessages(updated.id, [attached.groupJoinMessageId]);
+      }
+      log.info('单聊小弟兼入主群', { alias: updated.alias, paneId: updated.paneId, roleId: updated.roleId });
+      const roleHint = updated.roleId ? `（<@&${updated.roleId}>）` : '';
+      return {
+        ok: true,
+        member: updated,
+        notice: `✨ **${updated.alias}** 已兼入主群${roleHint}，单聊频道保留不变（在哪儿发问就推回哪儿）。`,
+      };
+    });
+  }
+
+  /** 双栖模式：将双栖小弟从主群撤出（删除主群 @Role，保留单聊频道）。 */
+  async removeMemberFromGroup(
+    memberId: string,
+    reasonText = '🚪 已退出主群（保留专属单聊频道）',
+  ): Promise<{ ok: true; member: Member; notice: string } | { ok: false; error: string }> {
+    return this.#serializeMemberDelivery(memberId, async () => {
+      const cur = this.registry.get(memberId);
+      if (!cur) return { ok: false, error: '这位小弟已经退下了。' };
+      if (cur.scope !== 'solo' || !cur.inGroup) {
+        return { ok: false, error: `**${cur.alias}** 当前并非单聊 + 主群双栖状态。` };
+      }
+      const oldRoleId = cur.roleId;
+      if (this.#transport.detachGroupPersona) {
+        const res = await this.#transport.detachGroupPersona(cur, reasonText).catch(() => ({ roleDeleted: false }));
+        if (res.roleDeleted && oldRoleId) {
+          this.registry.markRoleDeleted(oldRoleId);
+        }
+      }
+      const updated = this.registry.patch(cur.id, {
+        inGroup: false,
+        roleId: undefined,
+        groupJoinMessageId: undefined,
+        replyTarget: 'solo',
+        lastActiveAt: new Date().toISOString(),
+      })!;
+      log.info('双栖小弟退出主群', { alias: updated.alias, paneId: updated.paneId });
+      return {
+        ok: true,
+        member: updated,
+        notice: `🔇 **${updated.alias}** 已退出主群，专属单聊${updated.threadId ? ` <#${updated.threadId}>` : ''}保持在线。`,
+      };
+    });
+  }
+
+  /** 双栖模式：为已在主群中的小弟兼开专属单聊频道（保留主群 @Role）。 */
+  async addSoloToGroupMember(
+    memberId: string,
+  ): Promise<{ ok: true; member: Member; notice: string } | { ok: false; error: string }> {
+    return this.#serializeMemberDelivery(memberId, async () => {
+      const cur = this.registry.get(memberId);
+      if (!cur) return { ok: false, error: '这位小弟已经退下了。' };
+      if (cur.scope === 'solo' && cur.inGroup) {
+        return {
+          ok: true,
+          member: cur,
+          notice: `ℹ️ **${cur.alias}** 已经同时拥有单聊${cur.threadId ? ` <#${cur.threadId}>` : ''}与主群身份。`,
+        };
+      }
+      if (cur.scope !== 'group') {
+        return { ok: false, error: '仅主群小弟支持兼开单聊。' };
+      }
+      if (!this.#transport.attachSoloPersona) {
+        return { ok: false, error: '当前传输层未启用兼开单聊能力。' };
+      }
+      const attached = await this.#transport.attachSoloPersona(cur);
+      const updated = this.registry.patch(cur.id, {
+        scope: 'solo',
+        inGroup: true,
+        threadId: attached.threadId,
+        soloRoomKind: attached.soloRoomKind,
+        groupJoinMessageId: cur.joinMessageId,
+        joinMessageId: attached.joinMessageId ?? cur.joinMessageId,
+        replyTarget: 'solo',
+        lastActiveAt: new Date().toISOString(),
+      })!;
+      if (attached.joinMessageId) {
+        this.registry.recordMessages(updated.id, [attached.joinMessageId]);
+      }
+      log.info('主群小弟兼开单聊', { alias: updated.alias, paneId: updated.paneId, threadId: updated.threadId });
+      const roleHint = updated.roleId ? `（<@&${updated.roleId}>）` : '';
+      return {
+        ok: true,
+        member: updated,
+        notice: `✨ **${updated.alias}** 已兼开专属单聊${updated.threadId ? ` <#${updated.threadId}>` : ''}，主群身份${roleHint}保留可用。`,
+      };
+    });
   }
 
   async dismissMember(memberId: string, reasonText: string): Promise<Member | null> {
@@ -3114,7 +3246,16 @@ export class CarbonDonHub {
         return;
 
       case 'dismiss': {
-        await this.dismissMember(decision.target.id, '🚪 老大发话请出退下');
+        const target = decision.target;
+        if (target.scope === 'solo' && target.inGroup) {
+          if (!ev.threadId) {
+            await this.removeMemberFromGroup(target.id, '🚪 老大在主群请出退下（保留专属单聊）');
+          } else {
+            await this.switchMemberScope(target.id, 'group');
+          }
+        } else {
+          await this.dismissMember(target.id, '🚪 老大发话请出退下');
+        }
         await this.#transport.react(replyTargetChannel, ev.messageId, '👋');
         return;
       }
@@ -3392,8 +3533,9 @@ export class CarbonDonHub {
         ? await this.#captureUsageForMember(member, { fresh: true })
         : undefined;
       for (const pkt of replyPackets) {
-        const prepared = await this.#prepareOutboundMentions(member, pkt.text);
-        const ids = await this.#transport.postAs(member, {
+        const latestMember = this.registry.get(member.id) ?? member;
+        const prepared = await this.#prepareOutboundMentions(latestMember, pkt.text);
+        const ids = await this.#transport.postAs(latestMember, {
           style: pkt.style,
           text: prepared.textForDiscord,
           mentionContent: prepared.mentionContent,
@@ -3404,7 +3546,7 @@ export class CarbonDonHub {
         postedIds.push(...ids);
         postedAny = true;
         if (prepared.localTargets.length && ids[0]) {
-          await this.#dispatchLocalAgentMentions(member, prepared.localTargets, pkt.text, ids[0]);
+          await this.#dispatchLocalAgentMentions(latestMember, prepared.localTargets, pkt.text, ids[0]);
         }
       }
       replyPackets = [];
@@ -3551,7 +3693,22 @@ export class CarbonDonHub {
 
   #setCurrentPrompt(memberId: string, prompt: OutboundReplyRef): void {
     this.#currentPrompt.set(memberId, prompt);
-    this.registry.patch(memberId, { lastPrompt: prompt });
+    const cur = this.registry.get(memberId);
+    const patch: Partial<Member> = { lastPrompt: prompt };
+    if (cur?.scope === 'solo' && cur.inGroup) {
+      const nextTarget: 'solo' | 'group' =
+        prompt.source === 'terminal'
+          ? 'solo'
+          : prompt.source === 'discord'
+            ? prompt.channelId && prompt.channelId === cur.threadId
+              ? 'solo'
+              : 'group'
+            : (cur.replyTarget ?? 'solo');
+      if (cur.replyTarget !== nextTarget) {
+        patch.replyTarget = nextTarget;
+      }
+    }
+    this.registry.patch(memberId, patch);
   }
 
   /**
@@ -3599,9 +3756,11 @@ export class CarbonDonHub {
 
   #liveIo() {
     return {
-      postAs: (m: Member, msg: OutboundMessage) => this.#transport.postAs(m, msg),
+      postAs: (m: Member, msg: OutboundMessage) =>
+        this.#transport.postAs(this.registry.get(m.id) ?? m, msg),
       editAs: this.#transport.editAs
-        ? (m: Member, id: string, msg: OutboundMessage) => this.#transport.editAs!(m, id, msg)
+        ? (m: Member, id: string, msg: OutboundMessage) =>
+            this.#transport.editAs!(this.registry.get(m.id) ?? m, id, msg)
         : undefined,
       recordMessages: (memberId: string, ids: string[]) =>
         this.registry.recordMessages(memberId, ids),
@@ -4579,7 +4738,8 @@ export class CarbonDonHub {
     allowedMentionIds?: { roles?: string[]; users?: string[] };
     localTargets: Member[];
   }> {
-    if (member.scope !== 'group' && member.scope !== 'collab') {
+    const outScope = effectiveOutboundScope(member);
+    if (outScope !== 'group' && outScope !== 'collab') {
       return { textForDiscord: rawText, localTargets: [] };
     }
 
@@ -4589,7 +4749,7 @@ export class CarbonDonHub {
     }
 
     const sameScopePeers = this.registry
-      .listByScope(member.scope)
+      .listByScope(outScope)
       .filter((m) => m.id !== member.id);
 
     const localTargets: Member[] = [];
@@ -4668,21 +4828,22 @@ export class CarbonDonHub {
     rawText: string,
     sourceMessageId: string,
   ): Promise<void> {
+    const senderOutScope = effectiveOutboundScope(sender);
     const channelId =
-      sender.scope === 'collab'
+      senderOutScope === 'collab'
         ? this.#transport.getCollabChannelId?.()
         : this.#transport.getMainChannelId?.();
-    const guildId = sender.scope === 'collab' ? this.#transport.getCollabGuildId?.() : undefined;
+    const guildId = senderOutScope === 'collab' ? this.#transport.getCollabGuildId?.() : undefined;
 
     const maxHops = this.collabTrust.getPolicy().maxAutoHops;
-    const used = this.#localAutoHops.get(sender.scope) ?? 0;
+    const used = this.#localAutoHops.get(senderOutScope) ?? 0;
     if (maxHops > 0 && used >= maxHops) {
       if (channelId) {
         await this.#transport.react(channelId, sourceMessageId, '🛑');
       }
       return;
     }
-    this.#localAutoHops.set(sender.scope, used + 1);
+    this.#localAutoHops.set(senderOutScope, used + 1);
 
     const injectedText = `[群聊 @${sender.alias} → 你] ${rawText.trim()}`;
     const promptRef: OutboundReplyRef = {

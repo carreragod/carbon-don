@@ -14,6 +14,7 @@ import {
 import { isImageFile } from '../../core/media.ts';
 import { formatUsageCompact } from '../../core/usage.ts';
 import { logger } from '../../infra/logger.ts';
+import { effectiveOutboundScope } from '../types.ts';
 import type { Member, OutboundMessage, OutboundReplyRef, OutboundStyle } from '../types.ts';
 import type { ProviderIconMap } from './avatars.ts';
 import {
@@ -160,7 +161,7 @@ export async function ensureAppWebhook(channel: TextChannel, botUserId: string):
 
 function resolveWebhookThreadId(member: Member): string | undefined {
   // 独立单聊文字频道（soloRoomKind === 'channel'）直接使用该频道自身的 Webhook，不能传 threadId
-  if (member.scope === 'solo' && member.soloRoomKind !== 'channel') {
+  if (effectiveOutboundScope(member) === 'solo' && member.soloRoomKind !== 'channel') {
     return member.threadId;
   }
   return undefined;
@@ -172,7 +173,7 @@ export function resolveOutboundComponents(
   explicitComponents?: ActionRowBuilder<ButtonBuilder>[],
 ): ActionRowBuilder<MessageActionRowComponentBuilder>[] | undefined {
   if (explicitComponents) return explicitComponents;
-  const isGroup = member.scope === 'group';
+  const isGroup = effectiveOutboundScope(member) === 'group';
   const queued = msg.queuedCount ?? 0;
   if (msg.quickActions === 'live_controls') {
     const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [

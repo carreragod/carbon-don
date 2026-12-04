@@ -51,6 +51,8 @@ import { cleanDiscordMarkdown } from './format.ts';
 
 export const DISMISS_BTN_PREFIX = 'cd:dismiss:';
 export const SWITCH_SCOPE_BTN_PREFIX = 'cd:scope:';
+export const DUAL_GROUP_BTN_PREFIX = 'cd:dual:';
+export const AGENTS_ROW_DUAL_PREFIX = 'cd:agd:';
 export const AGENTS_FILTER_ID = 'cd:agents:filter';
 export const AGENTS_NODE_BTN_PREFIX = 'cd:agents:node:';
 export const AGENTS_NODE_SELECT_ID = 'cd:agents:nodesel';
@@ -104,7 +106,8 @@ export const COLLAB_CONFIRM_PREFIX = 'cd:cc:';
 export const COLLAB_TRUST_SELECT_ID = 'cd:ct:add';
 export const COLLAB_TRUST_BTN_PREFIX = 'cd:ct:';
 
-function formatScopeLabel(scope?: MemberScope): string {
+function formatScopeLabel(scope?: MemberScope, inGroup?: boolean): string {
+  if (scope === 'solo' && inGroup) return '单聊 + 群聊';
   if (scope === 'solo') return '单聊';
   if (scope === 'collab') return '协作群';
   return '群聊';
@@ -429,7 +432,7 @@ export function buildAgentsPanel(
         ? `${nodePrefix}**${p.windowName}** \`${p.paneId}\``
         : `${nodePrefix}**${p.session} · ${p.windowName}** \`${p.paneId}\``;
       const metaLine = p.alreadyJoined
-        ? `-# 🟢 **${p.memberAlias}**（${formatScopeLabel(p.memberScope)}） · 📁 ${shortDir(p.cwd)}`
+        ? `-# 🟢 **${p.memberAlias}**（${formatScopeLabel(p.memberScope, p.memberInGroup)}） · 📁 ${shortDir(p.cwd)}`
         : `-# 📁 ${shortDir(p.cwd)}`;
 
       container.addTextDisplayComponents(
@@ -445,21 +448,50 @@ export function buildAgentsPanel(
       );
 
       if (p.alreadyJoined && p.memberId) {
-        const toSolo = p.memberScope !== 'solo';
-        btnRow.addComponents(
-          new ButtonBuilder()
-            .setCustomId(
-              `${AGENTS_ROW_SCOPE_PREFIX}${toSolo ? 's' : 'g'}:${p.memberId}:${page}:${filterToken}`,
-            )
-            .setLabel(toSolo ? '转单聊' : '转群聊')
-            .setEmoji(toSolo ? '💬' : '👥')
-            .setStyle(toSolo ? ButtonStyle.Primary : ButtonStyle.Secondary),
-          new ButtonBuilder()
-            .setCustomId(`${AGENTS_ROW_LEAVE_PREFIX}${p.memberId}:${page}:${filterToken}`)
-            .setLabel('退下')
-            .setEmoji('🚪')
-            .setStyle(ButtonStyle.Danger),
-        );
+        const isDual = p.memberScope === 'solo' && Boolean(p.memberInGroup);
+        if (p.memberScope === 'solo') {
+          btnRow.addComponents(
+            new ButtonBuilder()
+              .setCustomId(
+                `${AGENTS_ROW_DUAL_PREFIX}${isDual ? 'rg' : 'ag'}:${p.memberId}:${page}:${filterToken}`,
+              )
+              .setLabel(isDual ? '退群聊' : '+ 群聊')
+              .setEmoji(isDual ? '🔇' : '👥')
+              .setStyle(isDual ? ButtonStyle.Secondary : ButtonStyle.Primary),
+            new ButtonBuilder()
+              .setCustomId(
+                `${AGENTS_ROW_SCOPE_PREFIX}g:${p.memberId}:${page}:${filterToken}`,
+              )
+              .setLabel(isDual ? '仅留群聊' : '转群聊')
+              .setStyle(ButtonStyle.Secondary),
+            new ButtonBuilder()
+              .setCustomId(`${AGENTS_ROW_LEAVE_PREFIX}${p.memberId}:${page}:${filterToken}`)
+              .setLabel('退下')
+              .setEmoji('🚪')
+              .setStyle(ButtonStyle.Danger),
+          );
+        } else {
+          btnRow.addComponents(
+            new ButtonBuilder()
+              .setCustomId(
+                `${AGENTS_ROW_DUAL_PREFIX}as:${p.memberId}:${page}:${filterToken}`,
+              )
+              .setLabel('+ 单聊')
+              .setEmoji('💬')
+              .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+              .setCustomId(
+                `${AGENTS_ROW_SCOPE_PREFIX}s:${p.memberId}:${page}:${filterToken}`,
+              )
+              .setLabel('转单聊')
+              .setStyle(ButtonStyle.Secondary),
+            new ButtonBuilder()
+              .setCustomId(`${AGENTS_ROW_LEAVE_PREFIX}${p.memberId}:${page}:${filterToken}`)
+              .setLabel('退下')
+              .setEmoji('🚪')
+              .setStyle(ButtonStyle.Danger),
+          );
+        }
       } else {
         btnRow.addComponents(
           new ButtonBuilder()
@@ -1268,22 +1300,57 @@ export function buildDismissRow(
         .setStyle(ButtonStyle.Secondary),
     );
   }
-  const toSolo = member.scope !== 'solo';
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}${toSolo ? 's' : 'g'}:${member.id}`)
-      .setLabel(toSolo ? '转单聊' : '转群聊')
-      .setEmoji(toSolo ? '💬' : '👥')
-      .setStyle(ButtonStyle.Primary),
-  );
-  if (member.scope === 'group' && opts?.collabEnabled) {
+  const row = new ActionRowBuilder<ButtonBuilder>();
+  if (member.scope === 'solo') {
+    if (member.inGroup) {
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${DUAL_GROUP_BTN_PREFIX}rg:${member.id}`)
+          .setLabel('退出群聊')
+          .setEmoji('🔇')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${member.id}`)
+          .setLabel('仅留群聊')
+          .setEmoji('👥')
+          .setStyle(ButtonStyle.Primary),
+      );
+    } else {
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${DUAL_GROUP_BTN_PREFIX}ag:${member.id}`)
+          .setLabel('兼入群聊')
+          .setEmoji('➕')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${member.id}`)
+          .setLabel('转群聊')
+          .setEmoji('👥')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
+  } else {
     row.addComponents(
       new ButtonBuilder()
-        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${member.id}`)
-        .setLabel('派入协作群')
-        .setEmoji('🤝')
+        .setCustomId(`${DUAL_GROUP_BTN_PREFIX}as:${member.id}`)
+        .setLabel('兼开单聊')
+        .setEmoji('➕')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}s:${member.id}`)
+        .setLabel('转单聊')
+        .setEmoji('💬')
         .setStyle(ButtonStyle.Secondary),
     );
+    if (opts?.collabEnabled) {
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${member.id}`)
+          .setLabel('派入协作群')
+          .setEmoji('🤝')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
   }
   row.addComponents(
     new ButtonBuilder()
@@ -1693,7 +1760,7 @@ export function buildModePanel(
       }
 
       const icon = providerMention(m.providerId, m.emoji, opts.providerIcons);
-      const scopeTag = formatScopeLabel(m.scope);
+      const scopeTag = formatScopeLabel(m.scope, m.inGroup);
       const coord = encodePaneRef(m.paneId, m.nodeId);
       container.addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
@@ -2282,7 +2349,7 @@ export function buildKeysPanel(
   if (opts.allMembers.length > 1) {
     const memberOptions = opts.allMembers.slice(0, 25).map((m) => ({
       label: `${m.alias} (${m.displayName} · ${encodePaneRef(m.paneId, m.nodeId)})`.slice(0, 100),
-      description: `${formatScopeLabel(m.scope)} · ${m.paneDisplay}`.slice(0, 100),
+      description: `${formatScopeLabel(m.scope, m.inGroup)} · ${m.paneDisplay}`.slice(0, 100),
       value: m.id,
       emoji: providerSelectEmoji(m.providerId, m.emoji, opts.providerIcons),
       default: m.id === member.id,
@@ -2804,7 +2871,7 @@ export async function handleAutocomplete(
           interaction.commandName === 'mode' ? ` [当前: ${MODE_SHORT[m.notifyMode]}]` : '';
         const coord = encodePaneRef(m.paneId, m.nodeId);
         return {
-          name: `${m.emoji} ${m.alias}${modeHint} (${formatScopeLabel(m.scope)} · ${coord})`.slice(
+          name: `${m.emoji} ${m.alias}${modeHint} (${formatScopeLabel(m.scope, m.inGroup)} · ${coord})`.slice(
             0,
             100,
           ),

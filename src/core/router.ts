@@ -8,7 +8,7 @@
  *  P3: 纯文本前缀 @alias → 兼容 Role 降级或手敲
  *  P4: 主群无指定目标 → 恰有 1 个在场群聊小弟时直通；多人时提示请 Reply/@
  */
-import type { InboundMessage, Member } from '../transports/types.ts';
+import { isMemberInGroup, type InboundMessage, type Member } from '../transports/types.ts';
 import { extractMentions, resolveDiscordMentionTokens } from './mentions.ts';
 import type { MemberRegistry } from './registry.ts';
 
@@ -166,7 +166,7 @@ export function routeInboundMessage(
   // P1: Reply 某条历史消息（主群内只匹配 group 小弟）
   if (msg.replyToMessageId) {
     const hit = registry.lookupMessage(msg.replyToMessageId);
-    if (hit.active && hit.active.scope === 'group') {
+    if (hit.active && isMemberInGroup(hit.active)) {
       const cleaned = cleanMessageText(
         rawText,
         hit.active.roleId ? [hit.active.roleId] : [],
@@ -185,7 +185,7 @@ export function routeInboundMessage(
     const matchedRoleIds: string[] = [];
     for (const rid of msg.mentionedRoleIds) {
       const m = registry.findByRole(rid);
-      if (m && m.scope === 'group' && !matched.some((x) => x.id === m.id)) {
+      if (m && isMemberInGroup(m) && !matched.some((x) => x.id === m.id)) {
         matched.push(m);
         matchedRoleIds.push(rid);
       }
@@ -203,7 +203,7 @@ export function routeInboundMessage(
     const alias = atMatch[1] ?? '';
     const rest = (atMatch[2] ?? '').trim();
     const m = registry.findByTarget(alias);
-    if (m && m.scope === 'group') {
+    if (m && isMemberInGroup(m)) {
       return decideForTargets([m], rest, hasAttachments, allowCommands);
     }
   }

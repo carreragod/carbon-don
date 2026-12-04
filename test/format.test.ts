@@ -812,8 +812,9 @@ describe('Discord Format', () => {
       joinedAt: new Date().toISOString(),
       lastActiveAt: new Date().toISOString(),
     }).toJSON();
-    assert.equal(groupRow.components.length, 2);
-    assert.equal((groupRow.components[0] as { custom_id?: string }).custom_id, 'cd:scope:s:m_g');
+    assert.equal(groupRow.components.length, 3);
+    assert.equal((groupRow.components[0] as { custom_id?: string }).custom_id, 'cd:dual:as:m_g');
+    assert.equal((groupRow.components[1] as { custom_id?: string }).custom_id, 'cd:scope:s:m_g');
 
     const soloRow = buildDismissRow({
       id: 'm_s',
@@ -832,7 +833,33 @@ describe('Discord Format', () => {
       joinedAt: new Date().toISOString(),
       lastActiveAt: new Date().toISOString(),
     }).toJSON();
-    assert.equal((soloRow.components[0] as { custom_id?: string }).custom_id, 'cd:scope:g:m_s');
+    assert.equal(soloRow.components.length, 3);
+    assert.equal((soloRow.components[0] as { custom_id?: string }).custom_id, 'cd:dual:ag:m_s');
+    assert.equal((soloRow.components[1] as { custom_id?: string }).custom_id, 'cd:scope:g:m_s');
+
+    const dualRow = buildDismissRow({
+      id: 'm_d',
+      alias: '阿强',
+      providerId: 'agy',
+      displayName: 'agy',
+      emoji: '🔵',
+      roleColor: 0x58a6ff,
+      scope: 'solo',
+      inGroup: true,
+      roleId: 'r_d',
+      threadId: 'th_d',
+      notifyMode: 'verbose',
+      paneId: '%2',
+      panePid: 2,
+      paneTty: '/dev/pts/2',
+      paneDisplay: 'work:0.1',
+      cwd: '/tmp',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    }).toJSON();
+    assert.equal(dualRow.components.length, 3);
+    assert.equal((dualRow.components[0] as { custom_id?: string }).custom_id, 'cd:dual:rg:m_d');
+    assert.equal((dualRow.components[1] as { custom_id?: string }).custom_id, 'cd:scope:g:m_d');
 
     // 每条群聊小弟消息（reply/error/user_echo/live_controls）都带 [💬 转单聊] 按钮；system/clear 和单聊消息不带
     const grpMember = {

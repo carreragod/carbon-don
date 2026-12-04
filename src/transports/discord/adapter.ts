@@ -30,6 +30,7 @@ import { listLocalProviderIcons } from '../../core/avatars.ts';
 import { isImageFile, pruneOldInboxMedia, saveInboundAttachment } from '../../core/media.ts';
 import { extractExternalCollabText } from '../../core/mentions.ts';
 import { logger } from '../../infra/logger.ts';
+import { effectiveOutboundScope } from '../types.ts';
 import type {
   AvatarAssetFile,
   ChatTransport,
@@ -64,6 +65,7 @@ import {
   AGENTS_ROW_JOIN_PREFIX,
   AGENTS_ROW_LEAVE_PREFIX,
   AGENTS_ROW_PEEK_PREFIX,
+  AGENTS_ROW_DUAL_PREFIX,
   AGENTS_ROW_SCOPE_PREFIX,
   AGENTS_SELECT_PEEK_ID,
   ASK_CANCEL_PREFIX,
@@ -96,6 +98,7 @@ import {
   COLLAB_TRUST_BTN_PREFIX,
   COLLAB_TRUST_SELECT_ID,
   DISMISS_BTN_PREFIX,
+  DUAL_GROUP_BTN_PREFIX,
   formatSwitchScopeResult,
   handleAutocomplete,
   handleSlashCommand,
@@ -454,11 +457,12 @@ export class DiscordTransport implements ChatTransport {
   }
 
   async #resolveWebhook(member: Member): Promise<Webhook> {
-    if (member.scope === 'collab') {
+    const outScope = effectiveOutboundScope(member);
+    if (outScope === 'collab') {
       if (!this.#collabWebhook) throw new Error('尚未配置共享协作频道（COLLAB_CHANNEL_ID）');
       return this.#collabWebhook;
     }
-    if (member.scope === 'solo' && member.soloRoomKind === 'channel' && member.threadId) {
+    if (outScope === 'solo' && member.soloRoomKind === 'channel' && member.threadId) {
       const cached = this.#soloWebhooks.get(member.threadId);
       if (cached) return cached;
       const guild = this.#requireGuild();
@@ -866,6 +870,9 @@ export class DiscordTransport implements ChatTransport {
       } else {
         await renameSoloThread(guild, member.threadId, member, this.#localNodeName);
       }
+      if (member.inGroup && member.roleId) {
+        await renameMemberRole(guild, member.roleId, member.alias);
+      }
     } else {
       const roleName =
         member.scope === 'collab' && this.#collabAliasPrefix
@@ -911,7 +918,10 @@ export class DiscordTransport implements ChatTransport {
     if (member.scope === 'solo' && member.soloRoomKind === 'channel') {
       if (member.threadId) this.#soloWebhooks.delete(member.threadId);
       const soloChannelDeleted = await deleteSoloChannel(guild, member.threadId, reasonText);
-      return { roleDeleted: true, soloChannelDeleted };
+      const roleDeleted = member.inGroup && member.roleId
+        ? await deleteMemberRole(guild, member.roleId)
+        : true;
+      return { roleDeleted, soloChannelDeleted };
     }
 
     const webhook = await this.#resolveWebhook(member);
@@ -935,7 +945,10 @@ export class DiscordTransport implements ChatTransport {
 
     if (member.scope === 'solo') {
       await archiveSoloThread(guild, member.threadId);
-      return { roleDeleted: true };
+      const roleDeleted = member.inGroup && member.roleId
+        ? await deleteMemberRole(guild, member.roleId)
+        : true;
+      return { roleDeleted };
     }
     const roleDeleted = await deleteMemberRole(guild, member.roleId);
     return { roleDeleted };
@@ -954,7 +967,11 @@ export class DiscordTransport implements ChatTransport {
         oldMember.threadId,
         `carbon-don switched ${oldMember.alias} solo -> ${newMember.scope}`,
       );
-      return { roleDeleted: true, soloChannelDeleted };
+      const roleDeleted =
+        oldMember.inGroup && oldMember.roleId && oldMember.roleId !== newMember.roleId
+          ? await deleteMemberRole(guild, oldMember.roleId)
+          : true;
+      return { roleDeleted, soloChannelDeleted };
     }
 
     const webhook = await this.#resolveWebhook(oldMember);
@@ -1048,6 +1065,131 @@ export class DiscordTransport implements ChatTransport {
     } catch (err) {
       log.warn('回复提示失败', { messageId, err: String(err) });
     }
+  }
+
+  async attachGroupPersona(
+    member: Member,
+  ): Promise<{ roleId?: string; groupJoinMessageId?: string }> {
+    const guild = this.#requireGuild();
+    const webhook = this.#requireWebhook();
+    const collabEnabled = Boolean(this.#collabChannel);
+    const hideFromPeers = this.#isSameGuildCollab() && (await this.#ownersHaveMentionEveryone());
+    const roleId = await createMemberRole(guild, member, { mentionable: !hideFromPeers });
+    const dualMember: Member = {
+      ...member,
+      roleId,
+      inGroup: true,
+      replyTarget: 'group',
+    };
+    const effectiveNode = member.nodeId || this.#localNodeName;
+    const nodeTag = effectiveNode ? ` (${effectiveNode})` : '';
+    const soloRef = member.threadId ? ` <#${member.threadId}>` : '';
+    const mentionHint = roleId ? `<@&${roleId}>` : '`@' + member.alias + '`';
+    const ids = await sendViaWebhook(
+      webhook,
+      dualMember,
+      {
+        style: 'system',
+        accentColor: 0x3fb950,
+        title: `✨ 已兼入主群 · ${member.displayName}${nodeTag}`,
+        text: '📁 `' + member.cwd + '`\n💬 主群直接 **Reply** 我或提及 ' + mentionHint + ' 即可召唤；专属单聊' + soloRef + '保留不变（在哪儿发问就推回哪儿）。',
+      },
+      [buildDismissRow(dualMember, { collabEnabled })],
+      this.#providerIcons,
+    );
+    return { roleId, groupJoinMessageId: ids[0] };
+  }
+
+  async detachGroupPersona(
+    member: Member,
+    reasonText = '🚪 已退出主群（保留专属单聊频道）',
+  ): Promise<{ roleDeleted: boolean }> {
+    const guild = this.#requireGuild();
+    const webhook = this.#requireWebhook();
+    const groupView: Member = { ...member, inGroup: true, replyTarget: 'group' };
+    try {
+      await sendViaWebhook(
+        webhook,
+        groupView,
+        {
+          style: 'system',
+          accentColor: 0x6e7681,
+          title: '🔇 已退出主群',
+          text: reasonText,
+        },
+        undefined,
+        this.#providerIcons,
+      );
+    } catch (err) {
+      log.debug('发送退群提示失败（忽略）', { alias: member.alias, err: String(err) });
+    }
+    const roleDeleted = await deleteMemberRole(guild, member.roleId);
+    return { roleDeleted };
+  }
+
+  async attachSoloPersona(member: Member): Promise<{
+    threadId?: string;
+    soloRoomKind?: 'channel' | 'thread';
+    joinMessageId?: string;
+  }> {
+    const guild = this.#requireGuild();
+    const channel = this.#requireChannel();
+    const collabEnabled = Boolean(this.#collabChannel);
+    let webhook = this.#requireWebhook();
+    let threadId: string | undefined;
+    let soloRoomKind: 'channel' | 'thread' | undefined;
+
+    const soloChannel = await createSoloChannel(
+      guild,
+      member,
+      this.#localNodeName,
+      this.#isSameGuildCollab()
+        ? { privateForUsers: [...this.#allowedUsers], botUserId: this.#client.user?.id }
+        : undefined,
+    );
+    if (soloChannel && this.#client.user) {
+      try {
+        webhook = await ensureAppWebhook(soloChannel, this.#client.user.id);
+        this.#soloWebhooks.set(soloChannel.id, webhook);
+        threadId = soloChannel.id;
+        soloRoomKind = 'channel';
+      } catch (err) {
+        log.warn('双栖兼开单聊频道创建 Webhook 失败，降级为子区', {
+          alias: member.alias,
+          err: String(err),
+        });
+        await deleteSoloChannel(guild, soloChannel.id, 'fallback to thread').catch(() => {});
+        webhook = this.#requireWebhook();
+      }
+    }
+    if (!threadId) {
+      threadId = await createSoloThread(channel, member, this.#localNodeName);
+      soloRoomKind = 'thread';
+    }
+
+    const dualMember: Member = {
+      ...member,
+      scope: 'solo',
+      inGroup: true,
+      threadId,
+      soloRoomKind,
+      replyTarget: 'solo',
+    };
+    const effectiveNode = member.nodeId || this.#localNodeName;
+    const nodeTag = effectiveNode ? ` (${effectiveNode})` : '';
+    const ids = await sendViaWebhook(
+      webhook,
+      dualMember,
+      {
+        style: 'system',
+        accentColor: 0x3fb950,
+        title: `✨ 已兼开专属单聊 · ${member.displayName}${nodeTag}`,
+        text: '📁 `' + member.cwd + '`\n💬 在此单聊直接打字即注入终端；主群 ' + (member.roleId ? `<@&${member.roleId}>` : '`@' + member.alias + '`') + ' 保留可用（在哪儿发问就推回哪儿）。',
+      },
+      [buildDismissRow(dualMember, { collabEnabled })],
+      this.#providerIcons,
+    );
+    return { threadId, soloRoomKind, joinMessageId: ids[0] };
   }
 
   async syncSoloRoomName(member: Member): Promise<void> {
@@ -1260,6 +1402,7 @@ export class DiscordTransport implements ChatTransport {
           memberId: m?.id,
           memberAlias: m?.alias,
           memberScope: m?.scope,
+        memberInGroup: m?.inGroup,
         };
       })
       .sort((a, b) => {
@@ -2158,6 +2301,34 @@ export class DiscordTransport implements ChatTransport {
     }
 
     // /agents 行内按钮：原地切换群聊 ↔ 单聊 / 协作群并刷新当前页
+    if (interaction.isButton() && interaction.customId.startsWith(AGENTS_ROW_DUAL_PREFIX)) {
+      const parts = interaction.customId.slice(AGENTS_ROW_DUAL_PREFIX.length).split(':');
+      const code = parts[0];
+      const action = code === 'rg' ? 'remove_group' : code === 'as' ? 'add_solo' : 'add_group';
+      const memberId = parts[1] ?? '';
+      const page = Number(parts[2]) || 1;
+      const filter = parts.slice(3).join(':') || 'all';
+      if (!this.#handlers.onDualGroupCommand || !memberId) {
+        await interaction
+          .reply({ content: '❌ 当前版本未启用双栖模式。', flags: MessageFlags.Ephemeral })
+          .catch(() => {});
+        return;
+      }
+      await interaction.deferUpdate().catch(() => {});
+      const res = await this.#handlers.onDualGroupCommand({ memberId, action });
+      const panes = await this.#fetchAndCachePanes();
+      await interaction
+        .editReply(buildAgentsPanel(panes, { filter, page, providerIcons: this.#providerIcons }))
+        .catch(() => {});
+      await interaction
+        .followUp({
+          content: res.ok ? res.notice : `❌ 操作失败：${res.error}`,
+          flags: MessageFlags.Ephemeral,
+        })
+        .catch(() => {});
+      return;
+    }
+
     if (interaction.isButton() && interaction.customId.startsWith(AGENTS_ROW_SCOPE_PREFIX)) {
       const parts = interaction.customId.slice(AGENTS_ROW_SCOPE_PREFIX.length).split(':');
       const targetScope: MemberScope =
@@ -2992,6 +3163,26 @@ export class DiscordTransport implements ChatTransport {
             .catch(() => {});
         }
       }
+      return;
+    }
+
+    if (interaction.isButton() && interaction.customId.startsWith(DUAL_GROUP_BTN_PREFIX)) {
+      const rest = interaction.customId.slice(DUAL_GROUP_BTN_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const code = rest.slice(0, sep);
+      const action = code === 'rg' ? 'remove_group' : code === 'as' ? 'add_solo' : 'add_group';
+      const memberId = rest.slice(sep + 1);
+      if (!this.#handlers.onDualGroupCommand || !memberId) {
+        await interaction
+          .reply({ content: '❌ 当前版本未启用双栖模式。', flags: MessageFlags.Ephemeral })
+          .catch(() => {});
+        return;
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {});
+      const res = await this.#handlers.onDualGroupCommand({ memberId, action });
+      await interaction
+        .editReply(res.ok ? res.notice : `❌ 操作失败：${res.error}`)
+        .catch(() => {});
       return;
     }
 
