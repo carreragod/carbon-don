@@ -158,6 +158,8 @@ export type OutboundMessage = {
   quickActions?: 'live_controls' | 'queue_only' | 'clear';
   /** 当前小弟待发队列条数（供实况卡片渲染 [📋 队列 (N)] 按钮） */
   queuedCount?: number;
+  /** 可选：实况卡片上直接挂 [👀 看过程] / [🙈 收起] 切换按钮 */
+  watchToggle?: 'expand' | 'collapse';
   /** 可选：来自 ask_question / AskUserQuestion 的交互选择题卡片 */
   questionPrompt?: QuestionPromptPayload;
   /** 支持一次随消息发送最多 10 个图片/文件附件 */
@@ -492,6 +494,10 @@ export type TransportHandlers = {
     action: QueueActionKind;
     itemId?: string;
   }): Promise<QueueActionResult>;
+  onToggleLiveWatch?(args: {
+    memberId: string;
+    expand: boolean;
+  }): Promise<{ ok: boolean; notice?: string }>;
   getCollabTrustSnapshot?(): CollabTrustSnapshot;
   getCollabRoomBinding?(): CollabRoomBinding | undefined;
   onCollabBind?(args: {

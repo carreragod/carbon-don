@@ -110,6 +110,7 @@ import {
   LIVE_KEYS_PREFIX,
   LIVE_QACT_PREFIX,
   LIVE_QUEUE_PREFIX,
+  LIVE_WATCH_PREFIX,
   MODE_SET_PREFIX,
   PEEK_CLOSE_ID,
   PEEK_JOIN_PREFIX,
@@ -1662,7 +1663,7 @@ export class DiscordTransport implements ChatTransport {
       return;
     }
 
-    // 实况卡片底部快捷急停：[⏹️ Esc 中断]
+    // 实况卡片底部快捷急停：[✋ Esc 中断]
     if (interaction.isButton() && interaction.customId.startsWith(LIVE_ESC_PREFIX)) {
       const memberId = interaction.customId.slice(LIVE_ESC_PREFIX.length);
       let acked = false;
@@ -1690,6 +1691,29 @@ export class DiscordTransport implements ChatTransport {
               : `❌ ${res.error}`,
           )
           .catch(() => {});
+      }
+      return;
+    }
+
+    // 实况卡片底部展开/收起过程：[👀 看过程] / [🙈 收起]
+    if (interaction.isButton() && interaction.customId.startsWith(LIVE_WATCH_PREFIX)) {
+      const rest = interaction.customId.slice(LIVE_WATCH_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const mode = sep >= 0 ? rest.slice(0, sep) : 'on';
+      const memberId = sep >= 0 ? rest.slice(sep + 1) : rest;
+      try {
+        await interaction.deferUpdate();
+        const res = await this.#handlers.onToggleLiveWatch?.({
+          memberId,
+          expand: mode === 'on',
+        });
+        if (res && !res.ok && res.notice) {
+          await interaction
+            .followUp({ content: res.notice, flags: MessageFlags.Ephemeral })
+            .catch(() => {});
+        }
+      } catch (err) {
+        log.warn('切换实况卡片过程展开失败', String(err));
       }
       return;
     }

@@ -915,21 +915,42 @@ describe('Discord Format', () => {
       assert.ok(serialized.includes('cd:scope:s:m_g'), `expected solo button for ${JSON.stringify(msg)}`);
     }
 
-    // 实况进展卡有排队消息时，自动在第二行挂 [📨 输进终端 #1] 与 [⚡ Alt+M 立即发 #1]
+    // 实况进展卡有排队消息时，自动在第二行挂 [📥 输进终端 #1] 与 [⚡ Alt+M 立即发 #1]
+    // 同时支持 watchToggle='expand'/'collapse'（且最多 5 个按钮不超 Discord 上限）
     const liveWithQueue = resolveOutboundComponents(grpMember, {
       style: 'tool',
       text: '实时进展',
       quickActions: 'live_controls',
       queuedCount: 1,
+      watchToggle: 'expand',
     });
     assert.equal(liveWithQueue?.length, 2);
-    assert.ok(JSON.stringify(liveWithQueue![0]!.toJSON()).includes('cd:scope:s:m_g'));
+    const liveRow1Json = liveWithQueue![0]!.toJSON() as { components?: unknown[] };
+    assert.ok((liveRow1Json.components?.length ?? 0) <= 5);
+    const liveRow1 = JSON.stringify(liveRow1Json);
+    assert.ok(liveRow1.includes('cd:scope:s:m_g'));
+    assert.ok(liveRow1.includes('cd:live:watch:on:m_g'));
+    assert.ok(liveRow1.includes('看过程'));
+    assert.ok(liveRow1.includes('✋') && liveRow1.includes('🎛️'));
+    assert.ok(!liveRow1.includes('⏹️') && !liveRow1.includes('🎮'));
+
+    const liveExpanded = resolveOutboundComponents(grpMember, {
+      style: 'tool',
+      text: '实时进展（展开）',
+      quickActions: 'live_controls',
+      queuedCount: 0,
+      watchToggle: 'collapse',
+    });
+    const liveExpandedRow1 = JSON.stringify(liveExpanded![0]!.toJSON());
+    assert.ok(liveExpandedRow1.includes('cd:live:watch:off:m_g'));
+    assert.ok(liveExpandedRow1.includes('收起'));
+
     const liveRow2 = JSON.stringify(liveWithQueue![1]!.toJSON());
     assert.ok(liveRow2.includes('cd:live:qact:send_enter:m_g'));
     assert.ok(liveRow2.includes('cd:live:qact:send_now:m_g'));
     assert.ok(liveRow2.includes('Alt+M 立即发 #1'));
 
-    // Claude 实况进展卡有排队消息时，第二行挂 [⚡ 立即插队发 #1] 与 [⏹️ 打断并重发 #1]
+    // Claude 实况进展卡有排队消息时，第二行挂 [⚡ 立即插队发 #1] 与 [✂️ 打断并重发 #1]
     const claudeGrpMember = { ...grpMember, id: 'm_c_g', providerId: 'claude', displayName: 'Claude Code' };
     const claudeLiveWithQueue = resolveOutboundComponents(claudeGrpMember, {
       style: 'tool',
@@ -943,7 +964,9 @@ describe('Discord Format', () => {
     assert.ok(claudeRow2.includes('立即插队发 #1'));
     assert.ok(claudeRow2.includes('cd:live:qact:send_interrupt:m_c_g'));
     assert.ok(claudeRow2.includes('打断并重发 #1'));
+    assert.ok(claudeRow2.includes('✂️'));
     assert.ok(!claudeRow2.includes('cd:live:qact:send_enter:'));
+    assert.ok(!claudeRow2.includes('⏹️'));
 
     const liveNoQueue = resolveOutboundComponents(grpMember, {
       style: 'tool',

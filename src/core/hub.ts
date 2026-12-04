@@ -1328,6 +1328,7 @@ export class CarbonDonHub {
       getMemberKeysView: (target) => this.getMemberKeysView(target),
       getMemberQueueView: (memberId) => this.getMemberQueueView(memberId),
       onQueueAction: (args) => this.handleQueueAction(args),
+      onToggleLiveWatch: (args) => this.toggleLiveWatch(args),
       getCollabTrustSnapshot: () => this.getCollabTrustSnapshot(),
       getCollabRoomBinding: () => this.collabTrust.getRoom(),
       onCollabBind: (args) => this.bindCollabChannel(args),
@@ -3060,15 +3061,57 @@ export class CarbonDonHub {
     }
   }
 
+  async toggleLiveWatch(args: {
+    memberId: string;
+    expand: boolean;
+  }): Promise<{ ok: boolean; notice?: string }> {
+    const member = this.registry.findByTarget(args.memberId);
+    if (!member) {
+      return { ok: false, notice: '这位小弟已经退场了。' };
+    }
+    const queue = this.#pendingQueue.get(member.id);
+    if (queue) {
+      for (const pending of queue) {
+        if (pending.stage !== 'queued') pending.watching = args.expand;
+      }
+    }
+    log.info(args.expand ? '老大点击展开本轮实时过程' : '老大点击收起本轮实时过程', {
+      alias: member.alias,
+      memberId: member.id,
+    });
+    if (args.expand) {
+      this.liveProgress.setWatching(member.id, true);
+      if (member.nodeId) {
+        this.#syncNodeMembers(member.nodeId);
+        this.#cluster?.sendFrame(member.nodeId, { type: 'kick_watcher' });
+      } else {
+        this.watcher.kick();
+      }
+    } else {
+      const collapsed =
+        member.notifyMode === 'reply' ? this.liveProgress.collapseToCompact(member.id) : undefined;
+      if (!collapsed) {
+        this.liveProgress.setWatching(member.id, false);
+      }
+      if (member.nodeId) {
+        this.#syncNodeMembers(member.nodeId);
+      }
+    }
+    await this.liveProgress.flush(member, this.#liveIo(), { force: true });
+    return { ok: true };
+  }
+
   async handleReaction(ev: InboundReaction): Promise<void> {
     if (!this.#cfg.allowedUsers.includes(ev.userId)) return;
     if (ev.emoji !== '👀') return;
 
+    let matchedPending = false;
     let matchedLocal = false;
     const matchedRemoteNodes = new Set<string>();
     for (const [memberId, queue] of this.#pendingQueue.entries()) {
       for (const pending of queue) {
         if (pending.messageId !== ev.messageId) continue;
+        matchedPending = true;
         pending.watching = ev.added;
         const member = this.registry.get(memberId);
         log.info(ev.added ? '老大点 👀 开启本轮实时追看' : '老大取消 👀 关闭本轮实时追看', {
@@ -3088,6 +3131,14 @@ export class CarbonDonHub {
           }
           await this.liveProgress.flush(member, this.#liveIo(), { force: true });
         }
+      }
+    }
+
+    if (!matchedPending) {
+      const cardMemberId = this.liveProgress.findMemberIdByCardMessageId(ev.messageId);
+      if (cardMemberId) {
+        await this.toggleLiveWatch({ memberId: cardMemberId, expand: ev.added });
+        return;
       }
     }
 

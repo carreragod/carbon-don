@@ -77,6 +77,7 @@ export const KEYS_MODEL_PREFIX = 'cd:keys:model:';
 export const KEYS_EFFORT_PREFIX = 'cd:keys:effort:';
 export const LIVE_ESC_PREFIX = 'cd:live:esc:';
 export const LIVE_KEYS_PREFIX = 'cd:live:keys:';
+export const LIVE_WATCH_PREFIX = 'cd:live:watch:';
 export const LIVE_QUEUE_PREFIX = 'cd:live:queue:';
 export const LIVE_QACT_PREFIX = 'cd:live:qact:';
 export const QUEUE_ACT_PREFIX = 'cd:q:';
@@ -824,7 +825,7 @@ export function buildTmuxScreenPanel(
     new ButtonBuilder()
       .setCustomId(`${TMUX_SCREEN_CTRLC_PREFIX}${paneRef}`)
       .setLabel('Ctrl+C')
-      .setEmoji('⏹️')
+      .setEmoji('✋')
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
       .setCustomId(PEEK_CLOSE_ID)
@@ -1983,19 +1984,37 @@ export function buildLiveControlsRow(
   memberId: string,
   queuedCount = 0,
   showSoloBtn = false,
+  watchToggle?: 'expand' | 'collapse',
 ): ActionRowBuilder<ButtonBuilder> {
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${LIVE_ESC_PREFIX}${memberId}`)
       .setLabel('Esc 中断')
-      .setEmoji('⏹️')
+      .setEmoji('✋')
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
       .setCustomId(`${LIVE_KEYS_PREFIX}${memberId}`)
       .setLabel('遥控')
-      .setEmoji('🎮')
+      .setEmoji('🎛️')
       .setStyle(ButtonStyle.Secondary),
   );
+  if (watchToggle === 'expand') {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${LIVE_WATCH_PREFIX}on:${memberId}`)
+        .setLabel('看过程')
+        .setEmoji('👀')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  } else if (watchToggle === 'collapse') {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${LIVE_WATCH_PREFIX}off:${memberId}`)
+        .setLabel('收起')
+        .setEmoji('🙈')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
   if (queuedCount > 0) {
     row.addComponents(
       new ButtonBuilder()
@@ -2050,7 +2069,7 @@ export function buildLiveQueueQuickRow(
       new ButtonBuilder()
         .setCustomId(`${LIVE_QACT_PREFIX}send_enter:${memberId}`)
         .setLabel('输进终端 #1')
-        .setEmoji('📨')
+        .setEmoji('📥')
         .setStyle(ButtonStyle.Secondary),
       new ButtonBuilder()
         .setCustomId(`${LIVE_QACT_PREFIX}send_now:${memberId}`)
@@ -2068,7 +2087,7 @@ export function buildLiveQueueQuickRow(
     new ButtonBuilder()
       .setCustomId(`${LIVE_QACT_PREFIX}send_interrupt:${memberId}`)
       .setLabel('打断并重发 #1')
-      .setEmoji('⏹️')
+      .setEmoji('✂️')
       .setStyle(ButtonStyle.Danger),
   );
 }
@@ -2138,7 +2157,7 @@ export function buildQueuePanel(
         new ButtonBuilder()
           .setCustomId(`${QUEUE_ACT_PREFIX}send_enter:${member.id}:${first.id}`)
           .setLabel('输进终端 #1')
-          .setEmoji('📨')
+          .setEmoji('📥')
           .setStyle(ButtonStyle.Secondary),
         new ButtonBuilder()
           .setCustomId(`${QUEUE_ACT_PREFIX}send_now:${member.id}:${first.id}`)
@@ -2159,7 +2178,7 @@ export function buildQueuePanel(
           new ButtonBuilder()
             .setCustomId(`${QUEUE_ACT_PREFIX}send_interrupt:${member.id}:${first.id}`)
             .setLabel('打断并重发 #1')
-            .setEmoji('⏹️')
+            .setEmoji('✂️')
             .setStyle(ButtonStyle.Danger),
         );
       }

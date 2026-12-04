@@ -122,10 +122,11 @@ export function renderLiveCard(
       title,
       accentColor: memberColor,
       text: body,
-      footer: `⏳ 仅答复模式 · 已用 ${elapsed} · 点 👀 可展开完整过程`,
+      footer: `⏳ 仅答复模式 · 已用 ${elapsed} · 点下方「👀 看过程」展开完整步骤`,
       replyTo: state.prompt,
       quickActions: 'live_controls',
       queuedCount,
+      watchToggle: 'expand',
     };
   }
 
@@ -174,7 +175,7 @@ export function renderLiveCard(
     body = `${body}${queueBlock}`;
   }
 
-  const toggleHint = state.viaReaction ? '取消 👀 停止跟踪' : '/mode 可切为仅答复';
+  const toggleHint = state.viaReaction ? '点「🙈 收起」恢复精简' : '/mode 可切为仅答复';
 
   let title: string;
   let accentColor: number;
@@ -218,6 +219,7 @@ export function renderLiveCard(
     replyTo: state.prompt,
     quickActions: isRunningPhase ? 'live_controls' : queuedCount > 0 ? 'queue_only' : 'clear',
     queuedCount,
+    ...(isRunningPhase && state.viaReaction ? { watchToggle: 'collapse' as const } : {}),
   };
 }
 
@@ -250,6 +252,26 @@ export class LiveProgressTracker {
 
   hasActiveCard(memberId: string): boolean {
     return Boolean(this.#turns.get(memberId)?.cardMessageId);
+  }
+
+  findMemberIdByCardMessageId(messageId: string): string | undefined {
+    for (const [memberId, state] of this.#turns.entries()) {
+      if (state.cardMessageId === messageId) return memberId;
+    }
+    return undefined;
+  }
+
+  collapseToCompact(memberId: string): LiveTurnState | undefined {
+    this.#clearHeartbeatTimer(memberId);
+    const state = this.#turns.get(memberId);
+    if (!state || (state.phase !== 'thinking' && state.phase !== 'running_tool')) {
+      return undefined;
+    }
+    state.compact = true;
+    state.active = true;
+    state.viaReaction = false;
+    state.dirty = true;
+    return state;
   }
 
   isRunning(memberId: string, now = Date.now()): boolean {

@@ -176,7 +176,7 @@ export function resolveOutboundComponents(
   const queued = msg.queuedCount ?? 0;
   if (msg.quickActions === 'live_controls') {
     const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [
-      buildLiveControlsRow(member.id, queued, isGroup),
+      buildLiveControlsRow(member.id, queued, isGroup, msg.watchToggle),
     ];
     if (queued > 0) rows.push(buildLiveQueueQuickRow(member.id, member.providerId));
     return rows;
@@ -402,10 +402,10 @@ export async function editViaWebhook(
           components:
             queued > 0
               ? [
-                  buildLiveControlsRow(member.id, queued, isGroup),
+                  buildLiveControlsRow(member.id, queued, isGroup, msg.watchToggle),
                   buildLiveQueueQuickRow(member.id, member.providerId),
                 ]
-              : [buildLiveControlsRow(member.id, 0, isGroup)],
+              : [buildLiveControlsRow(member.id, 0, isGroup, msg.watchToggle)],
           withComponents: true,
         }
       : msg.quickActions === 'queue_only' && queued > 0

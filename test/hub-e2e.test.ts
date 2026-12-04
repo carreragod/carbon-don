@@ -287,6 +287,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.equal(liveCard.msg.style, 'tool');
       assert.equal(liveCard.msg.accentColor, m.roleColor);
       assert.equal(liveCard.msg.quickActions, 'live_controls');
+      assert.equal(liveCard.msg.watchToggle, 'expand');
       assert.match(liveCard.msg.title ?? '', /已收到，思考中/);
 
       // 先写盘一步思考 + 工具调用（此时老大还没点 👀，精简卡原地更新为「执行工具中」，但不泄露完整思考/工具详情）
@@ -331,6 +332,28 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.match(expandedEdit.msg.title ?? '', /实时进展 · 执行工具中/);
       assert.match(expandedEdit.msg.text ?? '', /Inspecting package\.json/);
       assert.match(expandedEdit.msg.text ?? '', /⏳ `read_file/);
+
+      // 也支持直接点击卡片上的 [👀 看过程] / [🙈 收起] 按钮原地切换（不依赖 Discord 原消息，终端触发的轮次也能展开！）
+      const collapseBtnRes = await hub.toggleLiveWatch({ memberId: m.id, expand: false });
+      assert.equal(collapseBtnRes.ok, true);
+      const collapsedEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(collapsedEdit.messageId, liveCard.messageId);
+      assert.equal(collapsedEdit.msg.watchToggle, 'expand');
+      assert.match(collapsedEdit.msg.title ?? '', /执行工具中/);
+
+      // 或者直接对实况卡片本身点 👀 反应，同样能展开完整过程！
+      await hub.handleReaction({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: liveCard.messageId,
+        emoji: '👀',
+        added: true,
+      });
+      const cardReactEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(cardReactEdit.messageId, liveCard.messageId);
+      assert.equal(cardReactEdit.msg.watchToggle, 'collapse');
+      assert.match(cardReactEdit.msg.title ?? '', /实时进展 · 执行工具中/);
+      assert.match(cardReactEdit.msg.text ?? '', /Inspecting package\.json/);
 
       // 正在执行中尝试切思考强度 → 命中运行中防误触保护，不注入命令
       const busySwitch = await hub.switchMemberEffort('%99', 'medium');
