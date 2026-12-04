@@ -119,7 +119,7 @@ export const DM_CFG_PREFIX = 'cd:dm:cfg:';
 
 function formatScopeLabel(scope?: MemberScope): string {
   if (scope === 'solo') return '单聊';
-  if (scope === 'collab') return '协作群';
+  if (scope === 'collab') return '议事厅';
   return '群聊';
 }
 
@@ -213,7 +213,12 @@ function formatAgentsFilterToken(node: string, session: string): string {
  */
 export function buildAgentsPanel(
   panes: DiscoveredPane[],
-  opts: { filter?: string; page?: number; providerIcons?: ProviderIconMap } = {},
+  opts: {
+    filter?: string;
+    page?: number;
+    providerIcons?: ProviderIconMap;
+    collabEnabled?: boolean;
+  } = {},
 ): {
   components: ContainerBuilder[];
   flags: MessageFlags.IsComponentsV2;
@@ -288,10 +293,11 @@ export function buildAgentsPanel(
     return true;
   });
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / AGENTS_PAGE_SIZE));
+  const pageSize = opts.collabEnabled ? 3 : AGENTS_PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const page = Math.max(1, Math.min(totalPages, opts.page ?? 1));
-  const start = (page - 1) * AGENTS_PAGE_SIZE;
-  const slice = filtered.slice(start, start + AGENTS_PAGE_SIZE);
+  const start = (page - 1) * pageSize;
+  const slice = filtered.slice(start, start + pageSize);
 
   const container = new ContainerBuilder().setAccentColor(0x5865f2);
 
@@ -458,21 +464,47 @@ export function buildAgentsPanel(
       );
 
       if (p.alreadyJoined && p.memberId) {
-        const toSolo = p.memberScope !== 'solo';
-        btnRow.addComponents(
-          new ButtonBuilder()
-            .setCustomId(
-              `${AGENTS_ROW_SCOPE_PREFIX}${toSolo ? 's' : 'g'}:${p.memberId}:${page}:${filterToken}`,
-            )
-            .setLabel(toSolo ? '转单聊' : '转群聊')
-            .setEmoji(toSolo ? '💬' : '👥')
-            .setStyle(toSolo ? ButtonStyle.Primary : ButtonStyle.Secondary),
-          new ButtonBuilder()
-            .setCustomId(`${AGENTS_ROW_LEAVE_PREFIX}${p.memberId}:${page}:${filterToken}`)
-            .setLabel('退下')
-            .setEmoji('🚪')
-            .setStyle(ButtonStyle.Danger),
-        );
+        if (p.memberScope === 'collab') {
+          btnRow.addComponents(
+            new ButtonBuilder()
+              .setCustomId(`${AGENTS_ROW_SCOPE_PREFIX}g:${p.memberId}:${page}:${filterToken}`)
+              .setLabel('退回事务所')
+              .setEmoji('🏠')
+              .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+              .setCustomId(`${AGENTS_ROW_LEAVE_PREFIX}${p.memberId}:${page}:${filterToken}`)
+              .setLabel('退出群聊')
+              .setEmoji('🚪')
+              .setStyle(ButtonStyle.Danger),
+          );
+        } else {
+          const toSolo = p.memberScope !== 'solo';
+          btnRow.addComponents(
+            new ButtonBuilder()
+              .setCustomId(
+                `${AGENTS_ROW_SCOPE_PREFIX}${toSolo ? 's' : 'g'}:${p.memberId}:${page}:${filterToken}`,
+              )
+              .setLabel(toSolo ? '转单聊' : '转群聊')
+              .setEmoji(toSolo ? '💬' : '👥')
+              .setStyle(toSolo ? ButtonStyle.Primary : ButtonStyle.Secondary),
+          );
+          if (opts.collabEnabled) {
+            btnRow.addComponents(
+              new ButtonBuilder()
+                .setCustomId(`${AGENTS_ROW_SCOPE_PREFIX}c:${p.memberId}:${page}:${filterToken}`)
+                .setLabel('进议事厅')
+                .setEmoji('🏛️')
+                .setStyle(ButtonStyle.Secondary),
+            );
+          }
+          btnRow.addComponents(
+            new ButtonBuilder()
+              .setCustomId(`${AGENTS_ROW_LEAVE_PREFIX}${p.memberId}:${page}:${filterToken}`)
+              .setLabel('退下')
+              .setEmoji('🚪')
+              .setStyle(ButtonStyle.Danger),
+          );
+        }
       } else {
         btnRow.addComponents(
           new ButtonBuilder()
@@ -484,6 +516,14 @@ export function buildAgentsPanel(
             .setLabel('+ 单聊')
             .setStyle(ButtonStyle.Secondary),
         );
+        if (opts.collabEnabled) {
+          btnRow.addComponents(
+            new ButtonBuilder()
+              .setCustomId(`${AGENTS_ROW_JOIN_PREFIX}collab:${paneRef}`)
+              .setLabel('+ 议事厅')
+              .setStyle(ButtonStyle.Secondary),
+          );
+        }
       }
 
       container.addActionRowComponents(btnRow);
@@ -1041,6 +1081,7 @@ export function buildPeekPanel(
     page?: number;
     allPanes?: DiscoveredPane[];
     providerIcons?: ProviderIconMap;
+    collabEnabled?: boolean;
   } = {},
 ): {
   embeds: EmbedBuilder[];
@@ -1049,7 +1090,7 @@ export function buildPeekPanel(
   const { pane, recentTurns, screenTail } = preview;
   const view = opts.view ?? 'turns';
   const statusLine = pane.alreadyJoined
-    ? `🟢 已在作战室：**${pane.memberAlias}**（${pane.memberScope === 'solo' ? '单聊' : '群聊'}）`
+    ? `🟢 已在作战室：**${pane.memberAlias}**（${formatScopeLabel(pane.memberScope)}）`
     : '⚪ 尚未加入作战室';
 
   const totalTurns = recentTurns.length;
@@ -1164,8 +1205,9 @@ export function buildPeekPanel(
     );
   }
 
-  // Row 2：动作栏（拉入主群 / 开单聊 / 退下 / 切视图）
+  // Row 2：动作栏（拉入主群 / 开单聊 / 进议事厅 / 退下 / 切视图）
   const actionRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+  let collabBtn: ButtonBuilder | undefined;
   if (!pane.alreadyJoined) {
     actionRow.addComponents(
       new ButtonBuilder()
@@ -1179,20 +1221,49 @@ export function buildPeekPanel(
         .setEmoji('💬')
         .setStyle(ButtonStyle.Success),
     );
+    if (opts.collabEnabled) {
+      collabBtn = new ButtonBuilder()
+        .setCustomId(`${PEEK_JOIN_PREFIX}collab:${paneRef}`)
+        .setLabel('进议事厅')
+        .setEmoji('🏛️')
+        .setStyle(ButtonStyle.Secondary);
+    }
   } else if (pane.memberId) {
-    const toSolo = pane.memberScope !== 'solo';
-    actionRow.addComponents(
-      new ButtonBuilder()
-        .setCustomId(`${PEEK_SCOPE_PREFIX}${toSolo ? 's' : 'g'}:${pane.memberId}:${paneRef}`)
-        .setLabel(toSolo ? '转单聊' : '转群聊')
-        .setEmoji(toSolo ? '💬' : '👥')
-        .setStyle(ButtonStyle.Primary),
-      new ButtonBuilder()
-        .setCustomId(`${DISMISS_BTN_PREFIX}${pane.memberId}`)
-        .setLabel(`让 ${pane.memberAlias} 退下`)
-        .setEmoji('🚪')
-        .setStyle(ButtonStyle.Danger),
-    );
+    if (pane.memberScope === 'collab') {
+      actionRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${PEEK_SCOPE_PREFIX}g:${pane.memberId}:${paneRef}`)
+          .setLabel('退回事务所')
+          .setEmoji('🏠')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`${DISMISS_BTN_PREFIX}${pane.memberId}`)
+          .setLabel('退出群聊')
+          .setEmoji('🚪')
+          .setStyle(ButtonStyle.Danger),
+      );
+    } else {
+      const toSolo = pane.memberScope !== 'solo';
+      actionRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${PEEK_SCOPE_PREFIX}${toSolo ? 's' : 'g'}:${pane.memberId}:${paneRef}`)
+          .setLabel(toSolo ? '转单聊' : '转群聊')
+          .setEmoji(toSolo ? '💬' : '👥')
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`${DISMISS_BTN_PREFIX}${pane.memberId}`)
+          .setLabel(`让 ${pane.memberAlias} 退下`)
+          .setEmoji('🚪')
+          .setStyle(ButtonStyle.Danger),
+      );
+      if (opts.collabEnabled) {
+        collabBtn = new ButtonBuilder()
+          .setCustomId(`${PEEK_SCOPE_PREFIX}c:${pane.memberId}:${paneRef}`)
+          .setLabel('进议事厅')
+          .setEmoji('🏛️')
+          .setStyle(ButtonStyle.Secondary);
+      }
+    }
   }
 
   if (hasTurns) {
@@ -1223,7 +1294,17 @@ export function buildPeekPanel(
       .setStyle(ButtonStyle.Secondary),
   );
 
+  if (collabBtn && actionRow.components.length < 5) {
+    actionRow.addComponents(collabBtn);
+    collabBtn = undefined;
+  }
+
   components.push(actionRow);
+  if (collabBtn) {
+    components.push(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(collabBtn),
+    );
+  }
 
   // Row 3：快速切换看另一个 Agent，原地覆盖当前卡片，不产生多余消息
   if (opts.allPanes?.length) {
@@ -1311,10 +1392,10 @@ export function formatSwitchScopeResult(res: SwitchScopeResult): string {
   if (m.scope === 'collab') {
     const ch = m.collabChannelId ?? res.collabChannelId;
     const roleHint = m.roleId ? `（<@&${m.roleId}>）` : '';
-    return `🤝 **${m.alias}** 已派驻至共享协作群${ch ? ` <#${ch}>` : ''}${roleHint}（切入前的私人历史不会同步过去）。`;
+    return `🏛️ **${m.alias}** 已进入议事厅${ch ? ` <#${ch}>` : ''}${roleHint}（切入前的私人历史不会同步过去）。`;
   }
   const roleHint = m.roleId ? `（<@&${m.roleId}>）` : '';
-  return `👥 **${m.alias}** 已转回主群${res.mainChannelId ? ` <#${res.mainChannelId}>` : ''}${roleHint}。`;
+  return `🏠 **${m.alias}** 已退回主群${res.mainChannelId ? ` <#${res.mainChannelId}>` : ''}${roleHint}。`;
 }
 
 export function buildDismissRow(
@@ -1325,12 +1406,12 @@ export function buildDismissRow(
     return new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${member.id}`)
-        .setLabel('撤回主群')
+        .setLabel('退回事务所')
         .setEmoji('🏠')
         .setStyle(ButtonStyle.Primary),
       new ButtonBuilder()
         .setCustomId(`${DISMISS_BTN_PREFIX}${member.id}`)
-        .setLabel(`让 ${member.alias} 退下`)
+        .setLabel('退出群聊')
         .setEmoji('🚪')
         .setStyle(ButtonStyle.Secondary),
     );
@@ -1343,12 +1424,12 @@ export function buildDismissRow(
       .setEmoji(toSolo ? '💬' : '👥')
       .setStyle(ButtonStyle.Primary),
   );
-  if (member.scope === 'group' && opts?.collabEnabled) {
+  if (opts?.collabEnabled) {
     row.addComponents(
       new ButtonBuilder()
         .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${member.id}`)
-        .setLabel('派入协作群')
-        .setEmoji('🤝')
+        .setLabel('进议事厅')
+        .setEmoji('🏛️')
         .setStyle(ButtonStyle.Secondary),
     );
   }
@@ -2036,12 +2117,50 @@ export function buildQuestionPromptView(
   return { embeds: [embed], components };
 }
 
-export function buildGroupToSoloRow(memberId: string): ActionRowBuilder<ButtonBuilder> {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+export function buildGroupToSoloRow(
+  memberId: string,
+  collabEnabled = false,
+): ActionRowBuilder<ButtonBuilder> {
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}s:${memberId}`)
       .setLabel('转单聊')
       .setEmoji('💬')
+      .setStyle(ButtonStyle.Secondary),
+  );
+  if (collabEnabled) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${memberId}`)
+        .setLabel('进议事厅')
+        .setEmoji('🏛️')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+  return row;
+}
+
+export function buildSoloToCollabRow(memberId: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${memberId}`)
+      .setLabel('进议事厅')
+      .setEmoji('🏛️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+}
+
+export function buildCollabQuickRow(memberId: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${memberId}`)
+      .setLabel('退回事务所')
+      .setEmoji('🏠')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`${DISMISS_BTN_PREFIX}${memberId}`)
+      .setLabel('退出群聊')
+      .setEmoji('🚪')
       .setStyle(ButtonStyle.Secondary),
   );
 }
@@ -2049,9 +2168,10 @@ export function buildGroupToSoloRow(memberId: string): ActionRowBuilder<ButtonBu
 export function buildLiveControlsRow(
   memberId: string,
   queuedCount = 0,
-  showSoloBtn = false,
+  scopeAction?: boolean | 'solo' | 'collab' | 'group',
   watchToggle?: 'expand' | 'collapse',
 ): ActionRowBuilder<ButtonBuilder> {
+  const action = scopeAction === true ? 'solo' : scopeAction || undefined;
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${LIVE_ESC_PREFIX}${memberId}`)
@@ -2090,12 +2210,28 @@ export function buildLiveControlsRow(
         .setStyle(ButtonStyle.Primary),
     );
   }
-  if (showSoloBtn) {
+  if (action === 'solo') {
     row.addComponents(
       new ButtonBuilder()
         .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}s:${memberId}`)
         .setLabel('转单聊')
         .setEmoji('💬')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  } else if (action === 'collab') {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${memberId}`)
+        .setLabel('进议事厅')
+        .setEmoji('🏛️')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  } else if (action === 'group') {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${memberId}`)
+        .setLabel('退回事务所')
+        .setEmoji('🏠')
         .setStyle(ButtonStyle.Secondary),
     );
   }
@@ -2105,8 +2241,10 @@ export function buildLiveControlsRow(
 export function buildLiveQueueOnlyRow(
   memberId: string,
   queuedCount: number,
-  showSoloBtn = false,
+  scopeAction?: boolean | 'solo' | 'collab' | 'group',
+  collabEnabled = false,
 ): ActionRowBuilder<ButtonBuilder> {
+  const action = scopeAction === true ? 'solo' : scopeAction || undefined;
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${LIVE_QUEUE_PREFIX}${memberId}`)
@@ -2114,12 +2252,42 @@ export function buildLiveQueueOnlyRow(
       .setEmoji('📋')
       .setStyle(ButtonStyle.Primary),
   );
-  if (showSoloBtn) {
+  if (action === 'solo') {
     row.addComponents(
       new ButtonBuilder()
         .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}s:${memberId}`)
         .setLabel('转单聊')
         .setEmoji('💬')
+        .setStyle(ButtonStyle.Secondary),
+    );
+    if (collabEnabled) {
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${memberId}`)
+          .setLabel('进议事厅')
+          .setEmoji('🏛️')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
+  } else if (action === 'collab') {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${memberId}`)
+        .setLabel('进议事厅')
+        .setEmoji('🏛️')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  } else if (action === 'group') {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${memberId}`)
+        .setLabel('退回事务所')
+        .setEmoji('🏠')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`${DISMISS_BTN_PREFIX}${memberId}`)
+        .setLabel('退出群聊')
+        .setEmoji('🚪')
         .setStyle(ButtonStyle.Secondary),
     );
   }
@@ -3354,7 +3522,10 @@ export async function handleSlashCommand(
   switch (interaction.commandName) {
     case 'agents': {
       const panes = await handlers.listDiscoverablePanes();
-      const panel = buildAgentsPanel(panes, { providerIcons: extras?.providerIcons });
+      const panel = buildAgentsPanel(panes, {
+        providerIcons: extras?.providerIcons,
+        collabEnabled: extras?.collabEnabled,
+      });
       const sent = await interaction.editReply(panel);
       extras?.onPanelSent?.(sent.id, true);
       return;
@@ -3520,9 +3691,14 @@ export async function handleSlashCommand(
             row.addComponents(
               new ButtonBuilder()
                 .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${m.id}`)
-                .setLabel(`撤回主群: ${m.alias}`.slice(0, 80))
+                .setLabel(`退回事务所: ${m.alias}`.slice(0, 80))
                 .setEmoji('🏠')
                 .setStyle(ButtonStyle.Primary),
+              new ButtonBuilder()
+                .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
+                .setLabel(`退出群聊: ${m.alias}`.slice(0, 80))
+                .setEmoji('🚪')
+                .setStyle(ButtonStyle.Secondary),
             );
           } else {
             const toSolo = m.scope !== 'solo';
@@ -3534,18 +3710,16 @@ export async function handleSlashCommand(
                 .setStyle(ButtonStyle.Primary),
               new ButtonBuilder()
                 .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${m.id}`)
-                .setLabel(`派协作群: ${m.alias}`.slice(0, 80))
-                .setEmoji('🤝')
+                .setLabel(`进议事厅: ${m.alias}`.slice(0, 80))
+                .setEmoji('🏛️')
+                .setStyle(ButtonStyle.Secondary),
+              new ButtonBuilder()
+                .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
+                .setLabel(`退下: ${m.alias}`.slice(0, 80))
+                .setEmoji('🚪')
                 .setStyle(ButtonStyle.Secondary),
             );
           }
-          row.addComponents(
-            new ButtonBuilder()
-              .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
-              .setLabel(`退下: ${m.alias}`.slice(0, 80))
-              .setEmoji('🚪')
-              .setStyle(ButtonStyle.Secondary),
-          );
           rows.push(row);
         }
       } else if (members.length <= 8) {
@@ -3556,12 +3730,12 @@ export async function handleSlashCommand(
             row.addComponents(
               new ButtonBuilder()
                 .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}${toSolo ? 's' : 'g'}:${m.id}`)
-                .setLabel(`${toSolo ? '转单聊' : m.scope === 'collab' ? '撤回主群' : '转群聊'}: ${m.alias}`.slice(0, 80))
+                .setLabel(`${toSolo ? '转单聊' : m.scope === 'collab' ? '退回事务所' : '转群聊'}: ${m.alias}`.slice(0, 80))
                 .setEmoji(toSolo ? '💬' : m.scope === 'collab' ? '🏠' : '👥')
                 .setStyle(ButtonStyle.Primary),
               new ButtonBuilder()
                 .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
-                .setLabel(`退下: ${m.alias}`.slice(0, 80))
+                .setLabel(`${m.scope === 'collab' ? '退出群聊' : '退下'}: ${m.alias}`.slice(0, 80))
                 .setEmoji('🚪')
                 .setStyle(ButtonStyle.Secondary),
             );
@@ -3850,12 +4024,40 @@ export async function handleSlashCommand(
           await interaction.editReply('❌ 当前版本未启用房间切换能力。');
           return;
         }
+        const roomSolo = handlers
+          .listActiveMembers()
+          .find(
+            (m) =>
+              m.scope === 'solo' &&
+              m.threadId === interaction.channelId &&
+              (m.id === target ||
+                m.paneId === target ||
+                m.alias.toLowerCase() === target.toLowerCase()),
+          );
+        let repliedBeforeRetire = false;
         const res = await handlers.onSwitchScopeCommand({
           target,
           targetScope: 'collab',
           channelId: interaction.channelId,
+          retireDelayMs: roomSolo?.soloRoomKind === 'channel' ? 800 : 0,
+          beforeRetireOld: roomSolo
+            ? async (nextMember) => {
+                repliedBeforeRetire = true;
+                const ch = nextMember.collabChannelId ?? extras?.collabChannelId;
+                const chHint = ch ? ` <#${ch}>` : '';
+                await interaction
+                  .editReply(
+                    roomSolo.soloRoomKind === 'channel'
+                      ? `🏛️ **${nextMember.alias}** 已进入议事厅${chHint}，本单聊频道即将清理…`
+                      : `🏛️ **${nextMember.alias}** 已进入议事厅${chHint}（本子区即将归档）。`,
+                  )
+                  .catch(() => {});
+              }
+            : undefined,
         });
-        await interaction.editReply(formatSwitchScopeResult(res)).catch(() => {});
+        if (!repliedBeforeRetire) {
+          await interaction.editReply(formatSwitchScopeResult(res)).catch(() => {});
+        }
         return;
       }
       if (sub === 'back') {
@@ -3907,15 +4109,30 @@ export async function handleSlashCommand(
               )
               .join('、')
           : '暂无（可在 `/collab trust` 点选或首次确认卡一键加入）';
-        await interaction.editReply(
-          [
+        const statusRows = snap.collabMembers.slice(0, 4).map((m) =>
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${m.id}`)
+              .setLabel(`退回事务所: ${m.alias}`.slice(0, 80))
+              .setEmoji('🏠')
+              .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+              .setCustomId(`${DISMISS_BTN_PREFIX}${m.id}`)
+              .setLabel(`退出群聊: ${m.alias}`.slice(0, 80))
+              .setEmoji('🚪')
+              .setStyle(ButtonStyle.Secondary),
+          ),
+        );
+        await interaction.editReply({
+          content: [
             `🤝 **共享协作群状态**`,
             `• 频道：<#${snap.collabChannelId}>`,
             `• 我方派驻小弟：${membersDesc}`,
             `• 已信任来源：${trustedDesc}`,
             `• 自动互通熔断：${hopDesc} · 未信任来源：${snap.policy.unknownPolicy === 'confirm' ? '弹确认卡' : '静默忽略'} · 待确认：${snap.pendingConfirmCount}`,
           ].join('\n'),
-        );
+          ...(statusRows.length ? { components: statusRows } : {}),
+        });
         return;
       }
       return;

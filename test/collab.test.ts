@@ -755,11 +755,34 @@ describe('Discord Collab UI Builders & Quote Banner', () => {
       ['collab'],
     );
 
-    // 验证入群卡按钮与跨房切换提示
-    const groupRowWithCollab = buildDismissRow(makeMember({ scope: 'group' }), { collabEnabled: true });
+    // 验证入群卡按钮与跨房切换提示（主群、单聊均带「进议事厅」，议事厅带「退回事务所」+「退出群聊」）
+    const groupRowWithCollab = buildDismissRow(makeMember({ id: 'm_g', scope: 'group' }), {
+      collabEnabled: true,
+    });
     assert.equal(groupRowWithCollab.components.length, 3);
-    const collabRow = buildDismissRow(makeMember({ scope: 'collab' }), { collabEnabled: true });
+    const groupRowJson = JSON.stringify(groupRowWithCollab.toJSON());
+    assert.ok(groupRowJson.includes('cd:scope:s:m_g'));
+    assert.ok(groupRowJson.includes('cd:scope:c:m_g'));
+    assert.ok(groupRowJson.includes('进议事厅'));
+
+    const soloRowWithCollab = buildDismissRow(makeMember({ id: 'm_s', scope: 'solo' }), {
+      collabEnabled: true,
+    });
+    assert.equal(soloRowWithCollab.components.length, 3);
+    const soloRowJson = JSON.stringify(soloRowWithCollab.toJSON());
+    assert.ok(soloRowJson.includes('cd:scope:g:m_s'));
+    assert.ok(soloRowJson.includes('cd:scope:c:m_s'));
+    assert.ok(soloRowJson.includes('cd:dismiss:m_s'));
+
+    const collabRow = buildDismissRow(makeMember({ id: 'm_c', scope: 'collab' }), {
+      collabEnabled: true,
+    });
     assert.equal(collabRow.components.length, 2);
+    const collabRowJson = JSON.stringify(collabRow.toJSON());
+    assert.ok(collabRowJson.includes('cd:scope:g:m_c'));
+    assert.ok(collabRowJson.includes('退回事务所'));
+    assert.ok(collabRowJson.includes('cd:dismiss:m_c'));
+    assert.ok(collabRowJson.includes('退出群聊'));
 
     const switchText = formatSwitchScopeResult({
       ok: true,

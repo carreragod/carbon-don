@@ -1286,13 +1286,16 @@ export class CarbonDonHub {
             }
           }
         } else if (targetScope === 'collab') {
-          const groups = this.registry.listByScope('group');
-          if (groups.length === 1) {
-            member = groups[0];
-          } else if (groups.length === 0) {
-            return { ok: false, error: '主群里目前没有可派入协作群的小弟，请指定目标小弟。' };
-          } else {
-            return { ok: false, error: '主群有多位小弟，请指定要派入协作群的小弟。' };
+          member = channelId ? this.registry.findByThread(channelId) : undefined;
+          if (!member) {
+            const groups = this.registry.listByScope('group');
+            if (groups.length === 1) {
+              member = groups[0];
+            } else if (groups.length === 0) {
+              return { ok: false, error: '主群里目前没有可派入协作群的小弟，请指定目标小弟。' };
+            } else {
+              return { ok: false, error: '主群有多位小弟，请指定要派入协作群的小弟。' };
+            }
           }
         } else {
           member = channelId ? this.registry.findByThread(channelId) : undefined;

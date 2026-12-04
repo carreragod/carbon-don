@@ -17,11 +17,13 @@ import { logger } from '../../infra/logger.ts';
 import type { Member, OutboundMessage, OutboundReplyRef, OutboundStyle } from '../types.ts';
 import type { ProviderIconMap } from './avatars.ts';
 import {
+  buildCollabQuickRow,
   buildGroupToSoloRow,
   buildLiveControlsRow,
   buildLiveQueueOnlyRow,
   buildLiveQueueQuickRow,
   buildQuestionPromptView,
+  buildSoloToCollabRow,
 } from './commands.ts';
 import {
   ATTACHMENT_THRESHOLD,
@@ -193,17 +195,29 @@ function resolveWebhookThreadId(member: Member): string | undefined {
   return undefined;
 }
 
+function resolveLiveScopeAction(
+  member: Member,
+  collabEnabled: boolean,
+): 'solo' | 'collab' | 'group' | undefined {
+  if (member.scope === 'group') return 'solo';
+  if (member.scope === 'solo' && collabEnabled) return 'collab';
+  if (member.scope === 'collab') return 'group';
+  return undefined;
+}
+
 export function resolveOutboundComponents(
   member: Member,
   msg: OutboundMessage,
   explicitComponents?: ActionRowBuilder<ButtonBuilder>[],
+  opts?: { collabEnabled?: boolean },
 ): ActionRowBuilder<MessageActionRowComponentBuilder>[] | undefined {
   if (explicitComponents) return explicitComponents;
-  const isGroup = member.scope === 'group';
+  const collabEnabled = Boolean(opts?.collabEnabled);
+  const liveScopeAction = resolveLiveScopeAction(member, collabEnabled);
   const queued = msg.queuedCount ?? 0;
   if (msg.quickActions === 'live_controls') {
     const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [
-      buildLiveControlsRow(member.id, queued, isGroup, msg.watchToggle),
+      buildLiveControlsRow(member.id, queued, liveScopeAction, msg.watchToggle),
     ];
     if (queued > 0) rows.push(buildLiveQueueQuickRow(member.id, member.providerId));
     return rows;
@@ -211,14 +225,22 @@ export function resolveOutboundComponents(
   if (msg.quickActions === 'queue_only') {
     return queued > 0
       ? [
-          buildLiveQueueOnlyRow(member.id, queued, isGroup),
+          buildLiveQueueOnlyRow(member.id, queued, liveScopeAction, collabEnabled),
           buildLiveQueueQuickRow(member.id, member.providerId),
         ]
       : undefined;
   }
   if (msg.quickActions === 'clear') return undefined;
-  if (isGroup && (msg.style ?? 'reply') !== 'system') {
-    return [buildGroupToSoloRow(member.id)];
+  if ((msg.style ?? 'reply') !== 'system') {
+    if (member.scope === 'group') {
+      return [buildGroupToSoloRow(member.id, collabEnabled)];
+    }
+    if (member.scope === 'solo' && collabEnabled) {
+      return [buildSoloToCollabRow(member.id)];
+    }
+    if (member.scope === 'collab') {
+      return [buildCollabQuickRow(member.id)];
+    }
   }
   return undefined;
 }
@@ -231,6 +253,7 @@ export async function sendViaWebhook(
   providerIcons?: ProviderIconMap,
   guildId?: string,
   ownerProfile?: WebhookOwnerProfile,
+  collabEnabled?: boolean,
 ): Promise<string[]> {
   const { username, avatarURL } = resolveWebhookIdentity(member, msg, ownerProfile);
   const threadId = resolveWebhookThreadId(member);
@@ -247,7 +270,7 @@ export async function sendViaWebhook(
     return [sent.id];
   }
 
-  const resolvedComponents = resolveOutboundComponents(member, msg, components);
+  const resolvedComponents = resolveOutboundComponents(member, msg, components, { collabEnabled });
   const withComponents = Boolean(resolvedComponents?.length);
   const mentionPayload = msg.mentionContent
     ? {
@@ -391,6 +414,7 @@ export async function editViaWebhook(
   msg: OutboundMessage,
   providerIcons?: ProviderIconMap,
   guildId?: string,
+  collabEnabled?: boolean,
 ): Promise<boolean> {
   const threadId = resolveWebhookThreadId(member);
   if (msg.questionPrompt) {
@@ -422,7 +446,8 @@ export async function editViaWebhook(
     providerIconUrl,
     guildId,
   });
-  const isGroup = member.scope === 'group';
+  const isCollabEnabled = Boolean(collabEnabled);
+  const liveScopeAction = resolveLiveScopeAction(member, isCollabEnabled);
   const queued = msg.queuedCount ?? 0;
   const quickComponents =
     msg.quickActions === 'live_controls'
@@ -430,16 +455,16 @@ export async function editViaWebhook(
           components:
             queued > 0
               ? [
-                  buildLiveControlsRow(member.id, queued, isGroup, msg.watchToggle),
+                  buildLiveControlsRow(member.id, queued, liveScopeAction, msg.watchToggle),
                   buildLiveQueueQuickRow(member.id, member.providerId),
                 ]
-              : [buildLiveControlsRow(member.id, 0, isGroup, msg.watchToggle)],
+              : [buildLiveControlsRow(member.id, 0, liveScopeAction, msg.watchToggle)],
           withComponents: true,
         }
       : msg.quickActions === 'queue_only' && queued > 0
         ? {
             components: [
-              buildLiveQueueOnlyRow(member.id, queued, isGroup),
+              buildLiveQueueOnlyRow(member.id, queued, liveScopeAction, isCollabEnabled),
               buildLiveQueueQuickRow(member.id, member.providerId),
             ],
             withComponents: true,

@@ -534,6 +534,26 @@ describe('Discord Format', () => {
         `heavy cluster (${remoteNames.length + 1} nodes) exceeded 40 components: ${walked.total}`,
       );
       assert.equal(new Set(walked.customIds).size, walked.customIds.length);
+
+      const panelCollab = buildAgentsPanel(heavy, {
+        filter: 'all',
+        page: 1,
+        collabEnabled: true,
+      });
+      const walkedCollab = countV2(panelCollab.components.map((c) => c.toJSON()));
+      assert.ok(
+        walkedCollab.total <= 40,
+        `heavy cluster with collabEnabled (${remoteNames.length + 1} nodes) exceeded 40 components: ${walkedCollab.total}`,
+      );
+      assert.equal(new Set(walkedCollab.customIds).size, walkedCollab.customIds.length);
+      for (const id of walkedCollab.customIds) {
+        assert.ok(id.length <= 100, `customId too long (${id.length}): ${id}`);
+      }
+      assert.ok(
+        JSON.stringify(panelCollab.components.map((c) => c.toJSON())).includes(
+          'cd:agents:join:collab:',
+        ),
+      );
     }
 
     const peek = buildPeekPanel(
@@ -1065,6 +1085,105 @@ describe('Discord Format', () => {
     });
     assert.ok(soloLive?.length === 1);
     assert.ok(!JSON.stringify(soloLive[0]!.toJSON()).includes('cd:scope:s:'));
+
+    // 启用议事厅（collabEnabled）后：事务所/单聊消息带「进议事厅」，议事厅消息带「退回事务所」+「退出群聊」
+    const collabMember = {
+      ...grpMember,
+      id: 'm_col',
+      scope: 'collab' as const,
+      collabChannelId: 'ch_collab',
+    };
+    const grpCollabRows = resolveOutboundComponents(grpMember, { text: '主群答复' }, undefined, {
+      collabEnabled: true,
+    });
+    assert.equal(grpCollabRows?.length, 1);
+    const grpCollabStr = JSON.stringify(grpCollabRows![0]!.toJSON());
+    assert.ok(grpCollabStr.includes('cd:scope:s:m_g'));
+    assert.ok(grpCollabStr.includes('cd:scope:c:m_g'));
+
+    const soloCollabRows = resolveOutboundComponents(soloMember, { text: '单聊答复' }, undefined, {
+      collabEnabled: true,
+    });
+    assert.equal(soloCollabRows?.length, 1);
+    const soloCollabStr = JSON.stringify(soloCollabRows![0]!.toJSON());
+    assert.ok(soloCollabStr.includes('cd:scope:c:m_s'));
+
+    const collabReplyRows = resolveOutboundComponents(
+      collabMember,
+      { text: '议事厅答复' },
+      undefined,
+      { collabEnabled: true },
+    );
+    assert.equal(collabReplyRows?.length, 1);
+    const collabReplyStr = JSON.stringify(collabReplyRows![0]!.toJSON());
+    assert.ok(collabReplyStr.includes('cd:scope:g:m_col'));
+    assert.ok(collabReplyStr.includes('cd:dismiss:m_col'));
+
+    const soloLiveCollab = resolveOutboundComponents(
+      soloMember,
+      { text: '单聊实况', quickActions: 'live_controls', queuedCount: 1, watchToggle: 'expand' },
+      undefined,
+      { collabEnabled: true },
+    );
+    assert.equal(soloLiveCollab?.length, 2);
+    const soloLiveRow1 = soloLiveCollab![0]!.toJSON() as { components?: unknown[] };
+    assert.ok((soloLiveRow1.components?.length ?? 0) <= 5);
+    assert.ok(JSON.stringify(soloLiveRow1).includes('cd:scope:c:m_s'));
+
+    const collabLive = resolveOutboundComponents(
+      collabMember,
+      { text: '议事厅实况', quickActions: 'live_controls', queuedCount: 1, watchToggle: 'expand' },
+      undefined,
+      { collabEnabled: true },
+    );
+    assert.equal(collabLive?.length, 2);
+    const collabLiveRow1 = collabLive![0]!.toJSON() as { components?: unknown[] };
+    assert.ok((collabLiveRow1.components?.length ?? 0) <= 5);
+    assert.ok(JSON.stringify(collabLiveRow1).includes('cd:scope:g:m_col'));
+
+    // /agents 与 /peek 面板在 collabEnabled 下的议事厅进出按钮校验
+    const mixedPanes = [
+      { ...joinedPanes[0]!, memberId: 'm_g0', memberScope: 'group' as const },
+      { ...joinedPanes[1]!, memberId: 'm_s1', memberScope: 'solo' as const },
+      { ...joinedPanes[2]!, memberId: 'm_c2', memberScope: 'collab' as const },
+    ];
+    const agCollabPanel = buildAgentsPanel(mixedPanes, {
+      filter: 'all',
+      page: 1,
+      collabEnabled: true,
+    });
+    const agCollabJson = agCollabPanel.components.map((c) => c.toJSON());
+    const agCollabStats = countNodes(agCollabJson);
+    assert.ok(agCollabStats.total <= 40, `agents collab panel ${agCollabStats.total} > 40`);
+    const agCollabStr = JSON.stringify(agCollabJson);
+    assert.ok(agCollabStr.includes('cd:ag:sc:c:m_g0:1:all'));
+    assert.ok(agCollabStr.includes('cd:ag:sc:c:m_s1:1:all'));
+    assert.ok(agCollabStr.includes('cd:ag:sc:g:m_c2:1:all'));
+    assert.ok(!agCollabStr.includes('cd:ag:sc:s:m_c2:1:all'));
+    assert.ok(agCollabStr.includes('cd:agents:leave:m_c2:1:all'));
+
+    const peekSoloCollab = buildPeekPanel(
+      { pane: mixedPanes[1]!, recentTurns: [{ role: 'user', text: 'hi' }], screenTail: 'ready' },
+      { view: 'screen', collabEnabled: true },
+    );
+    assert.ok(peekSoloCollab.components.length <= 5);
+    for (const r of peekSoloCollab.components) {
+      const rj = r.toJSON() as { components?: unknown[] };
+      assert.ok((rj.components?.length ?? 0) <= 5);
+    }
+    assert.ok(
+      JSON.stringify(peekSoloCollab.components.map((r) => r.toJSON())).includes(
+        'cd:peek:sc:c:m_s1:',
+      ),
+    );
+
+    const peekCollab = buildPeekPanel(
+      { pane: mixedPanes[2]!, recentTurns: [{ role: 'user', text: 'hi' }], screenTail: 'ready' },
+      { view: 'screen', collabEnabled: true },
+    );
+    const peekCollabStr = JSON.stringify(peekCollab.components.map((r) => r.toJSON()));
+    assert.ok(peekCollabStr.includes('cd:peek:sc:g:m_c2:'));
+    assert.ok(peekCollabStr.includes('cd:dismiss:m_c2'));
 
     // user_echo 应使用老大的真实 Discord 头像与「⌨️ 昵称（终端）」身份，避免冒用小弟头像并与小弟回复粘连
     const echoWithOwner = resolveWebhookIdentity(
