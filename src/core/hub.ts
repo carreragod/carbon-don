@@ -21,6 +21,7 @@ import {
   type NodeToHubFrame,
   type SerializedFilePayload,
 } from '../cluster/protocol.ts';
+import { loadTmuxQuickCommands } from '../config.ts';
 import { logger } from '../infra/logger.ts';
 import {
   capturePane,
@@ -84,6 +85,7 @@ import type {
   SyncedAvatarAsset,
   TmuxActionResult,
   TmuxPaneView,
+  TmuxQuickCommand,
   TransportHandlers,
   UsageSnapshot,
 } from '../transports/types.ts';
@@ -214,6 +216,7 @@ export type HubConfig = {
   collabMaxHops?: number;
   collabTrustedPeers?: string[];
   collabDefaultRoom?: { guildId: string; channelId: string; aliasPrefix?: string };
+  tmuxQuickCommands?: TmuxQuickCommand[];
 };
 
 export type JoinInput = {
@@ -379,6 +382,12 @@ export class CarbonDonHub {
     const remote =
       this.#cluster?.listNodes().map((n) => ({ nodeId: n.nodeId, online: n.online })) ?? [];
     return [{ nodeId: this.#localNodeLabel, online: true, local: true }, ...remote];
+  }
+
+  listTmuxQuickCommands(): TmuxQuickCommand[] {
+    if (this.#cfg.tmuxQuickCommands) return this.#cfg.tmuxQuickCommands;
+    if (this.#cfg.homeDir) return loadTmuxQuickCommands(this.#cfg.homeDir);
+    return [];
   }
 
   #toTmuxPaneView(pane: TmuxPane, nodeId?: string): TmuxPaneView {
@@ -1451,6 +1460,7 @@ export class CarbonDonHub {
         return out;
       },
       listClusterNodes: () => this.listClusterNodes(),
+      listTmuxQuickCommands: () => this.listTmuxQuickCommands(),
       listTmuxPanes: (nodeId) => this.listTmuxPanes(nodeId),
       tmuxNewSession: (args) => this.tmuxNewSession(args),
       tmuxNewWindow: (args) => this.tmuxNewWindow(args),

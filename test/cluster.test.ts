@@ -16,7 +16,13 @@ import {
   signNodeHandshake,
   verifyNodeHandshake,
 } from '../src/cluster/protocol.ts';
-import { loadConfig, loadMergedEnv } from '../src/config.ts';
+import {
+  loadConfig,
+  loadMergedEnv,
+  loadTmuxQuickCommands,
+  parseTmuxQuickCommandsEnv,
+  parseTmuxQuickCommandsJson,
+} from '../src/config.ts';
 import type { DetectedPane } from '../src/core/discover.ts';
 import { CarbonDonHub } from '../src/core/hub.ts';
 import { MemberRegistry } from '../src/core/registry.ts';
@@ -188,6 +194,50 @@ describe('Cluster Protocol & macOS Parsers', () => {
       assert.equal(cfg.nodeName, 'env-node');
       assert.equal(cfg.discordGuildId, '111');
       assert.equal(cfg.discordChannelId, '222');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('parses and hot-loads TMUX_QUICK_COMMANDS from .env and tmux-commands.json with dedupe', () => {
+    assert.deepEqual(
+      parseTmuxQuickCommandsEnv('agy, cl, clt, 拉代码=>git pull && npm run build, agy'),
+      [
+        { label: 'agy', command: 'agy' },
+        { label: 'cl', command: 'cl' },
+        { label: 'clt', command: 'clt' },
+        { label: '拉代码', command: 'git pull && npm run build' },
+      ],
+    );
+    assert.deepEqual(
+      parseTmuxQuickCommandsJson([
+        'agy',
+        { label: '后端', command: 'clt', emoji: '🟠', cwd: '~/code/api' },
+        { label: 'dup', command: 'agy' },
+      ]),
+      [
+        { label: 'agy', command: 'agy' },
+        { label: '后端', command: 'clt', emoji: '🟠', cwd: '~/code/api' },
+      ],
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), 'cd-tmux-cmds-'));
+    try {
+      writeFileSync(join(dir, '.env'), 'TMUX_QUICK_COMMANDS=agy,cl,git status\n');
+      writeFileSync(
+        join(dir, 'tmux-commands.json'),
+        JSON.stringify([
+          'agy',
+          { label: 'clt', command: 'clt', emoji: '🟠' },
+        ]),
+      );
+      const merged = loadTmuxQuickCommands(dir, { SILICO_HOME: dir });
+      assert.deepEqual(merged, [
+        { label: 'agy', command: 'agy' },
+        { label: 'clt', command: 'clt', emoji: '🟠' },
+        { label: 'cl', command: 'cl' },
+        { label: 'git status', command: 'git status' },
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

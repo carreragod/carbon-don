@@ -147,6 +147,9 @@ import {
   TMUX_NEWWIN_MODAL_PREFIX,
   TMUX_NODE_BTN_PREFIX,
   TMUX_NODE_SELECT_ID,
+  TMUX_QUICK_NEWWIN_PREFIX,
+  TMUX_QUICK_RUN_PREFIX,
+  TMUX_QUICK_SELECT_PREFIX,
   TMUX_RUN_BTN_PREFIX,
   TMUX_RUN_MODAL_PREFIX,
   TMUX_SCREEN_CTRLC_PREFIX,
@@ -2440,15 +2443,16 @@ export class DiscordTransport implements ChatTransport {
           tracked.page = 1;
         }
         const nodes = this.#handlers.listClusterNodes?.() ?? [];
+        const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
         const cached = this.#getFreshCacheTmuxPanes();
         if (cached) {
-          const panel = buildTmuxPanel(cached, { nodes, filter, page: 1 });
+          const panel = buildTmuxPanel(cached, { nodes, filter, page: 1, quickCommands });
           await interaction.update({ components: panel.components, flags: panel.flags });
           return;
         }
         await interaction.deferUpdate();
         const panes = await this.#fetchAndCacheTmuxPanes();
-        const panel = buildTmuxPanel(panes, { nodes, filter, page: 1 });
+        const panel = buildTmuxPanel(panes, { nodes, filter, page: 1, quickCommands });
         await interaction.editReply({ components: panel.components, flags: panel.flags });
       } catch (err) {
         log.warn('切换 /tmux 机器节点失败', String(err));
@@ -2469,15 +2473,16 @@ export class DiscordTransport implements ChatTransport {
           tracked.page = page;
         }
         const nodes = this.#handlers.listClusterNodes?.() ?? [];
+        const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
         const cached = slot !== 'ref' ? this.#getFreshCacheTmuxPanes() : null;
         if (cached) {
-          const panel = buildTmuxPanel(cached, { nodes, filter, page });
+          const panel = buildTmuxPanel(cached, { nodes, filter, page, quickCommands });
           await interaction.update({ components: panel.components, flags: panel.flags });
           return;
         }
         await interaction.deferUpdate();
         const panes = await this.#fetchAndCacheTmuxPanes();
-        const panel = buildTmuxPanel(panes, { nodes, filter, page });
+        const panel = buildTmuxPanel(panes, { nodes, filter, page, quickCommands });
         await interaction.editReply({ components: panel.components, flags: panel.flags });
       } catch (err) {
         log.warn('更新 /tmux 面板失败', String(err));
@@ -2495,7 +2500,10 @@ export class DiscordTransport implements ChatTransport {
           await interaction.editReply(`❌ ${res ? res.error : '无法读取终端屏幕'}`);
           return;
         }
-        const sent = await interaction.editReply(buildTmuxScreenPanel(res.pane, res.screenTail));
+        const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
+        const sent = await interaction.editReply(
+          buildTmuxScreenPanel(res.pane, res.screenTail, { quickCommands }),
+        );
         this.#trackEphemeralPanel(sent.id, interaction, false);
       } catch (err) {
         log.warn('查看 tmux 屏幕失败', String(err));
@@ -2515,8 +2523,12 @@ export class DiscordTransport implements ChatTransport {
             .catch(() => {});
           return;
         }
+        const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
         await interaction.editReply(
-          buildTmuxScreenPanel(res.pane, res.screenTail, { statusNote: '🔄 已刷新终端屏幕' }),
+          buildTmuxScreenPanel(res.pane, res.screenTail, {
+            statusNote: '🔄 已刷新终端屏幕',
+            quickCommands,
+          }),
         );
       } catch (err) {
         log.warn('刷新 tmux 屏幕失败', String(err));
@@ -2536,11 +2548,134 @@ export class DiscordTransport implements ChatTransport {
             .catch(() => {});
           return;
         }
+        const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
         await interaction.editReply(
-          buildTmuxScreenPanel(res.pane, res.screenTail, { statusNote: '⏹️ 已发送 `Ctrl+C`' }),
+          buildTmuxScreenPanel(res.pane, res.screenTail, {
+            statusNote: '⏹️ 已发送 `Ctrl+C`',
+            quickCommands,
+          }),
         );
       } catch (err) {
         log.warn('发送 Ctrl+C 失败', String(err));
+      }
+      return;
+    }
+
+    // /tmux 截屏面板：一键运行已配置的常用命令
+    if (interaction.isButton() && interaction.customId.startsWith(TMUX_QUICK_RUN_PREFIX)) {
+      const rest = interaction.customId.slice(TMUX_QUICK_RUN_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const idx = Number(sep >= 0 ? rest.slice(0, sep) : -1);
+      const paneRef = sep >= 0 ? rest.slice(sep + 1) : '';
+      const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
+      const cmd = Number.isInteger(idx) && idx >= 0 ? quickCommands[idx] : undefined;
+      try {
+        await interaction.deferUpdate();
+        if (!cmd) {
+          await interaction
+            .followUp({
+              content: '⚠️ 该常用命令已变更或不存在，请点「刷新」后重试。',
+              flags: MessageFlags.Ephemeral,
+            })
+            .catch(() => {});
+          return;
+        }
+        const { paneId, nodeId } = parsePaneRef(paneRef);
+        const res = await this.#handlers.tmuxRunCommand?.({
+          paneId,
+          nodeId,
+          command: cmd.command,
+          waitMs: 1200,
+        });
+        if (!res || !res.ok) {
+          await interaction
+            .followUp({
+              content: `❌ 运行失败：${res ? res.error : '未启用 tmux 控制'}`,
+              flags: MessageFlags.Ephemeral,
+            })
+            .catch(() => {});
+          return;
+        }
+        await interaction.editReply(
+          buildTmuxScreenPanel(res.pane, res.screenTail, {
+            statusNote: `⚡ 已一键运行：\`${cmd.command.slice(0, 120)}\``,
+            quickCommands,
+          }),
+        );
+      } catch (err) {
+        log.warn('一键运行 tmux 常用命令失败', String(err));
+      }
+      return;
+    }
+
+    // /tmux 控制台：一键在当前 Session 新开 Window 并运行常用命令
+    if (interaction.isButton() && interaction.customId.startsWith(TMUX_QUICK_NEWWIN_PREFIX)) {
+      const rest = interaction.customId.slice(TMUX_QUICK_NEWWIN_PREFIX.length);
+      const firstSep = rest.indexOf(':');
+      const secondSep = firstSep >= 0 ? rest.indexOf(':', firstSep + 1) : -1;
+      const idx = Number(firstSep >= 0 ? rest.slice(0, firstSep) : -1);
+      const nodeKey =
+        firstSep >= 0 && secondSep >= 0 ? rest.slice(firstSep + 1, secondSep) : 'local';
+      const session = secondSep >= 0 ? rest.slice(secondSep + 1) : '';
+      const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
+      const cmd = Number.isInteger(idx) && idx >= 0 ? quickCommands[idx] : undefined;
+      let acked = false;
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        acked = true;
+      } catch (err) {
+        log.warn('一键新开 Window deferReply 超时，仍继续执行', String(err));
+      }
+      if (!cmd || !session) {
+        if (acked) {
+          await interaction
+            .editReply('⚠️ 该常用命令或目标 Session 已不存在，请刷新 `/tmux` 面板重试。')
+            .catch(() => {});
+        }
+        return;
+      }
+      const res = await this.#handlers.tmuxNewWindow?.({
+        nodeId: nodeKey === 'local' ? undefined : nodeKey,
+        session,
+        windowName: cmd.label.slice(0, 32),
+        cwd: cmd.cwd,
+        command: cmd.command,
+        waitMs: 1200,
+      });
+      if (acked) {
+        if (!res || !res.ok) {
+          await interaction
+            .editReply(`❌ 一键启动失败：${res ? res.error : '未启用 tmux 控制'}`)
+            .catch(() => {});
+        } else {
+          const sent = await interaction
+            .editReply(
+              buildTmuxScreenPanel(res.pane, res.screenTail, {
+                statusNote: `⚡ 已在 **${res.pane.nodeLabel}** 的 \`${res.pane.session}\` 一键新开 \`${res.pane.windowName}\` 并运行 \`${cmd.command.slice(0, 100)}\``,
+                quickCommands,
+              }),
+            )
+            .catch(() => null);
+          if (sent) this.#trackEphemeralPanel(sent.id, interaction, false);
+        }
+      }
+      const tracked = this.#lastTmuxPanel.get(interaction.user.id);
+      if (res?.ok && tracked) {
+        const nodes = this.#handlers.listClusterNodes?.() ?? [];
+        const panes = await this.#fetchAndCacheTmuxPanes().catch(() => null);
+        if (panes) {
+          const panel = buildTmuxPanel(panes, {
+            nodes,
+            filter: `${nodeKey}|s:${res.pane.session}`,
+            page: 1,
+            quickCommands,
+          });
+          tracked.filter = panel.filterToken;
+          tracked.page = 1;
+          await tracked.interaction
+            .editReply({ components: panel.components, flags: panel.flags })
+            .catch(() => {});
+        }
       }
       return;
     }
@@ -3078,15 +3213,16 @@ export class DiscordTransport implements ChatTransport {
             tracked.page = 1;
           }
           const nodes = this.#handlers.listClusterNodes?.() ?? [];
+          const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
           const cached = this.#getFreshCacheTmuxPanes();
           if (cached) {
-            const panel = buildTmuxPanel(cached, { nodes, filter, page: 1 });
+            const panel = buildTmuxPanel(cached, { nodes, filter, page: 1, quickCommands });
             await interaction.update({ components: panel.components, flags: panel.flags });
             return;
           }
           await interaction.deferUpdate();
           const panes = await this.#fetchAndCacheTmuxPanes();
-          const panel = buildTmuxPanel(panes, { nodes, filter, page: 1 });
+          const panel = buildTmuxPanel(panes, { nodes, filter, page: 1, quickCommands });
           await interaction.editReply({ components: panel.components, flags: panel.flags });
         } catch (err) {
           log.warn('切换 /tmux 机器节点失败', String(err));
@@ -3103,18 +3239,74 @@ export class DiscordTransport implements ChatTransport {
             tracked.page = 1;
           }
           const nodes = this.#handlers.listClusterNodes?.() ?? [];
+          const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
           const cached = this.#getFreshCacheTmuxPanes();
           if (cached) {
-            const panel = buildTmuxPanel(cached, { nodes, filter: selected, page: 1 });
+            const panel = buildTmuxPanel(cached, {
+              nodes,
+              filter: selected,
+              page: 1,
+              quickCommands,
+            });
             await interaction.update({ components: panel.components, flags: panel.flags });
             return;
           }
           await interaction.deferUpdate();
           const panes = await this.#fetchAndCacheTmuxPanes();
-          const panel = buildTmuxPanel(panes, { nodes, filter: selected, page: 1 });
+          const panel = buildTmuxPanel(panes, {
+            nodes,
+            filter: selected,
+            page: 1,
+            quickCommands,
+          });
           await interaction.editReply({ components: panel.components, flags: panel.flags });
         } catch (err) {
           log.warn('切换 /tmux session 筛选失败', String(err));
+        }
+        return;
+      }
+
+      // /tmux 截屏面板：更多常用命令下拉选择
+      if (interaction.customId.startsWith(TMUX_QUICK_SELECT_PREFIX)) {
+        const paneRef = interaction.customId.slice(TMUX_QUICK_SELECT_PREFIX.length);
+        const idx = Number(selected);
+        const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
+        const cmd = Number.isInteger(idx) && idx >= 0 ? quickCommands[idx] : undefined;
+        try {
+          await interaction.deferUpdate();
+          if (!cmd) {
+            await interaction
+              .followUp({
+                content: '⚠️ 该常用命令已变更或不存在，请刷新面板后重试。',
+                flags: MessageFlags.Ephemeral,
+              })
+              .catch(() => {});
+            return;
+          }
+          const { paneId, nodeId } = parsePaneRef(paneRef);
+          const res = await this.#handlers.tmuxRunCommand?.({
+            paneId,
+            nodeId,
+            command: cmd.command,
+            waitMs: 1200,
+          });
+          if (!res || !res.ok) {
+            await interaction
+              .followUp({
+                content: `❌ 运行失败：${res ? res.error : '未启用 tmux 控制'}`,
+                flags: MessageFlags.Ephemeral,
+              })
+              .catch(() => {});
+            return;
+          }
+          await interaction.editReply(
+            buildTmuxScreenPanel(res.pane, res.screenTail, {
+              statusNote: `⚡ 已一键运行：\`${cmd.command.slice(0, 120)}\``,
+              quickCommands,
+            }),
+          );
+        } catch (err) {
+          log.warn('下拉运行 tmux 常用命令失败', String(err));
         }
         return;
       }
@@ -3352,12 +3544,14 @@ export class DiscordTransport implements ChatTransport {
             .editReply(`❌ 新建 session 失败：${res ? res.error : '未启用 tmux 控制'}`)
             .catch(() => {});
         } else {
+          const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
           const sent = await interaction
             .editReply(
               buildTmuxScreenPanel(res.pane, res.screenTail, {
                 statusNote: `✅ 已在 **${res.pane.nodeLabel}** 新建 session \`${res.pane.session}\`${
                   command ? ` 并执行 \`${command}\`` : ''
                 }`,
+                quickCommands,
               }),
             )
             .catch(() => null);
@@ -3367,12 +3561,14 @@ export class DiscordTransport implements ChatTransport {
       const tracked = this.#lastTmuxPanel.get(interaction.user.id);
       if (res?.ok && tracked) {
         const nodes = this.#handlers.listClusterNodes?.() ?? [];
+        const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
         const panes = await this.#fetchAndCacheTmuxPanes().catch(() => null);
         if (panes) {
           const panel = buildTmuxPanel(panes, {
             nodes,
             filter: `${nodeKey}|s:${res.pane.session}`,
             page: 1,
+            quickCommands,
           });
           tracked.filter = panel.filterToken;
           tracked.page = 1;
@@ -3410,12 +3606,14 @@ export class DiscordTransport implements ChatTransport {
             .editReply(`❌ 新建 window 失败：${res ? res.error : '未启用 tmux 控制'}`)
             .catch(() => {});
         } else {
+          const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
           const sent = await interaction
             .editReply(
               buildTmuxScreenPanel(res.pane, res.screenTail, {
                 statusNote: `✅ 已在 **${res.pane.nodeLabel}** 的 \`${res.pane.session}\` 新建 window \`${res.pane.windowName}\`${
                   command ? ` 并执行 \`${command}\`` : ''
                 }`,
+                quickCommands,
               }),
             )
             .catch(() => null);
@@ -3425,12 +3623,14 @@ export class DiscordTransport implements ChatTransport {
       const tracked = this.#lastTmuxPanel.get(interaction.user.id);
       if (res?.ok && tracked) {
         const nodes = this.#handlers.listClusterNodes?.() ?? [];
+        const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
         const panes = await this.#fetchAndCacheTmuxPanes().catch(() => null);
         if (panes) {
           const panel = buildTmuxPanel(panes, {
             nodes,
             filter: `${nodeKey}|s:${res.pane.session}`,
             page: 1,
+            quickCommands,
           });
           tracked.filter = panel.filterToken;
           tracked.page = 1;
@@ -3463,10 +3663,12 @@ export class DiscordTransport implements ChatTransport {
             .editReply(`❌ 执行命令失败：${res ? res.error : '未启用 tmux 控制'}`)
             .catch(() => {});
         } else {
+          const quickCommands = this.#handlers.listTmuxQuickCommands?.() ?? [];
           const sent = await interaction
             .editReply(
               buildTmuxScreenPanel(res.pane, res.screenTail, {
                 statusNote: `⚡ 已发送命令：\`${command.slice(0, 120)}\``,
+                quickCommands,
               }),
             )
             .catch(() => null);

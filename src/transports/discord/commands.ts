@@ -46,6 +46,7 @@ import type {
   QuestionPromptPayload,
   SwitchScopeResult,
   TmuxPaneView,
+  TmuxQuickCommand,
   TransportHandlers,
   UsageSnapshot,
 } from '../types.ts';
@@ -101,6 +102,9 @@ export const TMUX_SCREEN_REFRESH_PREFIX = 'cd:tmux:sref:';
 export const TMUX_SCREEN_CTRLC_PREFIX = 'cd:tmux:ctrlc:';
 export const TMUX_RUN_BTN_PREFIX = 'cd:tmux:run:';
 export const TMUX_RUN_MODAL_PREFIX = 'cd:tmux:runm:';
+export const TMUX_QUICK_RUN_PREFIX = 'cd:tmux:qrun:';
+export const TMUX_QUICK_SELECT_PREFIX = 'cd:tmux:qsel:';
+export const TMUX_QUICK_NEWWIN_PREFIX = 'cd:tmux:qnwin:';
 export const TMUX_NEWSESS_BTN_PREFIX = 'cd:tmux:nsess:';
 export const TMUX_NEWSESS_MODAL_PREFIX = 'cd:tmux:nsessm:';
 export const TMUX_NEWWIN_BTN_PREFIX = 'cd:tmux:nwin:';
@@ -546,6 +550,7 @@ export function buildTmuxPanel(
     nodes?: ClusterNodeSummary[];
     filter?: string;
     page?: number;
+    quickCommands?: TmuxQuickCommand[];
   } = {},
 ): {
   components: ContainerBuilder[];
@@ -605,10 +610,12 @@ export function buildTmuxPanel(
     ? nodePanes.filter((p) => encodeAgentsFilter(`s:${p.session}`) === activeSession)
     : nodePanes;
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / TMUX_PAGE_SIZE));
+  const quickCommands = (opts.quickCommands ?? []).slice(0, 5);
+  const pageSize = quickCommands.length > 0 ? 3 : TMUX_PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const page = Math.max(1, Math.min(totalPages, opts.page ?? 1));
-  const start = (page - 1) * TMUX_PAGE_SIZE;
-  const slice = filtered.slice(start, start + TMUX_PAGE_SIZE);
+  const start = (page - 1) * pageSize;
+  const slice = filtered.slice(start, start + pageSize);
 
   const container = new ContainerBuilder().setAccentColor(0x2da44e);
   container.addTextDisplayComponents(
@@ -750,6 +757,24 @@ export function buildTmuxPanel(
   );
   container.addActionRowComponents(createRow);
 
+  if (quickCommands.length > 0) {
+    const quickRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+    for (let i = 0; i < quickCommands.length; i++) {
+      const cmd = quickCommands[i]!;
+      quickRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(
+            `${TMUX_QUICK_NEWWIN_PREFIX}${i}:${activeNodeKey}:${defaultSessForModal.slice(0, 40)}`,
+          )
+          .setLabel(`新开 ${cmd.label}`.slice(0, 80))
+          .setEmoji(cmd.emoji || '⚡')
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(sessions.length === 0),
+      );
+    }
+    container.addActionRowComponents(quickRow);
+  }
+
   const navRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
   if (totalPages > 1) {
     navRow.addComponents(
@@ -797,7 +822,7 @@ export function buildTmuxPanel(
 export function buildTmuxScreenPanel(
   pane: TmuxPaneView,
   screenTail: string | undefined,
-  opts: { statusNote?: string } = {},
+  opts: { statusNote?: string; quickCommands?: TmuxQuickCommand[] } = {},
 ): {
   embeds: EmbedBuilder[];
   components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
@@ -843,6 +868,39 @@ export function buildTmuxScreenPanel(
   );
 
   const components: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [row1];
+  const quickCommands = opts.quickCommands ?? [];
+  if (quickCommands.length > 0) {
+    const quickBtnRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+    for (let i = 0; i < Math.min(quickCommands.length, 5); i++) {
+      const cmd = quickCommands[i]!;
+      quickBtnRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${TMUX_QUICK_RUN_PREFIX}${i}:${paneRef}`)
+          .setLabel(cmd.label.slice(0, 80))
+          .setEmoji(cmd.emoji || '⚡')
+          .setStyle(ButtonStyle.Primary),
+      );
+    }
+    components.push(quickBtnRow);
+
+    if (quickCommands.length > 5) {
+      components.push(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(`${TMUX_QUICK_SELECT_PREFIX}${paneRef}`)
+            .setPlaceholder('⚡ 更多常用命令一键运行…')
+            .addOptions(
+              quickCommands.slice(5, 25).map((cmd, offset) => ({
+                label: cmd.label.slice(0, 100),
+                description: cmd.command.slice(0, 100),
+                value: String(5 + offset),
+                emoji: cmd.emoji || '⚡',
+              })),
+            ),
+        ),
+      );
+    }
+  }
   if (!pane.alreadyJoined) {
     components.push(
       new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
@@ -3018,7 +3076,10 @@ export function buildSlashCommands() {
             opt.setName('window').setDescription('可选：首个 window 名称'),
           )
           .addStringOption((opt) =>
-            opt.setName('command').setDescription('可选：创建后执行的启动命令（如 agy、cl）'),
+            opt
+              .setName('command')
+              .setDescription('可选：创建后执行的启动命令（如 agy、cl）')
+              .setAutocomplete(true),
           ),
       )
       .addSubcommand((sub) =>
@@ -3040,7 +3101,10 @@ export function buildSlashCommands() {
             opt.setName('cwd').setDescription('可选：工作目录（留空继承该 session 目录）'),
           )
           .addStringOption((opt) =>
-            opt.setName('command').setDescription('可选：创建后执行的命令（如 agy、cl、git status）'),
+            opt
+              .setName('command')
+              .setDescription('可选：创建后执行的命令（如 agy、cl、git status）')
+              .setAutocomplete(true),
           ),
       )
       .addSubcommand((sub) =>
@@ -3055,7 +3119,11 @@ export function buildSlashCommands() {
               .setAutocomplete(true),
           )
           .addStringOption((opt) =>
-            opt.setName('command').setDescription('要执行的命令').setRequired(true),
+            opt
+              .setName('command')
+              .setDescription('要执行的命令（支持常用命令自动补全）')
+              .setRequired(true)
+              .setAutocomplete(true),
           )
           .addStringOption((opt) =>
             opt.setName('node').setDescription('可选：目标机器（默认本机）').setAutocomplete(true),
@@ -3114,6 +3182,27 @@ export async function handleAutocomplete(
   const query = focused.value.toLowerCase();
 
   if (interaction.commandName === 'tmux') {
+    if (focused.name === 'command') {
+      const quickCmds = handlers.listTmuxQuickCommands?.() ?? [];
+      const choices = quickCmds
+        .filter(
+          (c) =>
+            !query ||
+            c.label.toLowerCase().includes(query) ||
+            c.command.toLowerCase().includes(query),
+        )
+        .slice(0, 25)
+        .map((c) => ({
+          name: `${c.emoji || '⚡'} ${c.label}${c.label !== c.command ? ` — ${c.command}` : ''}`.slice(
+            0,
+            100,
+          ),
+          value: c.command.slice(0, 100),
+        }));
+      await interaction.respond(choices);
+      return;
+    }
+
     if (focused.name === 'node') {
       const nodes = handlers.listClusterNodes?.() ?? [];
       const choices = nodes
@@ -3622,7 +3711,13 @@ export async function handleSlashCommand(
         const nodes = handlers.listClusterNodes?.() ?? [];
         const panes = (await handlers.listTmuxPanes?.('all')) ?? [];
         const initFilter = nodeOpt && nodeOpt !== 'all' ? `${nodeOpt}|all` : 'local|all';
-        const panel = buildTmuxPanel(panes, { nodes, filter: initFilter, page: 1 });
+        const quickCommands = handlers.listTmuxQuickCommands?.() ?? [];
+        const panel = buildTmuxPanel(panes, {
+          nodes,
+          filter: initFilter,
+          page: 1,
+          quickCommands,
+        });
         const sent = await interaction.editReply({
           components: panel.components,
           flags: panel.flags,
@@ -3647,10 +3742,12 @@ export async function handleSlashCommand(
           await interaction.editReply(`❌ 新建 session 失败：${res ? res.error : '未启用 tmux 控制'}`);
           return;
         }
+        const quickCommands = handlers.listTmuxQuickCommands?.() ?? [];
         const screen = buildTmuxScreenPanel(res.pane, res.screenTail, {
           statusNote: `✅ 已在 **${res.pane.nodeLabel}** 新建 session \`${res.pane.session}\`${
             command ? ` 并执行 \`${command}\`` : ''
           }`,
+          quickCommands,
         });
         const sent = await interaction.editReply(screen);
         extras?.onPanelSent?.(sent.id, false);
@@ -3673,10 +3770,12 @@ export async function handleSlashCommand(
           await interaction.editReply(`❌ 新建 window 失败：${res ? res.error : '未启用 tmux 控制'}`);
           return;
         }
+        const quickCommands = handlers.listTmuxQuickCommands?.() ?? [];
         const screen = buildTmuxScreenPanel(res.pane, res.screenTail, {
           statusNote: `✅ 已在 **${res.pane.nodeLabel}** 的 \`${res.pane.session}\` 新建 window \`${res.pane.windowName}\`${
             command ? ` 并执行 \`${command}\`` : ''
           }`,
+          quickCommands,
         });
         const sent = await interaction.editReply(screen);
         extras?.onPanelSent?.(sent.id, false);
@@ -3697,8 +3796,10 @@ export async function handleSlashCommand(
           await interaction.editReply(`❌ 执行命令失败：${res ? res.error : '未启用 tmux 控制'}`);
           return;
         }
+        const quickCommands = handlers.listTmuxQuickCommands?.() ?? [];
         const screen = buildTmuxScreenPanel(res.pane, res.screenTail, {
           statusNote: `⚡ 已发送命令：\`${command.slice(0, 120)}\``,
+          quickCommands,
         });
         const sent = await interaction.editReply(screen);
         extras?.onPanelSent?.(sent.id, false);

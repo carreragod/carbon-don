@@ -7,6 +7,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { TmuxQuickCommand } from './transports/types.ts';
 
 export type Config = {
   homeDir: string;
@@ -41,6 +42,8 @@ export type Config = {
   collabAliasPrefix?: string;
   /** 可选：预置信任的外部 Discord User/Bot ID（逗号分隔；日常无需手填，可在 Discord 点按钮动态信任） */
   collabTrustedPeers: string[];
+  /** 可选：`/tmux` 面板与看屏页的一键常用命令（来自 TMUX_QUICK_COMMANDS 与 tmux-commands.json） */
+  tmuxQuickCommands: TmuxQuickCommand[];
 };
 
 export function resolveHomeDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -113,6 +116,107 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number): number 
   return Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
+const MAX_TMUX_QUICK_COMMANDS = 25;
+
+/**
+ * 解析 `.env` 中的 `TMUX_QUICK_COMMANDS`：
+ *  - 简单写法：`agy,cl,clt,git status`
+ *  - 带别名写法：`拉代码=>git pull && npm run build`
+ */
+export function parseTmuxQuickCommandsEnv(raw: string | undefined): TmuxQuickCommand[] {
+  if (!raw?.trim()) return [];
+  const out: TmuxQuickCommand[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const arrow = trimmed.indexOf('=>');
+    let label: string;
+    let command: string;
+    if (arrow > 0) {
+      label = trimmed.slice(0, arrow).trim();
+      command = trimmed.slice(arrow + 2).trim();
+    } else {
+      label = trimmed;
+      command = trimmed;
+    }
+    if (!command || seen.has(command)) continue;
+    seen.add(command);
+    out.push({ label: (label || command).slice(0, 60), command });
+    if (out.length >= MAX_TMUX_QUICK_COMMANDS) break;
+  }
+  return out;
+}
+
+/**
+ * 解析 `~/.config/silico/tmux-commands.json`：
+ *  支持字符串或 `{ label?, command, emoji?, cwd? }` 数组。
+ */
+export function parseTmuxQuickCommandsJson(raw: unknown): TmuxQuickCommand[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TmuxQuickCommand[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    let label = '';
+    let command = '';
+    let emoji: string | undefined;
+    let cwd: string | undefined;
+    if (typeof item === 'string') {
+      command = item.trim();
+      label = command;
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      command = typeof obj.command === 'string' ? obj.command.trim() : '';
+      label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : command;
+      emoji = typeof obj.emoji === 'string' && obj.emoji.trim() ? obj.emoji.trim() : undefined;
+      cwd = typeof obj.cwd === 'string' && obj.cwd.trim() ? obj.cwd.trim() : undefined;
+    }
+    if (!command || seen.has(command)) continue;
+    seen.add(command);
+    out.push({
+      label: (label || command).slice(0, 60),
+      command,
+      ...(emoji ? { emoji } : {}),
+      ...(cwd ? { cwd } : {}),
+    });
+    if (out.length >= MAX_TMUX_QUICK_COMMANDS) break;
+  }
+  return out;
+}
+
+/**
+ * 热读取 `/tmux` 常用命令（`tmux-commands.json` 优先，并与 `.env` / `.env.local` / 环境变量中的 `TMUX_QUICK_COMMANDS` 合并去重）。
+ */
+export function loadTmuxQuickCommands(
+  homeDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): TmuxQuickCommand[] {
+  const effectiveEnv = homeDir ? { ...env, SILICO_HOME: homeDir } : env;
+  const { homeDir: resolvedHome, values } = loadMergedEnv(effectiveEnv);
+  const out: TmuxQuickCommand[] = [];
+  const seen = new Set<string>();
+  const pushAll = (items: TmuxQuickCommand[]) => {
+    for (const item of items) {
+      if (!item.command || seen.has(item.command)) continue;
+      seen.add(item.command);
+      out.push(item);
+      if (out.length >= MAX_TMUX_QUICK_COMMANDS) break;
+    }
+  };
+
+  const jsonPath = join(resolvedHome, 'tmux-commands.json');
+  if (existsSync(jsonPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(jsonPath, 'utf8')) as unknown;
+      pushAll(parseTmuxQuickCommandsJson(parsed));
+    } catch {
+      /* 忽略格式损坏的 JSON，兜底读取 .env */
+    }
+  }
+  pushAll(parseTmuxQuickCommandsEnv(values.TMUX_QUICK_COMMANDS));
+  return out;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const { homeDir, values: v } = loadMergedEnv(env);
   return {
@@ -139,6 +243,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     collabMaxHops: parseNonNegativeInt(v.COLLAB_MAX_HOPS, 4),
     collabAliasPrefix: v.COLLAB_ALIAS_PREFIX?.trim() || undefined,
     collabTrustedPeers: splitCsv(v.COLLAB_TRUSTED_PEERS),
+    tmuxQuickCommands: loadTmuxQuickCommands(homeDir, env),
   };
 }
 

@@ -380,6 +380,17 @@ export type ClusterNodeSummary = {
   local?: boolean;
 };
 
+export type TmuxQuickCommand = {
+  /** 展示在按钮上的短名（如 agy、cl、clt、拉代码） */
+  label: string;
+  /** 实际发送到 tmux pane 的命令 */
+  command: string;
+  /** 可选按钮图标（默认 ⚡） */
+  emoji?: string;
+  /** 可选默认工作目录（一键新开 Window 时生效） */
+  cwd?: string;
+};
+
 export type TmuxPaneView = {
   paneId: string;
   nodeId?: string;
@@ -467,6 +478,7 @@ export type TransportHandlers = {
   /** 可选：并发采集所有在场小弟的上下文与额度快照（供 /crew 总览展示） */
   getMembersUsageMap?(): Promise<Record<string, UsageSnapshot>>;
   listClusterNodes?(): ClusterNodeSummary[];
+  listTmuxQuickCommands?(): TmuxQuickCommand[];
   listTmuxPanes?(nodeId?: string): Promise<TmuxPaneView[]>;
   tmuxNewSession?(args: {
     nodeId?: string;

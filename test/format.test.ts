@@ -677,6 +677,57 @@ describe('Discord Format', () => {
     assert.ok(scrSerialized.includes('cd:tmux:ctrlc:mbp@%20'));
     assert.ok(scrSerialized.includes('cd:agents:join:solo:mbp@%20'));
 
+    // 配置常用命令后：/tmux 面板在 1~4 节点下均严格 <= 40 V2 组件且渲染一键新开按钮
+    const quick5 = [
+      { label: 'agy', command: 'agy' },
+      { label: 'cl', command: 'cl' },
+      { label: 'clt', command: 'clt', emoji: '🟠' },
+      { label: 'git status', command: 'git status' },
+      { label: '拉代码', command: 'git pull && npm run build' },
+    ];
+    for (const nodeList of [
+      [{ nodeId: 'hub', online: true, local: true }],
+      [
+        { nodeId: 'hub', online: true, local: true },
+        { nodeId: 'mbp', online: true },
+        { nodeId: 'mini', online: true },
+      ],
+      [
+        { nodeId: 'hub', online: true, local: true },
+        { nodeId: 'mbp', online: true },
+        { nodeId: 'mini', online: true },
+        { nodeId: 'vps', online: true },
+      ],
+    ]) {
+      const qPanel = buildTmuxPanel(tmuxPanes, {
+        nodes: nodeList,
+        filter: 'local|all',
+        page: 1,
+        quickCommands: quick5,
+      });
+      const walked = countV2(qPanel.components.map((c) => c.toJSON()));
+      assert.ok(
+        walked.total <= 40,
+        `/tmux panel with 5 quickCommands (${nodeList.length} nodes) exceeded 40 components: ${walked.total}`,
+      );
+      assert.equal(new Set(walked.customIds).size, walked.customIds.length);
+      assert.ok(walked.customIds.some((id) => id.startsWith('cd:tmux:qnwin:0:local:')));
+    }
+
+    // 看屏面板配 8 条常用命令：前 5 条按钮行 + 第 6~8 条下拉菜单，总行数 <= 4
+    const quick8 = [
+      ...quick5,
+      { label: 'test', command: 'npm test' },
+      { label: 'build', command: 'npm run build' },
+      { label: 'logs', command: 'journalctl --user -u silico -n 30' },
+    ];
+    const scrQuick = buildTmuxScreenPanel(tmuxPanes[6]!, '$ ', { quickCommands: quick8 });
+    assert.ok(scrQuick.components.length <= 4);
+    const scrQuickJson = JSON.stringify(scrQuick.components.map((r) => r.toJSON()));
+    assert.ok(scrQuickJson.includes('cd:tmux:qrun:0:mbp@%20'));
+    assert.ok(scrQuickJson.includes('cd:tmux:qrun:4:mbp@%20'));
+    assert.ok(scrQuickJson.includes('cd:tmux:qsel:mbp@%20'));
+
     assert.equal(buildTmuxNewSessionModal('mbp', 'mbp').toJSON().custom_id, 'cd:tmux:nsessm:mbp');
     assert.equal(
       buildTmuxNewWindowModal('mbp', 'mbp', 'backend').toJSON().custom_id,
