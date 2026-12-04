@@ -15,7 +15,7 @@ export async function createMemberRole(
       name: (opts?.roleName ?? member.alias).slice(0, 100),
       colors: { primaryColor: member.roleColor },
       mentionable: opts?.mentionable ?? true,
-      reason: `carbon-don member ${member.alias} (${member.paneId})`,
+      reason: `silico member ${member.alias} (${member.paneId})`,
     });
     return role.id;
   } catch (err) {
@@ -34,7 +34,7 @@ export async function renameMemberRole(
 ): Promise<void> {
   if (!roleId) return;
   try {
-    await guild.roles.edit(roleId, { name: newName, reason: 'carbon-don member renamed' });
+    await guild.roles.edit(roleId, { name: newName, reason: 'silico member renamed' });
   } catch (err) {
     log.warn('更新临时 Role 名称失败', { roleId, newName, err: String(err) });
   }
@@ -44,7 +44,7 @@ export async function deleteMemberRole(guild: Guild, roleId: string | undefined)
   if (!roleId) return true;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      await guild.roles.delete(roleId, 'carbon-don member dismissed');
+      await guild.roles.delete(roleId, 'silico member dismissed');
       return true;
     } catch (err) {
       const msg = String(err);

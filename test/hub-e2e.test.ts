@@ -162,8 +162,8 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-Carbon-Don-Signature': sig,
-            'X-Carbon-Don-Provider': 'agy',
+            'X-Silico-Signature': sig,
+            'X-Silico-Provider': 'agy',
           },
           body,
         });
@@ -700,7 +700,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.equal(resolvedClaudeEdit.msg.questionPrompt?.status, 'resolved_terminal');
       registry.remove(claudeMember.id);
 
-      // 5. 通过本地 HTTP API 发送图片附件（carbon-don send）
+      // 5. 通过本地 HTTP API 发送图片附件（silico send）
       const sampleImg = join(dir, 'preview.png');
       writeFileSync(sampleImg, Buffer.from('fake-png-bytes'));
       const sendRes = await fetch(`http://127.0.0.1:${http.port}/v1/members/say`, {

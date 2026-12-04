@@ -317,8 +317,8 @@ describe('Hardening: Hook script & command quoting', () => {
       req.on('end', () => {
         const raw = Buffer.concat(chunks);
         receivedBody = raw.toString('utf8');
-        receivedSig = String(req.headers['x-carbon-don-signature'] ?? '');
-        receivedProvider = String(req.headers['x-carbon-don-provider'] ?? '');
+        receivedSig = String(req.headers['x-silico-signature'] ?? '');
+        receivedProvider = String(req.headers['x-silico-provider'] ?? '');
         res.writeHead(200);
         res.end('{"ok":true}');
       });
@@ -329,14 +329,14 @@ describe('Hardening: Hook script & command quoting', () => {
     const port = typeof addr === 'object' && addr ? addr.port : 0;
 
     try {
-      const hookScript = resolve('hooks/carbon-don-hook.sh');
+      const hookScript = resolve('hooks/silico-hook.sh');
       const child = execFile(
         'bash',
         [hookScript, '--provider', 'agy'],
         {
           env: {
             ...process.env,
-            CARBON_DON_HOME: dir,
+            SILICO_HOME: dir,
             HUB_PORT: String(port),
             HUB_SECRET: secret,
             TMUX_PANE: '%42',
@@ -369,17 +369,17 @@ describe('Hardening: Hook script & command quoting', () => {
 
   it('quotes hook script paths with spaces and uninstalls cleanly', () => {
     assert.equal(
-      formatHookCommand('/repo/hooks/carbon-don-hook.sh', 'claude'),
-      '/repo/hooks/carbon-don-hook.sh --provider claude',
+      formatHookCommand('/repo/hooks/silico-hook.sh', 'claude'),
+      '/repo/hooks/silico-hook.sh --provider claude',
     );
     assert.equal(
-      formatHookCommand('/Users/Jane Doe/.config/carbon-don/bin/carbon-don-hook.sh', 'claude'),
-      "'/Users/Jane Doe/.config/carbon-don/bin/carbon-don-hook.sh' --provider claude",
+      formatHookCommand('/Users/Jane Doe/.config/silico/bin/silico-hook.sh', 'claude'),
+      "'/Users/Jane Doe/.config/silico/bin/silico-hook.sh' --provider claude",
     );
 
     const home = mkdtempSync(join(tmpdir(), 'cd-hook-space-'));
     try {
-      const spacedScript = join(home, 'my config', 'carbon-don-hook.sh');
+      const spacedScript = join(home, 'my config', 'silico-hook.sh');
       mkdirSync(join(home, '.claude'), { recursive: true });
       const env = { HOME: home };
 

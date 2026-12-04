@@ -206,7 +206,7 @@ export class DiscordTransport implements ChatTransport {
   #collabChannel?: TextChannel;
   #collabWebhook?: Webhook;
   #collabAliasPrefix?: string;
-  /** 协作频道 Webhook ID → 归属 Bot 信息缓存（自动把朋友碳基/carbon-don 的 Webhook 映射到其 Bot ID） */
+  /** 协作频道 Webhook ID → 归属 Bot 信息缓存（自动把外部 silico 实例的 Webhook 映射到其 Bot ID） */
   #collabWebhookOwners = new Map<string, { botId?: string; botName?: string; name: string }>();
   #collabWebhooksFetchedAt = 0;
   /** 单聊独立文字频道的专属 Application Webhook 缓存（channelId → Webhook） */
@@ -671,7 +671,7 @@ export class DiscordTransport implements ChatTransport {
 
     for (const query of names) {
       const lower = query.toLowerCase();
-      // 1. 优先匹配协作服务器的外部 Role（如朋友 carbon-don 创建的 @后端 Role）
+      // 1. 优先匹配协作服务器的外部 Role（如外部 silico 实例创建的 @后端 Role）
       const roleHit = roles.find(
         (r) =>
           !r.managed &&
@@ -953,7 +953,7 @@ export class DiscordTransport implements ChatTransport {
       const soloChannelDeleted = await deleteSoloChannel(
         guild,
         oldMember.threadId,
-        `carbon-don switched ${oldMember.alias} solo -> ${newMember.scope}`,
+        `silico switched ${oldMember.alias} solo -> ${newMember.scope}`,
       );
       return { roleDeleted: true, soloChannelDeleted };
     }
@@ -3151,7 +3151,7 @@ export class DiscordTransport implements ChatTransport {
     if (!canManageMessages && skippedUserMsgs > 0) {
       return (
         `🧹 已清空 **${deleted}** 条小弟/Bot 消息（跳过 ${skippedUserMsgs} 条你自己发的消息）。\n` +
-        `💡 若要一键连你的消息也清空：去 Discord **服务器设置 → 身份组 → Carbon Don** 打开 **「管理消息 (Manage Messages)」** 权限即可（不用重拉 Bot）。`
+        `💡 若要一键连你的消息也清空：去 Discord **服务器设置 → 身份组 → 硅基管家** 打开 **「管理消息 (Manage Messages)」** 权限即可（不用重拉 Bot）。`
       );
     }
     return `🧹 已清空当前频道 **${deleted}** 条消息（在场小弟不受影响）。`;

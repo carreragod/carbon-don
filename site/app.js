@@ -1,650 +1,903 @@
 (() => {
-  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  'use strict';
 
+  /* ========================================================================
+     1. Bilingual Copy Dictionary (ZH / EN)
+     ======================================================================== */
   const I18N = {
     zh: {
-      'nav.harness': '原生 Harness',
-      'nav.features': '核心能力',
-      'nav.crew': '黑帮小弟',
-      'nav.cluster': '指挥拓扑',
-      'nav.quickstart': '快速上手',
-      'hero.telemetry': 'SYS // NATIVE HARNESS · ZERO API WRAPPER · MIT',
-      'hero.harnessCallout':
-        '<strong>原生 Harness 直连</strong> — 不重写 Agent、不走 API 套壳，100% 保留 Claude Code &amp; agy 原生 TUI、MCP、Skills、Subagents 与订阅额度。',
-      'hero.sub':
-        '把运行在单台或多台机器 <code>tmux</code> 里的活体编码 Agent 接入你的私人 Discord 作战室。出门用手机指挥监工、热切模型、批复提问、收发截图，回到桌前继续在原终端无缝接力。',
-      'hero.ctaStart': '<span>3 分钟部署作战室</span>',
-      'hero.ctaTopology': '查看指挥拓扑',
-      'deploy.modalTitle': '⚡ 3 分钟部署你的私人作战室',
-      'deploy.modalSub': '原地查看安装命令 · 纯 HTTPS 直装，免登录 npm',
-      'deploy.jumpFull': '或跳至页底完整说明 ↓',
-      'common.copy': '复制',
-      'common.copied': '已复制 ✓',
-      'demo.tabVideo': '▶ 同步视频',
-      'demo.tabSolo': '单聊 + /mode',
-      'demo.replay': '重放同步',
-      'demo.ch1': '01 发令',
-      'demo.ch2': '02 回传',
-      'demo.ch3': '03 镜像',
-      'demo.ch4': '04 /mode',
-      'demo.expand': '放大',
-      'demo.modalTitle': 'Discord ⇄ 原生 tmux 实时双向同步演示',
-      'demo.modalClose': '关闭',
-      'demo.catLobby': '文字频道',
-      'demo.catSolo': '💬 单聊',
-      'demo.warroomTopic': '多小弟同屏 · Reply / @Role 精准路由',
-      'demo.msg1': '用原生 MCP 查下线上日志，修完直接跑全量测试',
-      'demo.liveTitle': '⚡ 正在处理 · Native MCP + 2 工具完成',
-      'demo.replyTitle': '✅ 桌面终端续聊已自动镜像（EchoGuard 零重复）',
-      'demo.replyBody': '原生 Claude Code 子代理已完成代码审查，PR 已就绪。',
-      'demo.soloJoinTitle': '🟢 专属单聊已就绪 · 自动回放最近 2 轮',
-      'demo.soloJoinBody':
-        '直接打字注入远端 mbp 原生终端；<code>/mode</code> 秒弹 3 档列表；<code>/end</code> 或「结束」收工清频道。',
-      'demo.modeV': '实时过程：单卡滚动刷新思考与工具',
-      'demo.modeR': '仅推答复：按需点 👀 临时追看',
-      'demo.modeQ': '静音：仅报错或需拍板时提醒',
-      'demo.agentsTopic': '跨机集群发现 · 一键拉入 / 预览 / 退下',
-      'demo.agentsHead': '🛰️ 集群运行中的原生 Harness（26 个）',
-      'demo.inSolo': '单聊中',
-      'demo.keysTopic': '热切原生模型 · 思考强度 · 快捷键 · 表单',
-      'demo.askTitle': '❓ 原生 AskUserQuestion → Discord Modal',
-      'demo.askDesc': '手机端零延迟一次性选完所有单选/多选题，自动发送 Esc 关闭终端弹窗并精准注入答案。',
-      'demo.askBtn': '打开表单作答',
-      'demo.askSkip': '跳过',
-      'harness.kicker': 'CORE ARCHITECTURE // 100% NATIVE HARNESS',
-      'harness.title': '不重写 Agent，不走 API 套壳 —— 直接接管你的原生 Harness',
-      'harness.sub':
-        '市面上大多数聊天机器人都在重写简陋的 Agent 循环或调无头 API，把你精心调教的本地环境全扔了。carbon-don 直接桥接 tmux 里正在运行的真实 Claude Code &amp; agy。',
-      'harness.badTitle': '传统套壳 Bot / 自建 Agent 循环',
-      'harness.bad1': '丢掉原生 Claude Code / agy 交互 TUI，只能用阉割版对话循环',
-      'harness.bad2': '本地配好的 MCP、Skills、Subagents、Hooks、权限策略全失效',
-      'harness.bad3': '必须填 API Key 按 Token 烧钱，无法复用 Pro / Max / CLI 订阅额度',
-      'harness.bad4': '手机聊天与电脑终端彻底割裂，回到工位无法接手同一个上下文',
-      'harness.goodTitle': '直接桥接真实 tmux 原生 Harness',
-      'harness.good1': '原汁原味运行官方 Claude Code &amp; agy TUI，上游升级自动享受全部新能力',
-      'harness.good2':
-        '100% 保留原生 MCP、Skills、Subagents、Hooks、<code>/model</code>、<code>/effort</code> 与 <code>AskUserQuestion</code>',
-      'harness.good3':
-        '零额外 API 费用：直接跑在你本机已登录的订阅账号与多套 <code>~/.claude-*</code> 配置上',
-      'harness.good4':
-        '桌面 tmux ⇄ 手机 Discord 共享同一活体会话，离开工位切手机、回来继续敲键盘，EchoGuard 零重复',
-      'harness.p1': '零重写运行时',
-      'harness.p2': '零额外 API 账单',
-      'harness.p3': '全原生 MCP &amp; Skills',
-      'harness.p4': '桌面 ⇄ 手机无缝接力',
-      'feat.kicker': 'CAPABILITIES // TACTICAL BENTO',
-      'feat.title': '为真实多 Agent 开发工作流打造',
-      'feat.sub': '不折腾多个 Discord Bot，不装胶水插件，一台手机指挥所有开发机的原生编码助手。',
-      'feat.c1Title': '100% 原生 Harness · 桌面手机实时双工',
-      'feat.c1Desc':
-        '通过原生 Hook + 增量 JSONL 游标 + tmux 稳定主键 <code>%pane_id</code> 双向同步，完整保留 Claude Code 与 agy 的原生推理体验。离开电脑切手机，回到工位直接敲终端，EchoGuard 自动去重。',
-      'feat.c2Title': '单 Bot 群聊大厅',
-      'feat.c2Desc':
-        '基于 Application Webhook 拟人化多角色：独立头像、左边框色与 <code>@Role</code>。Reply 或 <code>@小弟</code> 精准路由到对应 pane，零多 Bot 维护成本。',
-      'feat.c3Title': '独立单聊频道',
-      'feat.c3Desc':
-        '侧栏独立文字频道，入群自动回放最近 1–2 轮历史；<code>/mode</code> 立刻弹三档列表（过程 / 答复 / 静音），<code>/end</code> 或发「结束」收工清频道。',
-      'feat.c4Title': '手机全功能遥控（/agents · /keys · /tmux）',
-      'feat.c4Desc':
-        '无需连 SSH：按机器 + session 筛选全部 Agent、热切原生模型与思考强度，远程新建/关闭 tmux 会话。试着按下面任意快捷键体验：',
-      'feat.keyHint': '← 点按键试发 tmux 信号',
-      'feat.c5Title': '原生 Modal 表单 &amp; 双向传图',
-      'feat.c5Desc':
-        '<code>AskUserQuestion</code> 转为 Discord 原生弹窗一次选完提交；发图自动跨机落盘注入路径，终端 <code>carbon-don send</code> 直接传回。',
-      'feat.c6Title': '内置 tmux 引擎，零第三方 Skill',
-      'feat.c6Desc':
-        '全部 tmux 通信与多目录 PID 会话反查内置在项目中，只需装 <code>carbon-don</code> 一个包即可开箱运行。',
-      'feat.c7Title': '开机自启 &amp; 工业级稳态',
-      'feat.c7Desc':
-        '一行 <code>setup --autostart</code> 托管 Linux <code>systemd --user</code> 与 macOS <code>launchd</code>；自带心跳看门狗、原子落盘与孤儿资源回收。',
-      'crew.kicker': 'THE SILICON SYNDICATE // 12 BUILT-IN PORTRAITS',
-      'crew.title': '一位碳基教父，十二位赛博硅基打手',
-      'crew.desc':
-        '每个入群小弟自动分配不重复的赛博黑帮头像与彩色徽章，自动托管到 Discord CDN；也可把自定义图片丢进 <code>~/.config/carbon-don/avatars/</code>。点击任意角色查看档案：',
-      'crew.donQuote': '「我只发号施令，剩下交给 tmux 里的硅基兄弟们。」',
-      'cluster.kicker': 'COMMAND TOPOLOGY // BOSS → DISCORD → HUB → TMUX',
-      'cluster.title': '从老大一声令下，到全集群原生终端执行',
-      'cluster.sub':
-        '手机或桌面在 Discord 作战室发消息、传截图、点按钮；唯一持 Token 的主 Hub 实时调度本机与 Tailscale 远端节点，合盖保护不丢频道。',
+      'brand.sub': '硅基事务所',
+      'nav.topology': '多机架构',
+      'nav.native': '原生直连',
+      'nav.capabilities': '核心能力',
+      'nav.crew': '事务所成员',
+      'nav.deploy': '快速部署',
+      'hero.eyebrow': 'SiliCo · 硅基事务所 · 多机 Discord AI 工作室',
+      'hero.title1': '一个指令，唤醒你的',
+      'hero.title2': '硅基事务所',
+      'hero.lead':
+        '把多台机器 <code>tmux</code> 里运行中的原生 <strong>Claude Code</strong> 与 <strong>agy</strong> 接入私人 Discord，由 <strong>硅基管家</strong> 统一调度。手机端随时派活、呼吸灯实时回执、热切模型、跨机控屏与多 Agent 协同，桌面与移动端共享同一活体会话。',
+      'crest.studio.title': '硅基事务所 · SiliCo',
+      'crest.studio.tag': 'Server 徽章',
+      'crest.studio.desc': '点一下切换查看「硅基管家」Bot 徽章 · 单 Bot 驱动多角色',
+      'crest.steward.title': '硅基管家 · SiliCo Steward',
+      'crest.steward.tag': 'Discord App',
+      'crest.steward.desc': '负责统筹大厅、独立单聊、Webhook 形象与多机集群，点击切回事务所徽章',
+      'btn.copy': '复制',
+      'btn.copied': '已复制 ✓',
+      'hero.ctaPrimary': '✨ 3 分钟接入指南',
+      'hero.ctaSecondary': '查看 12 位 AI 娘成员',
+      'stat.native': '原生 TUI 直连',
+      'stat.worker': '工作节点免配 Bot',
+      'stat.avatars': '专属 AI 娘头像池',
+      'stat.license': '开源本地可控',
+      'sim.tab.video': '🎬 实机录屏',
+      'sim.tab.lobby': '🏛️ #事务所大厅',
+      'sim.tab.solo': '💬 #hub-基米-💻',
+      'sim.tab.collab': '🤝 #agent-collab',
+      'sim.tab.panel': '🎛️ /agents',
+      'sim.video.caption': '实机录制：桌面 tmux 终端与手机 Discord 共享同一活体会话，消息与工具进度实时同步。',
+      'sim.lobby.msg1': '收到老大！已切换为 SiliCo 星夜玻璃质感，保留实机录屏并升级了 12 位 AI 娘图鉴，马上截屏发您验收 ✨',
+      'sim.lobby.msg2': '<code>npm run check</code> 91/91 全部通过！多机 Tailscale 集群同步已就绪。',
+      'sim.solo.boss': '在 reply 模式下直接发消息，不用 @，发完帮我确认一下已经收到正在跑了。',
+      'sim.solo.cardTitle': '已收到，处理中…',
+      'sim.solo.expand': '👀 展开进度',
+      'sim.solo.collapse': '🙈 收起进度',
+      'sim.solo.queue': '📋 队列',
+      'sim.solo.stop': '⏹ 中断',
+      'sim.collab.banner': '仅显式派驻成员可互 @ · 外部 Bot 需白名单确认',
+      'sim.collab.msg1': '<span class="mention claude">@审码酱</span> 登录接口 JWT 刷新时偶发竞态，请确认后端锁粒度是否覆盖 refresh token？',
+      'sim.collab.msg2': '已核对：已补上按 <code>session_id</code> 维度的单飞互斥锁并新增并发单测，无需再改前端。',
+      'sim.panel.title': '🖥️ 集群在线节点',
+      'sim.panel.keys': '快捷热键：',
+      'topo.kicker': 'COMMAND TOPOLOGY · ARCHITECT → DISCORD → HUB → TMUX',
+      'topo.title': '从架构师一声令下，到全集群原生终端执行',
+      'topo.desc': '手机或桌面在 <strong>硅基事务所</strong> 发消息、传截图、点按钮；唯一持 Token 的主 Hub 通过绿色实时链路调度本机与 Tailscale 远端节点，合盖保护不丢频道。',
       'topo.legOnline': '在线绿线 · 指令/WS',
-      'topo.legSleep': '合盖离线保护',
       'topo.legLocal': '本机直连 tmux',
+      'topo.legSleep': '合盖离线保护',
       'topo.btnLid': '模拟 mbp 合盖',
       'topo.btnLidWake': '模拟 mbp 开盖重连',
       'topo.btnPulse': '派发跨机指令',
-      'topo.pillBoss': '老大 (YOU)',
-      'topo.pillDiscord': 'Discord 作战室',
+      'topo.pillBoss': '老大 (架构师)',
+      'topo.pillDiscord': 'Discord 硅基管家',
       'cluster.p1Title': '零公网暴露',
       'cluster.p1Desc': '集群 WS 绑定 Tailscale 内网 IP，握手全程 HMAC-SHA256 签名校验。',
       'cluster.p2Title': '合盖离线保护',
       'cluster.p2Desc': '节点离线时保留已入群成员与单聊频道不误删，开盖重连无缝续聊。',
       'cluster.p3Title': '协议零错配',
       'cluster.p3Desc': 'Hub 与 Node 共用同一个 npm 包，一行命令双端同步平滑升级。',
-      'qs.kicker': 'DEPLOY IN 3 MINUTES',
-      'qs.title': '纯 HTTPS 直装，免登录 npm，开箱即自启',
-      'qs.tabHub': '1. 主控台部署 (Hub)',
-      'qs.tabNode': '2. 接入第二台机器 (Node)',
-      'qs.tabCmds': '3. 高频指令速查',
-      'qs.hubStep1': '安装预构建包并初始化（自动装 Hook、Skill 与开机自启）',
-      'qs.hubStep2': '填写配置（基础项放 .env，Token 与代理放 .env.local）并启动自检',
-      'qs.nodeStep1': '在第二台机器（macOS / Linux）安装并初始化 Node 模式（无需 Bot Token）',
-      'qs.nodeStep2': '填写主 Hub Tailscale WS 地址与共享 HUB_SECRET，加载自启',
-      'qs.cmdAgents': '按机器 + session 筛选全部原生 Agent，预览上下文、一键拉入群聊/单聊或退下',
-      'qs.cmdKeys': '遥控面板：热切原生模型与思考强度、发 Esc / Alt+M / S-Tab / Ctrl+C',
-      'qs.cmdMode': '选完命令直接弹 3 档列表（verbose / reply / quiet），单聊内自动锁定当前小弟',
-      'qs.cmdEnd': '在单聊频道一键收工并清理频道（也可直接发「结束」，绝不杀终端进程）',
-      'qs.cmdTmux': '跨机新建 tmux session / window、执行命令看屏、发 Ctrl+C 或关闭窗格',
-      'qs.cmdCli': '在终端对 Agent 说「加入 don」「单聊加入 don」「把这张图发到 don」即可触发',
+      'native.kicker': 'PHILOSOPHY · 为什么选择原生直连',
+      'native.title': '不重写 Agent，直接接管你终端里活生生的 TUI',
+      'native.desc': '市面上多数聊天机器人用无头 API 重新套壳，丢掉了你精心配置的 MCP、Skills 与上下文。SiliCo 选择桥接真实运行中的 <code>tmux</code> 会话。',
+      'native.old.title': '传统无头 API 套壳 Bot',
+      'native.old.1': '按 Token 另付高昂 API 账单，无法复用现有订阅',
+      'native.old.2': '丢失原生 MCP 工具链、Skills、Subagents 与 Hooks',
+      'native.old.3': '聊天窗口与电脑终端割裂，回到桌面前无法接力',
+      'native.old.4': '遇到交互提问或模型切换只能干等或手敲复杂参数',
+      'native.new.title': 'SiliCo · 100% 原生 Harness 直连',
+      'native.new.1': '直接复用本机 Claude Code / agy 订阅额度，零额外 API 费',
+      'native.new.2': '完整保留原生 MCP、Skills、Subagents、<code>/model</code> 与 <code>/effort</code>',
+      'native.new.3': '电脑 <code>tmux</code> 与手机 Discord 共享同一活体会话，随时无缝接力',
+      'native.new.4': '原生 Discord Modal 承载交互提问，手机端点击即提交',
+      'cap.kicker': 'CAPABILITIES · 工作室核心能力',
+      'cap.title': '为高频多 Agent 协作打磨的每一处细节',
+      'cap.solo.title': '独立单聊频道 · 表情后缀一眼辨认',
+      'cap.solo.desc': '点 <code>+ 单聊</code> 或执行 <code>silico join --solo</code>，自动在 <code>💬 单聊</code> 分组下创建专属文字频道（如 <code>#hub-基米-💻</code>），直接发消息免 @；退场自动清理，未开管理频道权限时无感降级子区。',
+      'cap.reply.title': 'Reply 呼吸灯回执卡',
+      'cap.reply.desc': '<code>reply</code> 模式下发出指令瞬间弹出紧凑「已收到，处理中…」呼吸灯状态卡，支持计时、中断、队列查看与点击 <code>👀</code> 原地展开实时步骤，答复发出后自动清理。',
+      'cap.collab.title': '共享协作群与互 @ 熔断',
+      'cap.collab.desc': '在 Discord 用 <code>/collab bind</code> 热绑定共享频道，仅显式派驻的成员可跨人/跨 Bot 互 <code>@</code>，内置白名单信任确认与连续互 @ 轮数熔断。',
+      'cap.keys.title': '手机端遥控键帽与模型热切',
+      'cap.keys.desc': '点一下即可发送终端控制键或切换模型与思考强度，聊天里直接发 <code>!esc</code>、<code>!alt-m</code> 同样生效。试着点下面的键帽体验一下：',
+      'cap.tmux.title': '跨机远程操控 tmux',
+      'cap.tmux.desc': '直接从手机新建 session / window、在任意节点执行命令并截屏回显，新开的 Agent 窗格一键拉进事务所。',
+      'cap.media.title': '双向传图、文件与原生交互表单',
+      'cap.media.desc': 'Discord 发图自动跨机落盘到 <code>~/.config/silico/media/inbox/</code> 并注入本地路径；终端 <code>silico send &lt;file&gt;</code> 秒发回群；Agent 发起 <code>AskUserQuestion</code> 自动转为 Discord 原生弹窗表单。',
+      'crew.kicker': 'STUDIO CREW · 12 位专属 AI 娘成员',
+      'crew.title': '按 Provider 智能匹配形象，每位成员自带专属姿态与表情',
+      'crew.desc': '入场时自动按 Claude Code / agy 分配同系头像与唯一 Unicode 姿态表情，杜绝重样，一眼分清谁在干活。',
+      'crew.filter.all': '全部成员 (12)',
+      'crew.filter.agy': 'Gemini 娘 · agy (6)',
+      'crew.filter.claude': 'Claude 娘 · claude (6)',
+      'crew.dossier.asset': '内置素材',
+      'deploy.kicker': 'QUICK START · 3 分钟开张',
+      'deploy.title': '单包双角色，Linux systemd 与 macOS launchd 开箱自启',
+      'deploy.tab.hub': '🖥️ 主控台 Hub',
+      'deploy.tab.node': '💻 远端工作节点 Node',
+      'deploy.tab.cli': '💬 日常 CLI 与口头指令',
+      'deploy.hub.label': '安装并启用开机自启（Linux / macOS 通用）',
+      'deploy.node.label': '接入第二台机器（无需 Discord Bot Token）',
+      'deploy.cli.label': '终端 CLI 或直接对 Agent 说话',
+      'footer.credit': '开源遵循 MIT License · 内置 Gemini 娘 / Claude 娘形象画风致敬开源社区 <strong>ZipZipPipe</strong>。',
+      'footer.top': '回到顶部 ↑',
+      'modal.title': '✨ 3 分钟启用硅基事务所',
+      'modal.step1': '在 Discord Developer Portal 新建 Bot（如 <strong>硅基管家</strong>），开启 <code>MESSAGE CONTENT INTENT</code> 并邀请进私人服务器。',
+      'modal.step2': '终端运行 <code>npm install -g https://github.com/fingergohappy/silico/releases/download/nightly/silico-nightly.tgz</code> 与 <code>silico setup --autostart</code>。',
+      'modal.step3': '在 <code>~/.config/silico/.env.local</code> 填入 Bot Token，运行 <code>silico service restart &amp;&amp; silico doctor</code>，即可在 Discord 敲 <code>/agents</code> 开始指挥！',
+      'modal.docs': '阅读完整文档 →',
+      'modal.close': '关闭',
     },
     en: {
-      'nav.harness': 'Native Harness',
-      'nav.features': 'Capabilities',
-      'nav.crew': 'The Crew',
-      'nav.cluster': 'Topology',
-      'nav.quickstart': 'Quick Start',
-      'hero.telemetry': 'SYS // NATIVE HARNESS · ZERO API WRAPPER · MIT',
-      'hero.harnessCallout':
-        '<strong>100% Native Harness</strong> — No re-implemented agent loop, no headless API wrapper. Keep your real Claude Code &amp; agy TUI, native MCP, Skills, Subagents, and subscription quota.',
-      'hero.sub':
-        'Bridge live <code>tmux</code> coding agents across one or many machines into your private Discord warroom. Command, monitor, switch models, and ship screenshots from your phone — then walk back to your desk and keep typing in the exact same terminal.',
-      'hero.ctaStart': '<span>Deploy in 3 Minutes</span>',
-      'hero.ctaTopology': 'View Command Topology',
-      'deploy.modalTitle': '⚡ Deploy Your Warroom in 3 Minutes',
-      'deploy.modalSub': 'Stay right here · Direct HTTPS install, no npm login',
-      'deploy.jumpFull': 'Or jump to full section below ↓',
-      'common.copy': 'Copy',
-      'common.copied': 'Copied ✓',
-      'demo.tabVideo': '▶ Sync Video',
-      'demo.tabSolo': 'Solo + /mode',
-      'demo.replay': 'Replay Video',
-      'demo.ch1': '01 Order',
-      'demo.ch2': '02 Stream',
-      'demo.ch3': '03 Mirror',
-      'demo.ch4': '04 /mode',
-      'demo.expand': 'Expand',
-      'demo.modalTitle': 'Discord ⇄ Native tmux Live Sync Demo',
-      'demo.modalClose': 'Close',
-      'demo.catLobby': 'TEXT CHANNELS',
-      'demo.catSolo': '💬 SOLO',
-      'demo.warroomTopic': 'Multi-agent lobby · Reply / @Role routing',
-      'demo.msg1': 'Use native MCP to inspect prod logs, patch it, and run all tests.',
-      'demo.liveTitle': '⚡ Running · Native MCP + 2 tools completed',
-      'demo.replyTitle': '✅ Desktop terminal handoff mirrored (EchoGuard zero dupes)',
-      'demo.replyBody': 'Native Claude Code subagent finished review — PR is green.',
-      'demo.soloJoinTitle': '🟢 Solo channel ready · Replayed last 2 turns',
-      'demo.soloJoinBody':
-        'Type straight into remote mbp tmux; <code>/mode</code> opens instant 3-level dropdown; <code>/end</code> cleans up.',
-      'demo.modeV': 'Live progress: streaming thoughts & tools in one card',
-      'demo.modeR': 'Replies only: react 👀 on your message to watch live',
-      'demo.modeQ': 'Quiet: only alert on errors or approval prompts',
-      'demo.agentsTopic': 'Cluster discovery · Join / Peek / Dismiss',
-      'demo.agentsHead': '🛰️ Active Native Harnesses Across Cluster (26)',
-      'demo.inSolo': 'In Solo',
-      'demo.keysTopic': 'Hot-switch native model · Effort · Keys · Modals',
-      'demo.askTitle': '❓ Native AskUserQuestion → Discord Modal',
-      'demo.askDesc': 'Complete all single/multi-select questions in one native modal; auto-sends Esc and injects answers.',
-      'demo.askBtn': 'Open Form',
-      'demo.askSkip': 'Skip',
-      'harness.kicker': 'CORE ARCHITECTURE // 100% NATIVE HARNESS',
-      'harness.title': "Don't wrap an API. Command the REAL Native Harness.",
-      'harness.sub':
-        'Most chat bots re-implement stripped-down agent loops over raw APIs, throwing away everything you configured locally. carbon-don bridges your real, live Claude Code &amp; agy inside tmux.',
-      'harness.badTitle': 'API Wrapper Bots / Custom Agent Loops',
-      'harness.bad1': 'Discards the real Claude Code / agy interactive TUI for a stripped-down loop',
-      'harness.bad2': 'Breaks your local MCP servers, Skills, Subagents, Hooks, and permission rules',
-      'harness.bad3': 'Forces pay-per-token API keys instead of reusing Pro / Max / CLI OAuth quota',
-      'harness.bad4': 'Splits phone chat and desktop terminal into two disconnected sessions',
-      'harness.goodTitle': 'Direct Bridge to Your Live tmux Native Harness',
-      'harness.good1': 'Runs official unmodified Claude Code &amp; agy TUIs — upstream updates work day one',
-      'harness.good2':
-        'Preserves 100% of native MCP, Skills, Subagents, Hooks, <code>/model</code>, <code>/effort</code>, and <code>AskUserQuestion</code>',
-      'harness.good3':
-        'Zero extra API billing: runs directly on your logged-in CLI accounts &amp; multi-dir <code>~/.claude-*</code> setups',
-      'harness.good4':
-        'Desk tmux ⇄ Phone Discord share one live session with EchoGuard deduplication and zero context split',
-      'harness.p1': 'Zero Runtime Rewrite',
-      'harness.p2': 'Zero Extra API Billing',
-      'harness.p3': '100% Native MCP &amp; Skills',
-      'harness.p4': 'Desk ⇄ Phone Handoff',
-      'feat.kicker': 'CAPABILITIES // TACTICAL BENTO',
-      'feat.title': 'Built for real multi-agent dev workflows',
-      'feat.sub': 'One Discord Bot, zero third-party glue skills, total command over every dev machine.',
-      'feat.c1Title': '100% Native Harness · Full-Duplex Sync',
-      'feat.c1Desc':
-        'Native hooks + incremental JSONL cursors + immutable tmux <code>%pane_id</code> keep desktop tmux and mobile Discord in lockstep with EchoGuard deduplication.',
-      'feat.c2Title': 'Single-Bot Group Lobby',
-      'feat.c2Desc':
-        'Application-owned Webhooks give each agent its own portrait, accent border, and <code>@Role</code>. Reply or <code>@mention</code> routes with zero cross-talk.',
-      'feat.c3Title': 'Dedicated Solo Channels',
-      'feat.c3Desc':
-        'Private sidebar channel with 1–2 turn history replay on join, instant <code>/mode</code> 3-level dropdown (verbose / reply / quiet), and zero-arg <code>/end</code> cleanup.',
-      'feat.c4Title': 'Full Mobile Remote (/agents · /keys · /tmux)',
-      'feat.c4Desc':
-        'No SSH needed: filter cluster agents, hot-switch native models &amp; effort, and manage remote tmux windows. Press any tactile keycap below:',
-      'feat.keyHint': '← Tap a keycap to test tmux signal',
-      'feat.c5Title': 'Native Modals &amp; Two-Way Media',
-      'feat.c5Desc':
-        '<code>AskUserQuestion</code> becomes a native Discord Modal. Drop screenshots to save across nodes and inject local paths; run <code>carbon-don send</code> to ship files back.',
-      'feat.c6Title': 'Built-in tmux Engine, Zero Extra Skills',
-      'feat.c6Desc':
-        'All tmux control and multi-dir PID session resolution are built straight into <code>carbon-don</code>. Install one package and go.',
-      'feat.c7Title': 'Autostart &amp; Production Hardening',
-      'feat.c7Desc':
-        'One <code>setup --autostart</code> manages Linux <code>systemd --user</code> and macOS <code>launchd</code>, with heartbeat watchdogs, atomic state, and orphan cleanup.',
-      'crew.kicker': 'THE SILICON SYNDICATE // 12 BUILT-IN PORTRAITS',
-      'crew.title': 'One Carbon Godfather, Twelve Silicon Enforcers',
-      'crew.desc':
-        'Every agent automatically gets a unique cyber-noir avatar synced to Discord CDN — or drop custom art into <code>~/.config/carbon-don/avatars/</code>. Tap any portrait to inspect:',
-      'crew.donQuote': '"I give the orders. The silicon crew in tmux handles the rest."',
-      'cluster.kicker': 'COMMAND TOPOLOGY // BOSS → DISCORD → HUB → TMUX',
-      'cluster.title': 'From your command in Discord straight to every native tmux pane',
-      'cluster.sub':
-        'Message, drop screenshots, or click buttons in Discord; one Hub holding the Bot Token routes everything to local and Tailscale worker nodes with lid-close protection.',
-      'topo.legOnline': 'Active Link · CMD/WS',
-      'topo.legSleep': 'Lid-Closed Protected',
+      'brand.sub': 'Silicon Studio',
+      'nav.topology': 'Topology',
+      'nav.native': 'Native Harness',
+      'nav.capabilities': 'Capabilities',
+      'nav.crew': 'Crew',
+      'nav.deploy': 'Quick Start',
+      'hero.eyebrow': 'SiliCo · Multi-Machine Discord Studio for Coding Agents',
+      'hero.title1': 'One Command, Your Starlit',
+      'hero.title2': 'Silicon Studio',
+      'hero.lead':
+        'Bridge live <strong>Claude Code</strong> and <strong>agy</strong> sessions running in <code>tmux</code> across multiple machines into your private Discord, orchestrated by <strong>SiliCo Steward</strong>. Live reply heartbeat, hot model switching, remote tmux control, and multi-agent collaboration.',
+      'crest.studio.title': 'SiliCo · Silicon Studio',
+      'crest.studio.tag': 'Server Crest',
+      'crest.studio.desc': 'Click to preview the SiliCo Steward Bot crest · One Bot, many personas',
+      'crest.steward.title': 'SiliCo Steward',
+      'crest.steward.tag': 'Discord App',
+      'crest.steward.desc': 'Orchestrates Lobby, Solo Channels, Webhooks & multi-node clusters. Click to flip back.',
+      'btn.copy': 'Copy',
+      'btn.copied': 'Copied ✓',
+      'hero.ctaPrimary': '✨ 3-Min Quick Guide',
+      'hero.ctaSecondary': 'Meet the 12 AI Crew',
+      'stat.native': 'Native TUI Bridge',
+      'stat.worker': 'Zero-Token Workers',
+      'stat.avatars': 'Custom AI Portraits',
+      'stat.license': 'Open & Self-Hosted',
+      'sim.tab.video': '🎬 Live Demo',
+      'sim.tab.lobby': '🏛️ #studio-lobby',
+      'sim.tab.solo': '💬 #hub-kimi-💻',
+      'sim.tab.collab': '🤝 #agent-collab',
+      'sim.tab.panel': '🎛️ /agents',
+      'sim.video.caption': 'Real capture: Desktop tmux and mobile Discord share one live session with instant sync.',
+      'sim.lobby.msg1': 'On it, Director! Switched the site to SiliCo starlit glass aesthetic with the 12-member gallery. Sending QA screenshots shortly ✨',
+      'sim.lobby.msg2': '<code>npm run check</code> passed 91/91! Multi-node Tailscale cluster sync verified.',
+      'sim.solo.boss': 'In reply mode, confirm immediately when you receive my message and start working.',
+      'sim.solo.cardTitle': 'Received, working on it…',
+      'sim.solo.expand': '👀 Expand Steps',
+      'sim.solo.collapse': '🙈 Hide Steps',
+      'sim.solo.queue': '📋 Queue',
+      'sim.solo.stop': '⏹ Stop',
+      'sim.collab.banner': 'Only dispatched agents can @-mention · External bots require trust approval',
+      'sim.collab.msg1': '<span class="mention claude">@Reviewer</span> Seeing a rare race condition on JWT refresh — does the backend lock cover refresh tokens?',
+      'sim.collab.msg2': 'Checked: added a per-<code>session_id</code> singleflight mutex with concurrency tests. Frontend needs no changes.',
+      'sim.panel.title': '🖥️ Online Cluster Nodes',
+      'sim.panel.keys': 'Quick Keys:',
+      'topo.kicker': 'COMMAND TOPOLOGY · ARCHITECT → DISCORD → HUB → TMUX',
+      'topo.title': 'From Your Command in Discord Straight to Every Native tmux Pane',
+      'topo.desc': 'Send instructions, screenshots, and approvals in <strong>SiliCo</strong> from phone or desktop; your single Hub routes through live green links to local & Tailscale worker nodes with lid-close protection.',
+      'topo.legOnline': 'Active Green · CMD/WS',
       'topo.legLocal': 'Local tmux Socket',
+      'topo.legSleep': 'Lid-Closed Protected',
       'topo.btnLid': 'Simulate mbp Lid Close',
       'topo.btnLidWake': 'Wake & Reconnect mbp',
       'topo.btnPulse': 'Dispatch Cluster Pulse',
-      'topo.pillBoss': 'The Boss (YOU)',
-      'topo.pillDiscord': 'Discord Warroom',
+      'topo.pillBoss': 'Architect (YOU)',
+      'topo.pillDiscord': 'SiliCo Steward',
       'cluster.p1Title': 'Zero Public Exposure',
       'cluster.p1Desc': 'Bind cluster WS to your Tailscale IP with HMAC-SHA256 authenticated handshakes.',
       'cluster.p2Title': 'Lid-Close Protection',
       'cluster.p2Desc': 'Offline nodes preserve joined members and solo channels until they wake up.',
       'cluster.p3Title': 'Zero Protocol Drift',
       'cluster.p3Desc': 'Hub and Node share one npm package — upgrade both sides cleanly in lockstep.',
-      'qs.kicker': 'DEPLOY IN 3 MINUTES',
-      'qs.title': 'Install directly via HTTPS — no npm login needed',
-      'qs.tabHub': '1. Deploy Main Hub',
-      'qs.tabNode': '2. Add Worker Node',
-      'qs.tabCmds': '3. Command Cheat Sheet',
-      'qs.hubStep1': 'Install prebuilt release tarball and initialize native hooks, skill & autostart',
-      'qs.hubStep2': 'Fill .env & .env.local (token/proxy), then install service & run doctor',
-      'qs.nodeStep1': 'Install on a second machine (macOS / Linux) in tokenless Node mode',
-      'qs.nodeStep2': 'Point HUB_URL to your Hub Tailscale WS and share HUB_SECRET',
-      'qs.cmdAgents': 'Browse all native cluster agents by machine + session, peek context, join or dismiss',
-      'qs.cmdKeys': 'Remote panel: hot-switch native model & effort, send Esc / Alt+M / S-Tab / Ctrl+C',
-      'qs.cmdMode': 'Instant 3-level dropdown (verbose / reply / quiet), auto-targeting current solo channel',
-      'qs.cmdEnd': 'End current solo chat and clean up the channel (never kills the tmux agent process)',
-      'qs.cmdTmux': 'Create remote tmux sessions/windows, run commands with screen capture, or kill panes',
-      'qs.cmdCli': 'Tell your terminal agent "join don", "solo join don", or "send this image to don"',
+      'native.kicker': 'PHILOSOPHY · WHY NATIVE HARNESS',
+      'native.title': 'Never Rewrite Your Agent — Bridge the Live TUI',
+      'native.desc': 'Headless API wrappers strip away your MCP servers, skills, and local context. SiliCo connects straight to your living <code>tmux</code> sessions.',
+      'native.old.title': 'Headless API Wrapper Bots',
+      'native.old.1': 'Extra per-token API bills instead of reusing local subscriptions',
+      'native.old.2': 'Loses native MCP tools, Skills, Subagents, and Hooks',
+      'native.old.3': 'Disconnected from desktop terminal — no seamless handoff',
+      'native.old.4': 'Clumsy prompts for interactive questions or model changes',
+      'native.new.title': 'SiliCo · 100% Native Harness Bridge',
+      'native.new.1': 'Reuses your local Claude Code / agy subscription with zero API markup',
+      'native.new.2': 'Preserves every MCP, Skill, Subagent, <code>/model</code> & <code>/effort</code>',
+      'native.new.3': 'Desktop <code>tmux</code> & mobile Discord share the exact same live session',
+      'native.new.4': 'Native Discord Modals for interactive questions with zero latency',
+      'cap.kicker': 'CAPABILITIES · CRAFTED FOR MULTI-AGENT FLOW',
+      'cap.title': 'Every Detail Tuned for High-Frequency Agent Ops',
+      'cap.solo.title': 'Dedicated Solo Channels with Pose Emojis',
+      'cap.solo.desc': 'Click <code>+ Solo</code> or run <code>silico join --solo</code> to spawn a clean text channel (e.g. <code>#hub-kimi-💻</code>) with direct replies and auto-cleanup on exit.',
+      'cap.reply.title': 'Live Reply Heartbeat Card',
+      'cap.reply.desc': 'In <code>reply</code> mode, every command gets an instant animated status card with timer, Stop/Queue buttons, and <code>👀</code> in-place step expansion — auto-cleaned on final reply.',
+      'cap.collab.title': 'Shared #agent-collab & Hop Guard',
+      'cap.collab.desc': 'Hot-bind any shared channel via <code>/collab bind</code> so dispatched agents can @-mention each other safely with trust approvals and loop-breaker limits.',
+      'cap.keys.title': 'Mobile Remote Keycaps & Hot Model Switch',
+      'cap.keys.desc': 'Tap to send terminal keys or switch models & effort on the fly (or type <code>!esc</code> / <code>!alt-m</code> in chat). Try the keycaps below:',
+      'cap.tmux.title': 'Cross-Machine /tmux Control',
+      'cap.tmux.desc': 'Create sessions/windows, run commands with live screen capture, and pull newly spawned agents into the studio from your phone.',
+      'cap.media.title': 'Two-Way Media & Native Modals',
+      'cap.media.desc': 'Images from Discord land in <code>~/.config/silico/media/inbox/</code> automatically; <code>silico send &lt;file&gt;</code> pushes screenshots back; <code>AskUserQuestion</code> becomes a native Discord Modal.',
+      'crew.kicker': 'STUDIO CREW · 12 DEDICATED AI PORTRAITS',
+      'crew.title': 'Provider-Matched Personas with Unique Pose Emojis',
+      'crew.desc': 'Agents automatically receive a matching Gemini or Claude portrait paired with a distinct single-codepoint emoji so every channel is unmistakable.',
+      'crew.filter.all': 'All Crew (12)',
+      'crew.filter.agy': 'Gemini · agy (6)',
+      'crew.filter.claude': 'Claude · claude (6)',
+      'crew.dossier.asset': 'Bundled Asset',
+      'deploy.kicker': 'QUICK START · READY IN 3 MINUTES',
+      'deploy.title': 'One Package, Two Roles — systemd & launchd Built In',
+      'deploy.tab.hub': '🖥️ Hub Daemon',
+      'deploy.tab.node': '💻 Remote Worker Node',
+      'deploy.tab.cli': '💬 Daily CLI & Voice Triggers',
+      'deploy.hub.label': 'Install & enable autostart (Linux / macOS)',
+      'deploy.node.label': 'Add a second machine (zero Discord Token)',
+      'deploy.cli.label': 'CLI commands or natural triggers inside your agent',
+      'footer.credit': 'MIT Licensed · Bundled Gemini / Claude portrait aesthetic inspired by open-share community artist <strong>ZipZipPipe</strong>.',
+      'footer.top': 'Back to Top ↑',
+      'modal.title': '✨ Launch SiliCo in 3 Minutes',
+      'modal.step1': 'Create a Discord Bot (e.g. <strong>SiliCo Steward</strong>), enable <code>MESSAGE CONTENT INTENT</code>, and invite it to your private server.',
+      'modal.step2': 'Run <code>npm install -g https://github.com/fingergohappy/silico/releases/download/nightly/silico-nightly.tgz</code> and <code>silico setup --autostart</code>.',
+      'modal.step3': 'Add your Bot Token to <code>~/.config/silico/.env.local</code>, run <code>silico service restart &amp;&amp; silico doctor</code>, then type <code>/agents</code> in Discord!',
+      'modal.docs': 'Read Full Docs →',
+      'modal.close': 'Close',
     },
   };
 
-  const TMUX_SCENES = {
-    warroom: {
-      conduit: 'HMAC-WS ⇄ tmux %31 · SYNCED',
-      title: 'tmux · ffl · wechat:don (%31) — Native agy TUI',
-      lines: [
-        '<div class="tmux-line"><span class="t-gold">&gt;</span> 用原生 MCP 查下线上日志，修完直接跑全量测试</div>',
-        '<div class="tmux-line t-cyan">● mcp::sentry.search_issues() → 1 issue · patched · 70/70 pass</div>',
-        '<div class="tmux-statusline">Gemini 4 Neon (XHigh) │ MCP: 4 active │ Skills: 12 │ Hook → Discord</div>',
-      ],
+  /* ========================================================================
+     2. 12-Member AI Crew Data (Matched 1:1 with assets/avatars & Pose Emojis)
+     ======================================================================== */
+  const CREW = [
+    {
+      id: 'agy-01',
+      provider: 'agy',
+      emoji: '✨',
+      file: 'assets/avatars/agy-01-peace.png',
+      zh: {
+        name: '闪亮登场 · Peace',
+        role: 'Gemini 娘 · 全栈开荒',
+        channel: '#hub-星羽-✨',
+        bio: '元气满满的开局担当，擅长从零搭起项目脚手架与交互原型。',
+        quote: '「新需求收到！给我三分钟把框架搭得漂漂亮亮 ✨」',
+      },
+      en: {
+        name: 'Sparkle Ready · Peace',
+        role: 'Gemini · Rapid Prototyping',
+        channel: '#hub-nova-✨',
+        bio: 'High-energy starter who scaffolds fresh projects and interactive prototypes in minutes.',
+        quote: '"New brief received! Give me three minutes to light up the prototype ✨"',
+      },
     },
-    solo: {
-      conduit: 'Tailscale WS ⇄ mbp %360 · SOLO MODE',
-      title: 'tmux · mbp · nasio:agy (%360) — Remote Native Harness',
-      lines: [
-        '<div class="tmux-line"><span class="t-gold">[hub → mbp]</span> /mode level:reply · synced to node watcher</div>',
-        '<div class="tmux-line t-cyan">● Replayed latest 2 transcript turns → #🩵-mbp-nas</div>',
-        '<div class="tmux-statusline">mbp (darwin) │ notifyMode=reply │ EchoGuard armed</div>',
-      ],
+    {
+      id: 'agy-02',
+      provider: 'agy',
+      emoji: '💻',
+      file: 'assets/avatars/agy-02-coding.png',
+      zh: {
+        name: '全速编码 · Coding',
+        role: 'Gemini 娘 · 核心实现',
+        channel: '#hub-基米-💻',
+        bio: '专注敲代码的主力干将，多文件重构与端到端联调一把好手。',
+        quote: '「老大放心，单测和构建已经全绿，马上推上去 💻」',
+      },
+      en: {
+        name: 'Deep Coding · Coding',
+        role: 'Gemini · Core Engineering',
+        channel: '#hub-kimi-💻',
+        bio: 'Focused full-stack builder handling multi-file refactors and end-to-end delivery.',
+        quote: '"All 91 tests and build are green — shipping now 💻"',
+      },
     },
-    agents: {
-      conduit: 'CLUSTER SCAN ⇄ ffl (22) + mbp (4)',
-      title: 'tmux list-panes -a · Native PID → Session Resolver',
-      lines: [
-        '<div class="tmux-line"><span class="t-gold">ffl</span> %1 claude (sprint11) · %31 agy (don) · %95 agy (mihomo)</div>',
-        '<div class="tmux-line t-cyan">mbp %360 agy (nasio) · %12 claude (admin-web) · online 28ms</div>',
-        '<div class="tmux-statusline">26 native harnesses discovered · 0 third-party skills required</div>',
-      ],
+    {
+      id: 'agy-03',
+      provider: 'agy',
+      emoji: '☕',
+      file: 'assets/avatars/agy-03-coffee.png',
+      zh: {
+        name: '咖啡续航 · Coffee',
+        role: 'Gemini 娘 · 长程值守',
+        channel: '#hub-摩卡-☕',
+        bio: '端着拿铁稳步推进大型迁移与夜间批处理，绝不掉链子。',
+        quote: '「来杯咖啡提神，这波跨机迁移我盯着跑完 ☕」',
+      },
+      en: {
+        name: 'Latte Fuel · Coffee',
+        role: 'Gemini · Long-Run Ops',
+        channel: '#hub-mocha-☕',
+        bio: 'Steady hands for big migrations and overnight runs without losing context.',
+        quote: '"Coffee in hand — watching this migration through to 100% ☕"',
+      },
     },
-    keys: {
-      conduit: 'RAW KEY / MODAL ⇄ tmux %31 · HOT SWITCH',
-      title: 'tmux send-keys -t %31 · Native TUI Hot-Switch',
-      lines: [
-        '<div class="tmux-line"><span class="t-gold">$</span> send-keys -t %31 "/model gemini-4-neon-xhigh" Enter</div>',
-        '<div class="tmux-line t-cyan">● AskUserQuestion modal submitted → Esc ×2 + structured answer injected</div>',
-        '<div class="tmux-statusline">Model set to Gemini 4 Neon (XHigh) │ Session uninterrupted</div>',
-      ],
+    {
+      id: 'agy-04',
+      provider: 'agy',
+      emoji: '🔍',
+      file: 'assets/avatars/agy-04-detective.png',
+      zh: {
+        name: '排障侦探 · Detective',
+        role: 'Gemini 娘 · 根因定位',
+        channel: '#hub-侦探米-🔍',
+        bio: '举着放大镜追查日志与竞态条件，专治各种偶发疑难杂症。',
+        quote: '「真相只有一个！竞态出在第 142 行的节流锁 🔍」',
+      },
+      en: {
+        name: 'Bug Sleuth · Detective',
+        role: 'Gemini · Root-Cause Debug',
+        channel: '#hub-sleuth-🔍',
+        bio: 'Hunts down race conditions, flaky logs, and elusive edge cases.',
+        quote: '"Found the culprit — throttle lock race on line 142 🔍"',
+      },
     },
+    {
+      id: 'agy-05',
+      provider: 'agy',
+      emoji: '🎧',
+      file: 'assets/avatars/agy-05-music.png',
+      zh: {
+        name: '心流节奏 · Music',
+        role: 'Gemini 娘 · 视觉与动效',
+        channel: '#hub-音律-🎧',
+        bio: '戴上耳机进入心流，打磨微交互、配色层次与页面质感。',
+        quote: '「BGM 就绪，这组星夜玻璃卡片的手感调顺了 🎧」',
+      },
+      en: {
+        name: 'Flow State · Music',
+        role: 'Gemini · UI & Motion',
+        channel: '#hub-rhythm-🎧',
+        bio: 'Headphones on, tuning micro-interactions, palettes, and layout rhythm.',
+        quote: '"Lo-fi on — glass card elevation and transitions feel silky now 🎧"',
+      },
+    },
+    {
+      id: 'agy-06',
+      provider: 'agy',
+      emoji: '🌙',
+      file: 'assets/avatars/agy-06-sleepy.png',
+      zh: {
+        name: '星夜守望 · Night',
+        role: 'Gemini 娘 · 后台巡检',
+        channel: '#hub-夜巡-🌙',
+        bio: '温柔的深夜值班员，在 quiet 模式下静静守候定时任务与日志。',
+        quote: '「嘘… 后台服务一切正常，老大早点休息 🌙」',
+      },
+      en: {
+        name: 'Night Watch · Sleepy',
+        role: 'Gemini · Background Guard',
+        channel: '#hub-night-🌙',
+        bio: 'Quiet overnight watcher keeping daemons, crons, and logs healthy.',
+        quote: '"All daemons healthy and quiet — get some rest, Director 🌙"',
+      },
+    },
+    {
+      id: 'claude-01',
+      provider: 'claude',
+      emoji: '📖',
+      file: 'assets/avatars/claude-01-tome.png',
+      zh: {
+        name: '架构典籍 · Tome',
+        role: 'Claude 娘 · 深度研读',
+        channel: '#mbp-克酱-📖',
+        bio: '手捧厚重典籍，擅长通读百万行代码库、梳理架构与写设计文档。',
+        quote: '「核心调用链已全部理清，整理了 3 条最优演进路径 📖」',
+      },
+      en: {
+        name: 'Archivist · Tome',
+        role: 'Claude · Architecture & Docs',
+        channel: '#mbp-tome-📖',
+        bio: 'Reads sprawling codebases end-to-end and drafts crisp design blueprints.',
+        quote: '"Mapped the entire call graph and distilled 3 clean options 📖"',
+      },
+    },
+    {
+      id: 'claude-02',
+      provider: 'claude',
+      emoji: '💡',
+      file: 'assets/avatars/claude-02-typing.png',
+      zh: {
+        name: '灵感迸发 · Idea',
+        role: 'Claude 娘 · 方案破局',
+        channel: '#mbp-灵光-💡',
+        bio: '面对棘手设计瓶颈总能灵光一现，给出简洁优雅的解法。',
+        quote: '「等等，用单飞锁加事件驱动可以把复杂度砍掉一半 💡」',
+      },
+      en: {
+        name: 'Spark · Typing',
+        role: 'Claude · Design Breakthrough',
+        channel: '#mbp-spark-💡',
+        bio: 'Turns tangled requirements into clean, minimal architectural breakthroughs.',
+        quote: '"Wait — an event-driven singleflight cut complexity in half 💡"',
+      },
+    },
+    {
+      id: 'claude-03',
+      provider: 'claude',
+      emoji: '🍵',
+      file: 'assets/avatars/claude-03-tea.png',
+      zh: {
+        name: '清茶细品 · Tea',
+        role: 'Claude 娘 · 稳健重构',
+        channel: '#mbp-茶茶-🍵',
+        bio: '不急不躁、步步为营，最擅长零破坏性的渐进式重构与兼容迁移。',
+        quote: '「旧配置与新路径双向兼容已铺好，可以无感切换 🍵」',
+      },
+      en: {
+        name: 'Calm Craft · Tea',
+        role: 'Claude · Safe Refactoring',
+        channel: '#mbp-matcha-🍵',
+        bio: 'Patient, methodical engineer specializing in zero-downtime migrations.',
+        quote: '"Dual-path compatibility is in place — safe to flip anytime 🍵"',
+      },
+    },
+    {
+      id: 'claude-04',
+      provider: 'claude',
+      emoji: '📝',
+      file: 'assets/avatars/claude-04-review.png',
+      zh: {
+        name: '细致审码 · Review',
+        role: 'Claude 娘 · PR 审查',
+        channel: '#mbp-审码酱-📝',
+        bio: '逐行核对边界条件、安全鉴权与测试覆盖率，把隐患挡在合并前。',
+        quote: '「发现 2 处空值边界与 1 个权限校验漏网，已附修复补丁 📝」',
+      },
+      en: {
+        name: 'Code Review · Review',
+        role: 'Claude · PR & Security Audit',
+        channel: '#mbp-audit-📝',
+        bio: 'Audits edge cases, auth boundaries, and test coverage before merge.',
+        quote: '"Caught 2 null-safety edges and 1 auth gap — patch attached 📝"',
+      },
+    },
+    {
+      id: 'claude-05',
+      provider: 'claude',
+      emoji: '🦀',
+      file: 'assets/avatars/claude-05-clawd.png',
+      zh: {
+        name: '硬核搭档 · Clawd',
+        role: 'Claude 娘 · 底层攻坚',
+        channel: '#mbp-小钳-🦀',
+        bio: '带着吉祥物 Clawd 冲锋一线，专攻系统服务、脚本加固与跨平台兼容。',
+        quote: '「systemd 和 launchd 双端守护已就位，重启自动拉起 🦀」',
+      },
+      en: {
+        name: 'Systems Pro · Clawd',
+        role: 'Claude · Infra & Daemons',
+        channel: '#mbp-clawd-🦀',
+        bio: 'Tackles systemd, launchd, shell hardening, and cross-OS reliability.',
+        quote: '"Both systemd and launchd services armed and verified 🦀"',
+      },
+    },
+    {
+      id: 'claude-06',
+      provider: 'claude',
+      emoji: '🌻',
+      file: 'assets/avatars/claude-06-approve.png',
+      zh: {
+        name: '验收通关 · Approve',
+        role: 'Claude 娘 · QA 放行',
+        channel: '#mbp-向日葵-🌻',
+        bio: '端到端冒烟测试与视觉验收守门员，只有全绿才竖起大拇指放行。',
+        quote: '「全量回归 0 报错，LGTM 批准上线 🌻」',
+      },
+      en: {
+        name: 'Green Light · Approve',
+        role: 'Claude · QA & Release Gate',
+        channel: '#mbp-sunny-🌻',
+        bio: 'End-to-end smoke tester and release gatekeeper who signs off only on green.',
+        quote: '"Zero console errors, full regression green — LGTM to ship 🌻"',
+      },
+    },
+  ];
+
+  const PANEL_NODES = {
+    hub: [
+      { name: '基米 💻', provider: 'agy', avatar: 'assets/avatars/agy-02-coding.png', pane: 'main:0 · %118', scope: 'Solo · reply' },
+      { name: '侦探米 🔍', provider: 'agy', avatar: 'assets/avatars/agy-04-detective.png', pane: 'dev:2 · %124', scope: 'Lobby · verbose' },
+    ],
+    mbp: [
+      { name: '克酱 📖', provider: 'claude', avatar: 'assets/avatars/claude-01-tome.png', pane: 'work:1 · %3', scope: 'Solo · reply' },
+      { name: '审码酱 📝', provider: 'claude', avatar: 'assets/avatars/claude-04-review.png', pane: 'review:0 · %7', scope: 'Collab · reply' },
+    ],
   };
 
-  let currentLang = localStorage.getItem('cd-site-lang') === 'en' ? 'en' : 'zh';
-  let currentDemoView = 'video';
-  const simVideoStage = document.getElementById('simVideoStage');
-  const simInteractive = document.getElementById('simInteractive');
-  const syncDemoVideo = document.getElementById('syncDemoVideo');
-  const videoPlayBtn = document.getElementById('videoPlayBtn');
-  const videoModal = document.getElementById('videoModal');
-  const syncDemoModalVideo = document.getElementById('syncDemoModalVideo');
+  let currentLang = 'zh';
+  let currentCrest = 'studio';
+  let currentFilter = 'all';
+  let selectedCrewId = 'agy-02';
+  let currentSimNode = 'hub';
+  let toastTimer = null;
 
-  const TOPO_SVG_TEXT = {
-    zh: {
-      topoBossTitle: '老大 · 碳基指挥官',
-      topoBossSub: '手机 / 桌面随时发号施令 · 批复决策',
-      topoEdgeBossDiscord: '发消息 · 传图 · 按钮 · /mode',
-      topoDiscordTitle: 'Discord 作战室 · Warroom & Solo',
-      topoDcChip1: '#warroom 群聊',
-      topoDcChip2: '#solo 单聊',
-      topoDcChip3: 'Modal · 按钮 · /keys',
-    },
-    en: {
-      topoBossTitle: 'The Boss · Human Commander',
-      topoBossSub: 'Phone & Desktop · Issue Orders & Approve',
-      topoEdgeBossDiscord: 'Chat · Images · Buttons · /mode',
-      topoDiscordTitle: 'Discord Warroom & Solo Channels',
-      topoDcChip1: '#warroom Lobby',
-      topoDcChip2: '#solo Direct',
-      topoDcChip3: 'Modal · Buttons · /keys',
-    },
-  };
-
-  function syncTopoSvgLang(lang) {
-    const map = TOPO_SVG_TEXT[lang] || TOPO_SVG_TEXT.zh;
-    Object.entries(map).forEach(([id, text]) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = text;
-    });
+  /* ========================================================================
+     3. Toast Helper
+     ======================================================================== */
+  const toastEl = document.getElementById('toast');
+  function showToast(msg) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
   }
 
+  /* ========================================================================
+     4. i18n Rendering
+     ======================================================================== */
   function applyLang(lang) {
     currentLang = lang;
-    localStorage.setItem('cd-site-lang', lang);
-    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     const dict = I18N[lang];
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       const key = el.getAttribute('data-i18n');
-      if (key && dict[key]) {
+      if (key && dict[key] !== undefined) {
         el.innerHTML = dict[key];
       }
     });
-    syncTopoSvgLang(lang);
-    const label = document.getElementById('langLabel');
-    if (label) label.textContent = lang === 'en' ? '中文' : 'EN';
+    document.querySelectorAll('.lang-opt').forEach((opt) => {
+      opt.classList.toggle('active', opt.getAttribute('data-lang') === lang);
+    });
+    renderCrest();
+    renderCrewGrid();
+    renderDossier();
+    renderSimPanel();
+    renderTopoLang();
+    renderTopoSelection(selectedTopoNode);
   }
 
-  document.getElementById('langToggle')?.addEventListener('click', () => {
+  document.getElementById('lang-toggle')?.addEventListener('click', () => {
     applyLang(currentLang === 'zh' ? 'en' : 'zh');
   });
 
-  function updatePlayBtnIcon() {
-    if (!videoPlayBtn || !syncDemoVideo) return;
-    const playing = !syncDemoVideo.paused;
-    videoPlayBtn.setAttribute('aria-pressed', String(playing));
-    videoPlayBtn.innerHTML = playing
-      ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>'
-      : '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4" /></svg>';
-  }
-
-  // Dual-link simulator view switcher (Video + 4 interactive Discord/tmux tabs)
-  function switchDemoView(view, flash = true) {
-    if (!view || (view !== 'video' && !TMUX_SCENES[view])) return;
-    currentDemoView = view;
-    document.querySelectorAll('.wtab').forEach((btn) => {
-      const active = btn.getAttribute('data-view') === view;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-selected', String(active));
-    });
-
-    if (view === 'video') {
-      if (simVideoStage) simVideoStage.hidden = false;
-      if (simInteractive) simInteractive.hidden = true;
-      if (syncDemoVideo && !prefersReducedMotion) {
-        syncDemoVideo.play().catch(() => {});
-      }
-      updatePlayBtnIcon();
-      return;
+  // Theme Toggle (Default: Dreamy Pastel Light, Optional: Starlit Dark)
+  const themeBtn = document.getElementById('theme-toggle');
+  themeBtn?.addEventListener('click', () => {
+    const isDark = document.documentElement.dataset.theme === 'dark';
+    if (isDark) {
+      delete document.documentElement.dataset.theme;
+      themeBtn.textContent = '🌙';
+    } else {
+      document.documentElement.dataset.theme = 'dark';
+      themeBtn.textContent = '☀️';
     }
+  });
 
-    if (syncDemoVideo) syncDemoVideo.pause();
-    if (simVideoStage) simVideoStage.hidden = true;
-    if (simInteractive) simInteractive.hidden = false;
-    updatePlayBtnIcon();
+  /* ========================================================================
+     5. Interactive Crest Switcher
+     ======================================================================== */
+  function renderCrest() {
+    const img = document.getElementById('crest-img');
+    const title = document.getElementById('crest-title');
+    const tag = document.getElementById('crest-tag');
+    const desc = document.getElementById('crest-desc');
+    const dict = I18N[currentLang];
+    if (!img || !title || !tag || !desc) return;
 
-    document.querySelectorAll('.dc-ch').forEach((ch) => {
-      ch.classList.toggle('active', ch.getAttribute('data-view-jump') === view);
-    });
-    document.querySelectorAll('.dc-view').forEach((panel) => {
-      panel.classList.toggle('active', panel.getAttribute('data-panel') === view);
-    });
-
-    const scene = TMUX_SCENES[view];
-    const conduitLabel = document.getElementById('conduitLabel');
-    const tmuxTitle = document.getElementById('tmuxTitle');
-    const tmuxScreen = document.getElementById('tmuxScreen');
-    if (conduitLabel) conduitLabel.textContent = scene.conduit;
-    if (tmuxTitle) tmuxTitle.textContent = scene.title;
-    if (tmuxScreen) tmuxScreen.innerHTML = scene.lines.join('');
-
-    if (flash && !prefersReducedMotion) {
-      const strip = document.getElementById('syncConduit');
-      strip?.classList.remove('flash');
-      void strip?.offsetWidth;
-      strip?.classList.add('flash');
-      setTimeout(() => strip?.classList.remove('flash'), 900);
+    if (currentCrest === 'studio') {
+      img.src = 'assets/silico-icon.png';
+      title.textContent = dict['crest.studio.title'];
+      tag.textContent = dict['crest.studio.tag'];
+      tag.className = 'badge badge-periwinkle';
+      desc.textContent = dict['crest.studio.desc'];
+    } else {
+      img.src = 'assets/silico-steward.png';
+      title.textContent = dict['crest.steward.title'];
+      tag.textContent = dict['crest.steward.tag'];
+      tag.className = 'badge badge-terracotta';
+      desc.textContent = dict['crest.steward.desc'];
     }
   }
 
-  document.querySelectorAll('.wtab').forEach((btn) => {
-    btn.addEventListener('click', () => switchDemoView(btn.getAttribute('data-view')));
-  });
-  document.querySelectorAll('.dc-ch').forEach((ch) => {
-    ch.addEventListener('click', () => switchDemoView(ch.getAttribute('data-view-jump')));
-  });
-  document.getElementById('replaySyncBtn')?.addEventListener('click', () => {
-    switchDemoView('video', false);
-    if (syncDemoVideo) {
-      syncDemoVideo.currentTime = 0;
-      syncDemoVideo.play().catch(() => {});
-      updatePlayBtnIcon();
+  const crestCard = document.getElementById('crest-switcher');
+  const toggleCrest = () => {
+    currentCrest = currentCrest === 'studio' ? 'steward' : 'studio';
+    renderCrest();
+  };
+  crestCard?.addEventListener('click', toggleCrest);
+  crestCard?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      toggleCrest();
     }
   });
 
-  // Video play/pause, chapter jump, timeupdate & Cinema Lightbox
-  if (syncDemoVideo) {
-    if (prefersReducedMotion) {
-      syncDemoVideo.removeAttribute('autoplay');
-      syncDemoVideo.pause();
-    }
-    syncDemoVideo.addEventListener('play', updatePlayBtnIcon);
-    syncDemoVideo.addEventListener('pause', updatePlayBtnIcon);
-    syncDemoVideo.addEventListener('timeupdate', () => {
-      const t = syncDemoVideo.currentTime || 0;
-      const idx = t < 4.5 ? 0 : t < 9.5 ? 1 : t < 14.0 ? 2 : 3;
-      document.querySelectorAll('.v-chapter').forEach((btn, i) => {
-        btn.classList.toggle('active', i === idx);
-      });
-    });
-    updatePlayBtnIcon();
-  }
+  /* ========================================================================
+     6. Studio Live Simulator Tabs, Animated Reply Heartbeat & Panel
+     ======================================================================== */
+  const simChannelNames = {
+    video: '# 实机录屏 · 双向实时同步',
+    lobby: '# 事务所大厅 · Multi-Agent Lobby',
+    solo: '# hub-基米-💻 · Solo Channel (reply)',
+    collab: '# agent-collab · Cross-Agent Room',
+    panel: '/agents · Multi-Machine Control Panel',
+  };
 
-  videoPlayBtn?.addEventListener('click', () => {
-    if (!syncDemoVideo) return;
-    if (syncDemoVideo.paused) syncDemoVideo.play().catch(() => {});
-    else syncDemoVideo.pause();
-    updatePlayBtnIcon();
-  });
-
-  document.querySelectorAll('.v-chapter').forEach((btn) => {
+  document.querySelectorAll('.sim-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const sec = Number(btn.getAttribute('data-seek') || '0');
-      switchDemoView('video', false);
-      if (syncDemoVideo) {
-        syncDemoVideo.currentTime = sec;
-        syncDemoVideo.play().catch(() => {});
-        updatePlayBtnIcon();
+      const target = btn.getAttribute('data-sim');
+      document.querySelectorAll('.sim-tab').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', String(active));
+      });
+      document.querySelectorAll('.sim-pane').forEach((pane) => {
+        pane.classList.toggle('active', pane.getAttribute('data-sim-pane') === target);
+      });
+      const label = document.getElementById('sim-channel-label');
+      if (label && target && simChannelNames[target]) {
+        label.textContent = simChannelNames[target];
       }
     });
   });
 
-  function openVideoModal() {
-    if (!videoModal || !syncDemoModalVideo) return;
-    const t = syncDemoVideo ? syncDemoVideo.currentTime : 0;
-    if (syncDemoVideo) syncDemoVideo.pause();
-    videoModal.hidden = false;
-    document.body.style.overflow = 'hidden';
-    syncDemoModalVideo.currentTime = t;
-    syncDemoModalVideo.play().catch(() => {});
-  }
+  // Animated reply heartbeat (●○○ → ○●○ → ○○●) & elapsed timer
+  const frames = ['●○○', '○●○', '○○●'];
+  let frameIdx = 0;
+  let elapsedSec = 8;
+  const hbEl = document.getElementById('sim-heartbeat');
+  const timerEl = document.getElementById('sim-timer');
 
-  function closeVideoModal() {
-    if (!videoModal || videoModal.hidden) return;
-    const t = syncDemoModalVideo ? syncDemoModalVideo.currentTime : 0;
-    if (syncDemoModalVideo) syncDemoModalVideo.pause();
-    videoModal.hidden = true;
-    document.body.style.overflow = '';
-    if (syncDemoVideo) {
-      syncDemoVideo.currentTime = t;
-      if (currentDemoView === 'video' && !prefersReducedMotion) {
-        syncDemoVideo.play().catch(() => {});
-      }
-      updatePlayBtnIcon();
+  setInterval(() => {
+    frameIdx = (frameIdx + 1) % frames.length;
+    if (hbEl) hbEl.textContent = frames[frameIdx];
+  }, 1100);
+
+  setInterval(() => {
+    elapsedSec = (elapsedSec % 59) + 1;
+    if (timerEl) timerEl.textContent = `00:${String(elapsedSec).padStart(2, '0')}`;
+  }, 1000);
+
+  const expandBtn = document.getElementById('sim-expand-btn');
+  const detailEl = document.getElementById('sim-live-detail');
+  expandBtn?.addEventListener('click', () => {
+    if (!detailEl) return;
+    const isHidden = detailEl.hasAttribute('hidden');
+    if (isHidden) {
+      detailEl.removeAttribute('hidden');
+      expandBtn.textContent = I18N[currentLang]['sim.solo.collapse'];
+    } else {
+      detailEl.setAttribute('hidden', '');
+      expandBtn.textContent = I18N[currentLang]['sim.solo.expand'];
     }
-  }
-
-  document.getElementById('videoExpandBtn')?.addEventListener('click', openVideoModal);
-  syncDemoVideo?.addEventListener('click', openVideoModal);
-  document.getElementById('videoModalClose')?.addEventListener('click', closeVideoModal);
-  document.getElementById('videoModalBackdrop')?.addEventListener('click', closeVideoModal);
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && videoModal && !videoModal.hidden) closeVideoModal();
-    if (e.key === 'Escape' && deployModal && !deployModal.hidden) closeDeployModal();
   });
 
-  // In-Place Quick Deploy Modal
-  const deployModal = document.getElementById('deployModal');
-  function openDeployModal() {
-    if (!deployModal) return;
-    deployModal.hidden = false;
-    document.body.style.overflow = 'hidden';
-  }
-  function closeDeployModal() {
-    if (!deployModal || deployModal.hidden) return;
-    deployModal.hidden = true;
-    document.body.style.overflow = '';
+  function renderSimPanel() {
+    const list = document.getElementById('sim-panel-list');
+    if (!list) return;
+    const items = PANEL_NODES[currentSimNode] || [];
+    list.innerHTML = items
+      .map(
+        (item) => `
+      <div class="panel-item">
+        <div class="panel-item-left">
+          <img src="${item.avatar}" alt="${item.name}" />
+          <div>
+            <div class="panel-item-title">${item.name}</div>
+            <div class="panel-item-sub">${item.provider} · ${item.pane}</div>
+          </div>
+        </div>
+        <span class="badge ${item.provider === 'agy' ? 'badge-periwinkle' : 'badge-terracotta'}">${item.scope}</span>
+      </div>`,
+      )
+      .join('');
   }
 
-  document.getElementById('openDeployModalBtn')?.addEventListener('click', openDeployModal);
-  document.getElementById('deployModalClose')?.addEventListener('click', closeDeployModal);
-  document.getElementById('deployModalBackdrop')?.addEventListener('click', closeDeployModal);
-  document.getElementById('deployJumpFull')?.addEventListener('click', closeDeployModal);
+  document.querySelectorAll('.node-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      currentSimNode = pill.getAttribute('data-sim-node') || 'hub';
+      document.querySelectorAll('.node-pill').forEach((p) => p.classList.toggle('active', p === pill));
+      renderSimPanel();
+    });
+  });
 
-  document.querySelectorAll('.mtab').forEach((tab) => {
+  /* ========================================================================
+     7. Crew Gallery & Dossier
+     ======================================================================== */
+  function renderCrewGrid() {
+    const grid = document.getElementById('crew-grid');
+    if (!grid) return;
+    const filtered = CREW.filter((c) => currentFilter === 'all' || c.provider === currentFilter);
+    if (!filtered.some((c) => c.id === selectedCrewId) && filtered[0]) {
+      selectedCrewId = filtered[0].id;
+    }
+    grid.innerHTML = filtered
+      .map((member) => {
+        const copy = member[currentLang];
+        const active = member.id === selectedCrewId ? 'active' : '';
+        return `
+        <button class="crew-card ${member.provider} ${active}" type="button" data-crew-id="${member.id}">
+          <div class="crew-thumb-wrap">
+            <img src="${member.file}" alt="${copy.name}" loading="lazy" />
+            <span class="crew-emoji-tag">${member.emoji}</span>
+          </div>
+          <div class="crew-card-name">${copy.name}</div>
+          <div class="crew-card-role">${copy.role}</div>
+        </button>`;
+      })
+      .join('');
+
+    grid.querySelectorAll('.crew-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        selectedCrewId = card.getAttribute('data-crew-id') || selectedCrewId;
+        renderCrewGrid();
+        renderDossier();
+      });
+    });
+  }
+
+  function renderDossier() {
+    const member = CREW.find((c) => c.id === selectedCrewId) || CREW[0];
+    if (!member) return;
+    const copy = member[currentLang];
+    const img = document.getElementById('dossier-img');
+    const badge = document.getElementById('dossier-provider-badge');
+    const emoji = document.getElementById('dossier-emoji');
+    const name = document.getElementById('dossier-name');
+    const channel = document.getElementById('dossier-channel');
+    const bio = document.getElementById('dossier-bio');
+    const quote = document.getElementById('dossier-quote');
+    const file = document.getElementById('dossier-file');
+
+    if (img) img.src = member.file;
+    if (badge) {
+      badge.textContent = member.provider === 'agy' ? 'agy · Gemini' : 'claude · Claude Code';
+      badge.className = `badge ${member.provider === 'agy' ? 'badge-periwinkle' : 'badge-terracotta'}`;
+    }
+    if (emoji) emoji.textContent = member.emoji;
+    if (name) name.textContent = copy.name;
+    if (channel) channel.textContent = copy.channel;
+    if (bio) bio.textContent = copy.bio;
+    if (quote) {
+      quote.textContent = copy.quote;
+      quote.style.borderLeftColor = member.provider === 'agy' ? 'var(--periwinkle)' : 'var(--terracotta)';
+    }
+    if (file) file.textContent = member.file;
+  }
+
+  document.querySelectorAll('.filter-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      currentFilter = pill.getAttribute('data-crew-filter') || 'all';
+      document.querySelectorAll('.filter-pill').forEach((p) => p.classList.toggle('active', p === pill));
+      renderCrewGrid();
+      renderDossier();
+    });
+  });
+
+  /* ========================================================================
+     8. Deploy Tabs, Copy Buttons, Interactive Toasts & Modal
+     ======================================================================== */
+  document.querySelectorAll('.deploy-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
-      const target = tab.getAttribute('data-mtab');
-      document.querySelectorAll('.mtab').forEach((t) => {
-        const active = t.getAttribute('data-mtab') === target;
-        t.classList.toggle('active', active);
-        t.setAttribute('aria-selected', String(active));
-      });
-      document.querySelectorAll('.m-panel').forEach((p) => {
-        p.classList.toggle('active', p.getAttribute('data-mpanel') === target);
+      const target = tab.getAttribute('data-deploy-tab');
+      document.querySelectorAll('.deploy-tab').forEach((t) => t.classList.toggle('active', t === tab));
+      document.querySelectorAll('.deploy-pane').forEach((p) => {
+        p.classList.toggle('active', p.getAttribute('data-deploy-pane') === target);
       });
     });
   });
 
-  // Don Medallion easter-egg ping
-  document.getElementById('donMedallion')?.addEventListener('click', () => {
-    if (currentDemoView === 'video' && syncDemoVideo) {
-      syncDemoVideo.currentTime = 0;
-      syncDemoVideo.play().catch(() => {});
-      return;
-    }
-    const order = ['warroom', 'solo', 'agents', 'keys'];
-    const next = order[(order.indexOf(currentDemoView) + 1) % order.length];
-    switchDemoView(next, true);
-  });
-
-  // Tactile keycaps interactive feedback
-  const keycapToast = document.getElementById('keycapToast');
-  document.querySelectorAll('.keycap').forEach((key) => {
-    key.addEventListener('click', () => {
-      const msg = key.getAttribute('data-key-demo');
-      key.classList.add('pressed');
-      setTimeout(() => key.classList.remove('pressed'), 120);
-      if (keycapToast && msg) {
-        keycapToast.textContent = `tmux send-keys: ${msg}`;
+  document.querySelectorAll('[data-copy-target]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-copy-target');
+      const target = id ? document.getElementById(id) : null;
+      if (!target) return;
+      try {
+        await navigator.clipboard.writeText(target.textContent || '');
+        const original = I18N[currentLang]['btn.copy'];
+        btn.textContent = I18N[currentLang]['btn.copied'];
+        showToast(currentLang === 'zh' ? '已复制到剪贴板 ✨' : 'Copied to clipboard ✨');
+        setTimeout(() => {
+          btn.textContent = original;
+        }, 1600);
+      } catch {
+        showToast(currentLang === 'zh' ? '请手动选中复制' : 'Select text to copy');
       }
     });
   });
 
-  // Holographic 3D-tilt Crew Cards + Dossier Inspector
-  const dossierImg = document.getElementById('dossierImg');
-  const dossierName = document.getElementById('dossierName');
-  const dossierRole = document.getElementById('dossierRole');
-  const dossierQuote = document.getElementById('dossierQuote');
-
-  document.querySelectorAll('.crew-card').forEach((card) => {
-    card.addEventListener('click', () => {
-      document.querySelectorAll('.crew-card').forEach((c) => c.classList.remove('selected'));
-      card.classList.add('selected');
-      const img = card.getAttribute('data-crew-img');
-      const name = card.getAttribute('data-crew-name');
-      const role = card.getAttribute('data-crew-role');
-      const quote = card.getAttribute('data-crew-quote');
-      if (dossierImg && img) dossierImg.setAttribute('src', img);
-      if (dossierName && name) dossierName.textContent = name;
-      if (dossierRole && role) dossierRole.textContent = role;
-      if (dossierQuote && quote) dossierQuote.textContent = quote;
+  document.querySelectorAll('[data-toast]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const msg = el.getAttribute('data-toast');
+      if (msg) showToast(msg);
     });
-
-    if (!prefersReducedMotion) {
-      card.addEventListener('pointermove', (e) => {
-        if (e.pointerType !== 'mouse') return;
-        const rect = card.getBoundingClientRect();
-        const x = (e.clientX - rect.left) / rect.width;
-        const y = (e.clientY - rect.top) / rect.height;
-        const rotY = (x - 0.5) * 14;
-        const rotX = (0.5 - y) * 14;
-        card.style.setProperty('--hx', `${Math.round(x * 100)}%`);
-        card.style.setProperty('--hy', `${Math.round(y * 100)}%`);
-        card.style.transform = `perspective(520px) rotateX(${rotX.toFixed(1)}deg) rotateY(${rotY.toFixed(1)}deg) translateY(-4px)`;
-      });
-      card.addEventListener('pointerleave', () => {
-        card.style.transform = '';
-      });
-    }
   });
 
-  // Mouse-tracking radial spotlight on Bento & Architecture cards
-  if (!prefersReducedMotion) {
-    document.querySelectorAll('.spotlight-card').forEach((card) => {
-      card.addEventListener('pointermove', (e) => {
-        if (e.pointerType !== 'mouse') return;
-        const rect = card.getBoundingClientRect();
-        card.style.setProperty('--mx', `${Math.round(e.clientX - rect.left)}px`);
-        card.style.setProperty('--my', `${Math.round(e.clientY - rect.top)}px`);
+  const modal = document.getElementById('deploy-modal');
+  const openModal = () => modal?.removeAttribute('hidden');
+  const closeModal = () => modal?.setAttribute('hidden', '');
+  document.getElementById('open-deploy-modal')?.addEventListener('click', openModal);
+  document.getElementById('close-deploy-modal')?.addEventListener('click', closeModal);
+  document.getElementById('close-deploy-modal-btn')?.addEventListener('click', closeModal);
+  modal?.addEventListener('click', (e) => {
+    if (e.target === modal) closeModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeModal();
+  });
+
+  /* ========================================================================
+     9. Dreamy 4-Point Anime Sparkle & Pastel Bokeh Canvas
+     ======================================================================== */
+  const canvas = document.getElementById('starlight-canvas');
+  if (canvas && canvas.getContext) {
+    const ctx = canvas.getContext('2d');
+    const stars = [];
+    const STAR_COUNT = 54;
+    const COLORS = ['#8b7cf6', '#f59e0b', '#38bdf8', '#fb923c', '#34d399', '#ec4899'];
+
+    const resize = () => {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    };
+    resize();
+    window.addEventListener('resize', resize);
+
+    for (let i = 0; i < STAR_COUNT; i++) {
+      stars.push({
+        x: Math.random() * canvas.width,
+        y: Math.random() * canvas.height,
+        r: Math.random() * 4.5 + 2.2,
+        isFourPoint: i % 2 === 0,
+        phase: Math.random() * Math.PI * 2,
+        speed: 0.012 + Math.random() * 0.018,
+        vy: -0.08 - Math.random() * 0.16,
+        color: COLORS[i % COLORS.length],
       });
-    });
+    }
+
+    const drawFourPointStar = (x, y, r) => {
+      ctx.beginPath();
+      ctx.moveTo(x, y - r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.quadraticCurveTo(x, y, x, y + r);
+      ctx.quadraticCurveTo(x, y, x - r, y);
+      ctx.quadraticCurveTo(x, y, x, y - r);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    const draw = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const isDark = document.documentElement.dataset.theme === 'dark';
+      for (const s of stars) {
+        s.phase += s.speed;
+        s.y += s.vy;
+        if (s.y < -14) {
+          s.y = canvas.height + 14;
+          s.x = Math.random() * canvas.width;
+        }
+        const wave = 0.5 + 0.5 * Math.sin(s.phase);
+        ctx.globalAlpha = (isDark ? 0.22 : 0.26) + (isDark ? 0.42 : 0.36) * wave;
+        ctx.fillStyle = s.color;
+        if (s.isFourPoint) {
+          drawFourPointStar(s.x, s.y, s.r * (0.85 + 0.3 * wave));
+        } else {
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r * 0.48, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+      requestAnimationFrame(draw);
+    };
+    requestAnimationFrame(draw);
   }
 
-  // Interactive Multi-Node Cluster Topology (5-Tier Boss -> Discord -> Hub -> Machines -> tmux)
+  /* ========================================================================
+     10. Interactive 5-Tier Green-Cable Cluster Topology
+     ======================================================================== */
   const TOPO_NODES = {
     boss: {
-      name: '老大 · Carbon Boss (YOU)',
-      badge: 'COMMANDER // APEX',
+      name: '老大 · 首席架构师 (YOU)',
+      badge: 'ARCHITECT // APEX',
       lat: 'Phone & Desktop → Discord',
-      zh: '唯一碳基老大坐镇最顶层：用手机或桌面 Discord 随时发文字、丢截图、点审批按钮或切 /mode，一键向下驱动全集群原生硅基小弟。',
-      en: 'The sole Carbon Boss at the apex: send messages, drop screenshots, click approval buttons, or switch /mode from phone or desktop to command the entire silicon crew.',
+      zh: '首席架构师坐镇最顶层：用手机或桌面 Discord 随时发文字、丢截图、点审批按钮或切 /mode，通过绿色实时链路驱动全集群原生硅基成员。',
+      en: 'Chief Architect at the apex: send messages, drop screenshots, click approval buttons, or switch /mode from phone or desktop to drive every native silicon agent.',
     },
     discord: {
-      name: 'Discord 作战室 (Warroom & Solo)',
-      badge: 'INTERACTION LAYER // DISCORD UI',
+      name: 'Discord 硅基事务所 · 硅基管家',
+      badge: 'DISCORD APP // STEWARD',
       lat: 'Gateway WSS · Application Webhooks',
-      zh: '你的实时交互控制台：#warroom 群聊支持 @Role / Reply 多小弟同屏协作；#solo-* 独立单聊专人专窗；原生 Modal 表单、/agents、/keys、/mode 与 /tmux 全在手机指尖完成。',
-      en: 'Your real-time control plane: #warroom multi-agent lobby with @Role/Reply routing, dedicated #solo-* channels, native AskUserQuestion Modals, and /agents, /keys, /mode, /tmux controls.',
+      zh: '实时交互控制台：#事务所大厅 支持 @Role / Reply 多成员协作；#solo 单聊专人专窗带呼吸灯回执；#agent-collab 支持跨人互 @；原生 Modal、/agents、/keys、/tmux 指尖完成。',
+      en: 'Real-time studio control plane: #studio-lobby with @Role/Reply routing, dedicated solo channels with live reply heartbeat cards, #agent-collab, native Modals, and /agents /keys /tmux.',
     },
     hub: {
-      name: 'ffl-hub (Main Hub)',
+      name: 'hub (Main Hub · silico daemon)',
       badge: 'DAEMON // SOLE BOT TOKEN',
-      lat: 'ws://100.68.x.x:7391',
+      lat: 'ws://100.64.0.10:7391',
       zh: '集群唯一持有 Discord Bot Token 的主控台，负责消息路由、Application Webhook 拟人化、跨机附件中转与 Tailscale HMAC-WS 集群监听。',
       en: 'The single Hub holding your Discord Bot Token — manages routing, Application Webhook personas, cross-node media bridging, and HMAC-WS cluster listeners.',
     },
     local: {
-      name: 'Local Native tmux (ffl)',
+      name: 'Local Native tmux (hub)',
       badge: 'DIRECT // 22 HARNESSES',
       lat: '127.0.0.1:7390 · Hook + JSONL',
       zh: '主控台本机运行中的 22 个原生 Claude Code & agy 会话，通过本机 Hook 与增量 JSONL 游标零延迟双向同步。',
@@ -654,17 +907,17 @@
       name: 'mbp (MacBook Pro · darwin)',
       badge: 'WORKER NODE // ZERO BOT TOKEN',
       lat: '18ms · Tailscale Direct',
-      zh: '轻量碳基节点（carbon-don node），无需 Discord Token，不加载 discord.js；通过 launchd 开机自启，托管 4 个原生 tmux 会话。',
-      en: 'Lightweight carbon-don node on macOS (launchd) — zero Discord token, never loads discord.js, bridging 4 live native tmux harnesses.',
-      zhSleep: '【合盖离线保护生效中】节点断连后主 Hub 自动保留 mbp 已入群成员与 #🩵-mbp-nas 单聊频道不误删；开盖后 1 秒内自动重连恢复。',
-      enSleep: '[LID-CLOSED PROTECTED] Hub preserves joined mbp members and #🩵-mbp-nas solo channel while offline; auto-reconnects within 1s on wake.',
+      zh: '轻量工作节点（silico node），无需 Discord Token，不加载 discord.js；通过 launchd 开机自启，托管 4 个原生 tmux 会话。',
+      en: 'Lightweight silico node on macOS (launchd) — zero Discord token, never loads discord.js, bridging 4 live native tmux harnesses.',
+      zhSleep: '【合盖离线保护生效中】节点断连后主 Hub 自动保留 mbp 已入群成员与 #mbp-侦探米-🔍 单聊频道不误删；开盖后 1 秒内自动重连恢复。',
+      enSleep: '[LID-CLOSED PROTECTED] Hub preserves joined mbp members and solo channels while offline; auto-reconnects within 1s on wake.',
     },
     mini: {
       name: 'mac-mini (Home Server · darwin)',
       badge: 'WORKER NODE // ZERO BOT TOKEN',
       lat: '12ms · Tailscale LAN',
-      zh: '常驻家里的 Mac mini 编译/测试机，跑 carbon-don node（launchd 自启），手机可随时用 /tmux 在上面开新窗口跑构建。',
-      en: 'Always-on Mac mini build box running tokenless carbon-don node via launchd — spawn remote tmux windows or run builds from your phone.',
+      zh: '常驻家里的 Mac mini 编译/测试机，跑 silico node（launchd 自启），手机可随时用 /tmux 在上面开新窗口跑构建。',
+      en: 'Always-on Mac mini build box running tokenless silico node via launchd — spawn remote tmux windows or run builds from your phone.',
     },
     gpu: {
       name: 'gpu-box (Linux · RTX 4090)',
@@ -678,6 +931,20 @@
   let selectedTopoNode = 'boss';
   let mbpSleeping = false;
   const topoStage = document.getElementById('topoStage');
+
+  function renderTopoLang() {
+    const isEn = currentLang === 'en';
+    const setText = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    setText('topoBossTitle', isEn ? 'Chief Architect' : '老大 · 架构师');
+    setText('topoBossSub', isEn ? 'Phone & Desktop · Direct All Silicon Crew' : '手机 / 桌面随时拍板 · 调度全所成员');
+    setText('topoEdgeBossDiscord', isEn ? 'Chat · Images · Buttons · /mode' : '发消息 · 传图 · 按钮 · /mode');
+    setText('topoDiscordTitle', isEn ? 'Discord SiliCo Studio · Steward' : 'Discord 硅基事务所 · 硅基管家');
+    setText('topoDcChip1', isEn ? '#studio-lobby' : '#事务所大厅');
+    setText('topoDcChip2', isEn ? '#solo Direct' : '#solo 单聊');
+  }
 
   function renderTopoSelection(nodeId) {
     if (!TOPO_NODES[nodeId]) return;
@@ -702,8 +969,7 @@
     const detDesc = document.getElementById('topoDetDesc');
     if (detName) detName.textContent = info.name;
     if (detBadge) {
-      detBadge.textContent =
-        nodeId === 'mbp' && mbpSleeping ? 'PROTECTED // LID CLOSED' : info.badge;
+      detBadge.textContent = nodeId === 'mbp' && mbpSleeping ? 'PROTECTED // LID CLOSED' : info.badge;
     }
     if (detLat) {
       detLat.textContent = nodeId === 'mbp' && mbpSleeping ? 'OFFLINE · AUTO-RECONNECT' : info.lat;
@@ -756,168 +1022,17 @@
 
   document.getElementById('topoPulseBtn')?.addEventListener('click', () => {
     renderTopoSelection('boss');
-    if (!prefersReducedMotion) {
-      topoStage?.classList.remove('dispatching');
-      void topoStage?.offsetWidth;
-      topoStage?.classList.add('dispatching');
-      setTimeout(() => topoStage?.classList.remove('dispatching'), 1400);
-    }
+    topoStage?.classList.remove('dispatching');
+    void topoStage?.offsetWidth;
+    topoStage?.classList.add('dispatching');
+    setTimeout(() => topoStage?.classList.remove('dispatching'), 1400);
   });
 
-  document.getElementById('langToggle')?.addEventListener('click', () => {
-    renderTopoSelection(selectedTopoNode);
-  });
-
+  // Initial render
+  renderCrest();
+  renderCrewGrid();
+  renderDossier();
+  renderSimPanel();
+  renderTopoLang();
   renderTopoSelection('boss');
-
-  // Quick Start Tabs
-  document.querySelectorAll('.qtab').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      const target = tab.getAttribute('data-qtab');
-      document.querySelectorAll('.qtab').forEach((t) => {
-        const active = t.getAttribute('data-qtab') === target;
-        t.classList.toggle('active', active);
-        t.setAttribute('aria-selected', String(active));
-      });
-      document.querySelectorAll('.qs-panel').forEach((p) => {
-        p.classList.toggle('active', p.getAttribute('data-qpanel') === target);
-      });
-    });
-  });
-
-  // Copy Buttons
-  document.querySelectorAll('.btn-copy').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const targetId = btn.getAttribute('data-copy-target');
-      const el = targetId ? document.getElementById(targetId) : null;
-      if (!el) return;
-      const text = el.textContent?.trim() || '';
-      try {
-        await navigator.clipboard.writeText(text);
-        btn.classList.add('copied');
-        btn.textContent = I18N[currentLang]['common.copied'];
-        setTimeout(() => {
-          btn.classList.remove('copied');
-          btn.textContent = I18N[currentLang]['common.copy'];
-        }, 1600);
-      } catch {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-      }
-    });
-  });
-
-  // Lightweight Ambient Orthogonal Circuit Pulse Canvas
-  const canvas = document.getElementById('circuitCanvas');
-  if (canvas && !prefersReducedMotion) {
-    const ctx = canvas.getContext('2d');
-    const GRID = 64;
-    let width = 0;
-    let height = 0;
-    let rafId = 0;
-    const pulses = [];
-
-    function resize() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      width = window.innerWidth;
-      height = window.innerHeight;
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
-      ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
-    }
-
-    function spawnPulse() {
-      const horiz = Math.random() > 0.5;
-      const color = Math.random() > 0.45 ? '#22d3ee' : '#f5bd58';
-      return {
-        horiz,
-        x: horiz ? -60 : Math.floor(Math.random() * Math.max(1, width / GRID)) * GRID,
-        y: horiz ? Math.floor(Math.random() * Math.max(1, height / GRID)) * GRID : -60,
-        speed: 1.2 + Math.random() * 1.4,
-        len: 52 + Math.random() * 54,
-        color,
-      };
-    }
-
-    resize();
-    for (let i = 0; i < 12; i++) {
-      const p = spawnPulse();
-      if (p.horiz) p.x = Math.random() * width;
-      else p.y = Math.random() * height;
-      pulses.push(p);
-    }
-
-    function draw() {
-      if (!ctx || document.hidden) return;
-      ctx.clearRect(0, 0, width, height);
-
-      // Faint orthogonal circuit grid
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.06)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let x = 0; x < width; x += GRID) {
-        ctx.moveTo(x + 0.5, 0);
-        ctx.lineTo(x + 0.5, height);
-      }
-      for (let y = 0; y < height; y += GRID) {
-        ctx.moveTo(0, y + 0.5);
-        ctx.lineTo(width, y + 0.5);
-      }
-      ctx.stroke();
-
-      // Traveling gold/cyan data packets
-      for (let i = 0; i < pulses.length; i++) {
-        const p = pulses[i];
-        if (p.horiz) {
-          p.x += p.speed;
-          const grad = ctx.createLinearGradient(p.x - p.len, p.y, p.x, p.y);
-          grad.addColorStop(0, 'transparent');
-          grad.addColorStop(1, p.color);
-          ctx.strokeStyle = grad;
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.moveTo(p.x - p.len, p.y + 0.5);
-          ctx.lineTo(p.x, p.y + 0.5);
-          ctx.stroke();
-          if (p.x - p.len > width) pulses[i] = spawnPulse();
-        } else {
-          p.y += p.speed;
-          const grad = ctx.createLinearGradient(p.x, p.y - p.len, p.x, p.y);
-          grad.addColorStop(0, 'transparent');
-          grad.addColorStop(1, p.color);
-          ctx.strokeStyle = grad;
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.moveTo(p.x + 0.5, p.y - p.len);
-          ctx.lineTo(p.x + 0.5, p.y);
-          ctx.stroke();
-          if (p.y - p.len > height) pulses[i] = spawnPulse();
-        }
-      }
-
-      rafId = requestAnimationFrame(draw);
-    }
-
-    function startLoop() {
-      if (!rafId && !document.hidden) rafId = requestAnimationFrame(draw);
-    }
-    function stopLoop() {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    }
-
-    window.addEventListener('resize', resize, { passive: true });
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) stopLoop();
-      else startLoop();
-    });
-    startLoop();
-  }
-
-  applyLang(currentLang);
 })();

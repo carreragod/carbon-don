@@ -1,8 +1,8 @@
 /**
  * 配置加载优先级（高 → 低）：
  *  1. 进程环境变量（process.env）
- *  2. `~/.config/carbon-don/.env.local`（本机敏感/私有覆盖，如 Token、HUB_SECRET、代理）
- *  3. `~/.config/carbon-don/.env`（基础配置；遵循 XDG，可由 CARBON_DON_HOME 覆盖）
+ *  2. `~/.config/silico/.env.local`（本机敏感/私有覆盖，如 Token、HUB_SECRET、代理）
+ *  3. `~/.config/silico/.env`（基础配置；遵循 XDG，可由 SILICO_HOME 覆盖）
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -23,7 +23,7 @@ export type Config = {
   clusterHost?: string;
   /** 主 Hub 集群 WebSocket 端口（默认 7391） */
   clusterPort: number;
-  /** 工作节点（`carbon-don node`）主动连接主 Hub 的 WS 地址（如 `ws://100.64.0.10:7391/ws/node`） */
+  /** 工作节点（`silico node`）主动连接主 Hub 的 WS 地址（如 `ws://100.64.0.10:7391/ws/node`） */
   hubUrl?: string;
   sessionAllowlist: string[];
   avatarBaseUrl?: string;
@@ -44,9 +44,9 @@ export type Config = {
 };
 
 export function resolveHomeDir(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.CARBON_DON_HOME?.trim()) return env.CARBON_DON_HOME.trim();
+  if (env.SILICO_HOME?.trim()) return env.SILICO_HOME.trim();
   const xdg = env.XDG_CONFIG_HOME?.trim() || join(env.HOME || homedir(), '.config');
-  return join(xdg, 'carbon-don');
+  return join(xdg, 'silico');
 }
 
 export function parseEnvFile(text: string): Record<string, string> {

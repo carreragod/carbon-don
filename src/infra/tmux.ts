@@ -190,7 +190,7 @@ export async function sendKeys(
     const usePaste = (wantPaste && text.includes('\n')) || text.length > ARGV_SAFE_LEN;
 
     if (usePaste) {
-      const buffer = `carbon-don-${process.pid}-${++bufferSeq}`;
+      const buffer = `silico-${process.pid}-${++bufferSeq}`;
       const loaded = await loadBuffer(buffer, text);
       if (loaded.code !== 0) {
         throw new TmuxError(loaded.stderr.trim() || 'tmux load-buffer failed');

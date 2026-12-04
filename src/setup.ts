@@ -1,9 +1,9 @@
 /**
- * `carbon-don setup`（与 `--uninstall`）：
- *  - 初始化 ~/.config/carbon-don/.env（若不存在）
+ * `silico setup`（与 `--uninstall`）：
+ *  - 初始化 ~/.config/silico/.env（若不存在）
  *  - 遍历所有已注册的 AgentProvider，分别调用 provider.installHook / uninstallHook（零硬编码）
- *  - 将 skills/carbon-don 软链到各 Agent 自报的全局 skills 目录（provider.globalSkillDirs，可多个）
- *  - 安装 ~/.local/bin/carbon-don 入口脚本，供任意目录下的 Agent 直接调用 CLI
+ *  - 将 skills/silico 软链到各 Agent 自报的全局 skills 目录（provider.globalSkillDirs，可多个）
+ *  - 安装 ~/.local/bin/silico 入口脚本，供任意目录下的 Agent 直接调用 CLI
  */
 import { randomBytes } from 'node:crypto';
 import {
@@ -78,17 +78,17 @@ function ensureEnvFile(
   return { path: envPath, action: 'created' };
 }
 
-/** 将 hooks/carbon-don-hook.sh 与 skills/carbon-don/ 同步到 ~/.config/carbon-don/ 固定目录，避免全局包升级或 npx 缓存清理后断链。 */
+/** 将 hooks/silico-hook.sh 与 skills/silico/ 同步到 ~/.config/silico/ 固定目录，避免全局包升级或 npx 缓存清理后断链。 */
 function syncRuntimeAssets(
   root: string,
   homeDir: string,
   uninstall: boolean,
 ): { hookScriptPath: string; skillSrc: string; cleanup(): void } {
-  const stagedHookPath = join(homeDir, 'bin', 'carbon-don-hook.sh');
-  const stagedSkillDir = join(homeDir, 'skills', 'carbon-don');
+  const stagedHookPath = join(homeDir, 'bin', 'silico-hook.sh');
+  const stagedSkillDir = join(homeDir, 'skills', 'silico');
   const stagedSkillMd = join(stagedSkillDir, 'SKILL.md');
-  const pkgHookPath = join(root, 'hooks', 'carbon-don-hook.sh');
-  const pkgSkillMd = join(root, 'skills', 'carbon-don', 'SKILL.md');
+  const pkgHookPath = join(root, 'hooks', 'silico-hook.sh');
+  const pkgSkillMd = join(root, 'skills', 'silico', 'SKILL.md');
 
   if (!uninstall) {
     if (existsSync(pkgHookPath)) {
@@ -110,7 +110,7 @@ function syncRuntimeAssets(
 
   return {
     hookScriptPath: existsSync(stagedHookPath) ? stagedHookPath : pkgHookPath,
-    skillSrc: existsSync(stagedSkillDir) ? stagedSkillDir : join(root, 'skills', 'carbon-don'),
+    skillSrc: existsSync(stagedSkillDir) ? stagedSkillDir : join(root, 'skills', 'silico'),
     cleanup() {
       if (!uninstall) return;
       try {
@@ -163,10 +163,10 @@ function manageBinWrapper(
   uninstall: boolean,
 ): { path: string; action: 'installed' | 'removed' | 'unchanged' } {
   const binDir = join(env.HOME || homedir(), '.local', 'bin');
-  const binPath = join(binDir, 'carbon-don');
+  const binPath = join(binDir, 'silico');
   const distEntry = join(root, 'dist', 'cli.js');
   const cliEntry = existsSync(distEntry) ? distEntry : join(root, 'src', 'cli.ts');
-  const marker = '# carbon-don managed wrapper';
+  const marker = '# silico managed wrapper';
 
   if (uninstall) {
     if (existsSync(binPath)) {
@@ -204,7 +204,7 @@ function realDir(p: string): string | undefined {
 }
 
 /**
- * 在多个 skills 目录下建/拆 carbon-don 软链。
+ * 在多个 skills 目录下建/拆 silico 软链。
  * 若某目录本身（或其软链）与前面已处理的目录指向同一真实位置（如 ~/.claude-team/skills → ~/.claude/skills），
  * 则只记一条 unchanged，不重复建链，也绝不破坏该目录软链。
  */
@@ -216,7 +216,7 @@ export function manageSkillLinks(
   const out: SkillLinkReport[] = [];
   const handled = new Map<string, string>();
   for (const dir of skillDirs) {
-    const target = join(dir, 'carbon-don');
+    const target = join(dir, 'silico');
     const real = realDir(dir) ?? resolve(dir);
     const first = handled.get(real);
     if (first !== undefined) {

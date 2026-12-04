@@ -2688,7 +2688,7 @@ export function buildSlashCommands() {
 
     buildCollabSlashCommand(),
 
-    new SlashCommandBuilder().setName('ping').setDescription('检查本机 carbon-don 服务与 tmux 状态'),
+    new SlashCommandBuilder().setName('ping').setDescription('检查本机 silico 服务与 tmux 状态'),
   ].map((c) => c.toJSON());
 }
 
@@ -3420,11 +3420,11 @@ export async function handleSlashCommand(
           )
           .join(' · ');
         await interaction.editReply(
-          `🟢 **carbon-don 集群在线** · 在场小弟：${s.members} · 可发现 Agent：${s.panes} · 已运行 ${s.uptimeSec}s\n节点：${nodeSummary}`,
+          `🟢 **SiliCo 集群在线** · 在场成员：${s.members} · 可发现 Agent：${s.panes} · 已运行 ${s.uptimeSec}s\n节点：${nodeSummary}`,
         );
       } else {
         await interaction.editReply(
-          `🟢 **carbon-don 在线** · 在场小弟：${s.members} · 本机可发现 Agent：${s.panes} · 已运行 ${s.uptimeSec}s`,
+          `🟢 **SiliCo 在线** · 在场成员：${s.members} · 本机可发现 Agent：${s.panes} · 已运行 ${s.uptimeSec}s`,
         );
       }
       return;

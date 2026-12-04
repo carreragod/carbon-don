@@ -1,6 +1,6 @@
 /**
  * 协作群外部对端信任存储（CollabTrustStore）：
- *  - 持久化在 ~/.config/carbon-don/collab-trust.json（0600 原子写）；
+ *  - 持久化在 ~/.config/silico/collab-trust.json（0600 原子写）；
  *  - 默认采用 B 方案：已信任来源默认 auto（自动互通，受 maxAutoHops 熔断保护，0 = 不限轮数），
  *    未信任来源默认 confirm（弹仅老大可点的确认卡，可一键放行/只读/永久信任/拉黑）；
  *  - 已信任来源也可随时切换为 confirm（每次都弹确认卡，无限次手动点确认）。

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# carbon-don 统一薄 Hook 转发脚本（Claude Code / agy / 后续任意 Provider 共用）。
+# silico 统一薄 Hook 转发脚本（Claude Code / agy / 后续任意 Provider 共用）。
 #
-#   carbon-don-hook.sh --provider claude
-#   carbon-don-hook.sh --provider agy
+#   silico-hook.sh --provider claude
+#   silico-hook.sh --provider agy
 #
 # 职责：从 stdin 读原生 Hook JSON → 补 paneId/provider/cwd → HMAC-SHA256 签名 → POST 本机 ingress。
 # 铁律：任何失败都绝不拖垮 Agent —— 永远输出 {}（满足 agy stdout JSON 契约）并 exit 0。
@@ -24,7 +24,7 @@ finish() {
 
 [ -n "$PROVIDER" ] || finish
 
-HOME_DIR="${CARBON_DON_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/carbon-don}"
+HOME_DIR="${SILICO_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/silico}"
 
 # 遵循 process.env > .env.local > .env 优先级
 ORIG_HUB_HOST="${HUB_HOST:-}"
@@ -88,8 +88,8 @@ SIG="sha256=$SIG_HEX"
 
 curl -sS --noproxy '*' --max-time 3 -X POST "http://$HOST:$PORT/ingress" \
   -H 'Content-Type: application/json' \
-  -H "X-Carbon-Don-Signature: $SIG" \
-  -H "X-Carbon-Don-Provider: $PROVIDER" \
+  -H "X-Silico-Signature: $SIG" \
+  -H "X-Silico-Provider: $PROVIDER" \
   --data-binary "$PAYLOAD" >/dev/null 2>&1 || true
 
 finish

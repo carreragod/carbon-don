@@ -32,7 +32,7 @@ import {
 } from './format.ts';
 
 const log = logger('discord:webhook');
-const WEBHOOK_NAME = 'Carbon Don Relay';
+const WEBHOOK_NAME = 'SiliCo Relay';
 
 function resolveEmbedColor(member: Member, msg: OutboundMessage): number {
   if (msg.accentColor !== undefined) return msg.accentColor;
@@ -155,7 +155,7 @@ export async function ensureAppWebhook(channel: TextChannel, botUserId: string):
   if (anyMine) return anyMine;
 
   log.info('在作战频道创建应用归属 Webhook', { channelId: channel.id });
-  return channel.createWebhook({ name: WEBHOOK_NAME, reason: 'carbon-don multi-agent relay' });
+  return channel.createWebhook({ name: WEBHOOK_NAME, reason: 'silico multi-agent relay' });
 }
 
 function resolveWebhookThreadId(member: Member): string | undefined {

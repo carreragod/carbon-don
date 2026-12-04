@@ -32,7 +32,7 @@ import { detectClaudeModelFromScreen, inspectClaudeModelState } from '../src/pro
 import { clearProviders, registerProvider } from '../src/providers/registry.ts';
 import { flattenHookReports, manageSkillLinks, runSetup } from '../src/setup.ts';
 
-const HOOK = '/repo/hooks/carbon-don-hook.sh';
+const HOOK = '/repo/hooks/silico-hook.sh';
 const SID_CL = '1740b219-3452-4bbd-8088-79e8c2990749';
 const SID_CLT = 'a893dada-89c8-4d3a-b752-05a7a320d43e';
 const CWD = '/home/dev/code/acme/acme-api';
@@ -163,7 +163,7 @@ describe('Claude Hook 多目录安装 / 卸载', () => {
         }
         // 写盘前留了备份
         const dir = join(path, '..');
-        assert.ok(readdirSync(dir).some((n) => n.startsWith('settings.json.bak-carbon-don-')));
+        assert.ok(readdirSync(dir).some((n) => n.startsWith('settings.json.bak-silico-')));
       }
 
       const r2 = flattenHookReports(claudeProvider.installHook({ hookScriptPath: HOOK, env }));
@@ -206,13 +206,13 @@ describe('Claude Hook 多目录安装 / 卸载', () => {
   it('runSetup --provider claude links skills once for a shared (symlinked) skills dir', () => {
     const home = makeHome();
     try {
-      const env = { HOME: home, CARBON_DON_HOME: join(home, 'cd-home') };
+      const env = { HOME: home, SILICO_HOME: join(home, 'cd-home') };
       clearProviders();
       registerProvider(claudeProvider);
       const res = runSetup({ providerId: 'claude', env });
       assert.ok(res.hooks.length >= 2);
-      const clLink = join(home, '.claude', 'skills', 'carbon-don');
-      const cltLink = join(home, '.claude-team', 'skills', 'carbon-don');
+      const clLink = join(home, '.claude', 'skills', 'silico');
+      const cltLink = join(home, '.claude-team', 'skills', 'silico');
       assert.equal(res.skills[0]?.path, clLink);
       assert.equal(res.skills[0]?.action, 'linked');
       assert.equal(res.skills[1]?.path, cltLink);
@@ -250,7 +250,7 @@ describe('Claude Hook 多目录安装 / 卸载', () => {
         res.map((r) => r.action),
         ['linked', 'linked'],
       );
-      assert.equal(readlinkSync(join(root, 'b', 'skills', 'carbon-don')), src);
+      assert.equal(readlinkSync(join(root, 'b', 'skills', 'silico')), src);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

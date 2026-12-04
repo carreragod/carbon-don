@@ -149,15 +149,15 @@ describe('Claude Provider', () => {
       );
 
       const env = { HOME: home };
-      const [r1] = flattenHookReports(claudeProvider.installHook({ hookScriptPath: '/repo/hooks/carbon-don-hook.sh', env }));
+      const [r1] = flattenHookReports(claudeProvider.installHook({ hookScriptPath: '/repo/hooks/silico-hook.sh', env }));
       assert.equal(r1?.action, 'updated');
-      const [r2] = flattenHookReports(claudeProvider.installHook({ hookScriptPath: '/repo/hooks/carbon-don-hook.sh', env }));
+      const [r2] = flattenHookReports(claudeProvider.installHook({ hookScriptPath: '/repo/hooks/silico-hook.sh', env }));
       assert.equal(r2?.action, 'unchanged');
 
       const afterInstall = JSON.parse(readFileSync(settingsFile, 'utf8'));
       assert.equal(afterInstall.hooks.Stop.length, 2);
 
-      const [r3] = flattenHookReports(claudeProvider.uninstallHook({ hookScriptPath: '/repo/hooks/carbon-don-hook.sh', env }));
+      const [r3] = flattenHookReports(claudeProvider.uninstallHook({ hookScriptPath: '/repo/hooks/silico-hook.sh', env }));
       assert.equal(r3?.action, 'removed');
       const afterRemove = JSON.parse(readFileSync(settingsFile, 'utf8'));
       assert.equal(afterRemove.hooks.Stop.length, 1);
@@ -336,20 +336,20 @@ describe('agy Provider', () => {
       writeFileSync(hooksFile, JSON.stringify({ 'my-lint': { enabled: true, Stop: [] } }));
 
       const env = { HOME: home };
-      const [r1] = flattenHookReports(agyProvider.installHook({ hookScriptPath: '/repo/hooks/carbon-don-hook.sh', env }));
+      const [r1] = flattenHookReports(agyProvider.installHook({ hookScriptPath: '/repo/hooks/silico-hook.sh', env }));
       assert.equal(r1?.action, 'updated');
       assert.ok(existsSync(hooksFile));
 
       const doc = JSON.parse(readFileSync(hooksFile, 'utf8'));
       assert.ok(doc['my-lint']);
-      assert.ok(Array.isArray(doc['carbon-don'].Stop));
-      assert.equal(doc['carbon-don'].PostToolUse[0].matcher, '*');
+      assert.ok(Array.isArray(doc['silico'].Stop));
+      assert.equal(doc['silico'].PostToolUse[0].matcher, '*');
 
-      const [r2] = flattenHookReports(agyProvider.uninstallHook({ hookScriptPath: '/repo/hooks/carbon-don-hook.sh', env }));
+      const [r2] = flattenHookReports(agyProvider.uninstallHook({ hookScriptPath: '/repo/hooks/silico-hook.sh', env }));
       assert.equal(r2?.action, 'removed');
       const docAfter = JSON.parse(readFileSync(hooksFile, 'utf8'));
       assert.ok(docAfter['my-lint']);
-      assert.equal(docAfter['carbon-don'], undefined);
+      assert.equal(docAfter['silico'], undefined);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

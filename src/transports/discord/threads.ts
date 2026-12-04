@@ -91,7 +91,7 @@ async function ensureSoloCategory(guild: Guild): Promise<CategoryChannel | null>
     return await guild.channels.create({
       name: SOLO_CATEGORY_NAME,
       type: ChannelType.GuildCategory,
-      reason: 'carbon-don solo agent channels category',
+      reason: 'silico solo agent channels category',
     });
   } catch (err) {
     log.warn('创建「💬 单聊」分组失败，将在顶层尝试建频道', String(err));
@@ -156,7 +156,7 @@ export async function createSoloChannel(
       parent: category?.id,
       topic: formatSoloChannelTopic(member),
       ...(overwrites ? { permissionOverwrites: overwrites } : {}),
-      reason: `carbon-don solo channel for ${member.alias} (${member.paneDisplay})`,
+      reason: `silico solo channel for ${member.alias} (${member.paneDisplay})`,
     });
     return ch;
   } catch (err) {
@@ -171,7 +171,7 @@ export async function createSoloChannel(
           type: ChannelType.GuildText,
           parent: category?.id,
           topic: formatSoloChannelTopic(member),
-          reason: `carbon-don solo channel for ${member.alias} (${member.paneDisplay})`,
+          reason: `silico solo channel for ${member.alias} (${member.paneDisplay})`,
         });
       } catch (err2) {
         log.warn('创建独立单聊频道失败，回退为子区', { alias: member.alias, err: String(err2) });
@@ -199,7 +199,7 @@ export async function renameSoloChannel(
       await ch.edit({
         name: nextName,
         topic: nextTopic,
-        reason: 'carbon-don member renamed',
+        reason: 'silico member renamed',
       });
     }
   } catch (err) {
@@ -210,7 +210,7 @@ export async function renameSoloChannel(
 export async function deleteSoloChannel(
   guild: Guild,
   channelId: string | undefined,
-  reason = 'carbon-don solo member dismissed',
+  reason = 'silico solo member dismissed',
 ): Promise<boolean> {
   if (!channelId) return true;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -240,7 +240,7 @@ export async function cleanupOrphanSoloChannels(
   for (const channelId of knownChannelIds) {
     if (activeChannelIds.has(channelId)) continue;
     try {
-      const ok = await deleteSoloChannel(guild, channelId, 'carbon-don orphan solo channel cleanup');
+      const ok = await deleteSoloChannel(guild, channelId, 'silico orphan solo channel cleanup');
       if (ok) resolved.push(channelId);
     } catch (err) {
       log.debug('清理孤儿单聊频道跳过', { channelId, err: String(err) });
@@ -259,7 +259,7 @@ export async function createSoloThread(
     name,
     type: ChannelType.PublicThread,
     autoArchiveDuration: ThreadAutoArchiveDuration.OneDay,
-    reason: `carbon-don solo room for ${member.alias} (${member.paneId})`,
+    reason: `silico solo room for ${member.alias} (${member.paneId})`,
   });
   return thread.id;
 }
@@ -276,7 +276,7 @@ export async function renameSoloThread(
     if (ch && ch.isThread()) {
       const nextName = formatSoloThreadName(member, defaultNodeName);
       if (ch.name === nextName) return;
-      await ch.setName(nextName, 'carbon-don member renamed');
+      await ch.setName(nextName, 'silico member renamed');
     }
   } catch (err) {
     log.warn('更新单聊子区名称失败', { threadId, alias: member.alias, err: String(err) });
@@ -291,7 +291,7 @@ export async function archiveSoloThread(guild: Guild, threadId: string | undefin
       await ch.edit({
         archived: true,
         locked: true,
-        reason: 'carbon-don solo member dismissed',
+        reason: 'silico solo member dismissed',
       });
     }
   } catch (err) {

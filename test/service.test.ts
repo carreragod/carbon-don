@@ -41,7 +41,7 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
   it('auto-detects role and readiness from merged .env + .env.local', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cd-svc-role-'));
     try {
-      const env: NodeJS.ProcessEnv = { CARBON_DON_HOME: dir };
+      const env: NodeJS.ProcessEnv = { SILICO_HOME: dir };
       writeFileSync(join(dir, '.env'), 'NODE_NAME=laptop\nHUB_URL=ws://100.64.0.10:7391/ws/node\nHUB_SECRET=\n');
       assert.equal(resolveServiceRole(undefined, env), 'node');
       assert.equal(hasReadyServiceConfig('node', env), false);
@@ -62,7 +62,7 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
 
   it('installs, restarts, checks status, and uninstalls Linux systemd --user service', () => {
     const fakeHome = mkdtempSync(join(tmpdir(), 'cd-svc-linux-'));
-    const cdHome = join(fakeHome, '.config', 'carbon-don');
+    const cdHome = join(fakeHome, '.config', 'silico');
     const fakeRoot = join(fakeHome, 'pkg');
     mkdirSync(join(fakeRoot, 'dist'), { recursive: true });
     writeFileSync(join(fakeRoot, 'dist', 'cli.js'), '#!/usr/bin/env node\n');
@@ -75,8 +75,8 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
     const env: NodeJS.ProcessEnv = {
       HOME: fakeHome,
       USER: 'devuser',
-      CARBON_DON_HOME: cdHome,
-      CARBON_DON_CLAUDE_DIRS: `${fakeHome}/.claude:${fakeHome}/.claude-team`,
+      SILICO_HOME: cdHome,
+      SILICO_CLAUDE_DIRS: `${fakeHome}/.claude:${fakeHome}/.claude-team`,
     };
     const { calls, exec } = makeMockExec((cmd, args) => {
       if (cmd === 'loginctl') return { ok: true, stdout: 'Linger=no\n', stderr: '' };
@@ -95,15 +95,15 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
         exec,
       });
       assert.equal(res.action, 'installed');
-      assert.equal(res.name, 'carbon-don.service');
+      assert.equal(res.name, 'silico.service');
       assert.equal(res.enabled, true);
       assert.equal(res.running, true);
       assert.match(res.note ?? '', /enable-linger devuser/);
 
       const unit = readFileSync(res.path, 'utf8');
-      assert.match(unit, /# carbon-don managed service/);
+      assert.match(unit, /# silico managed service/);
       assert.match(unit, /ExecStart=\/usr\/local\/bin\/node .*dist\/cli\.js daemon/);
-      assert.match(unit, /Environment=CARBON_DON_CLAUDE_DIRS=/);
+      assert.match(unit, /Environment=SILICO_CLAUDE_DIRS=/);
 
       const st = statusService({ role: 'hub', env, platform: 'linux', rootDir: fakeRoot, exec });
       assert.equal(st.enabled, true);
@@ -124,7 +124,7 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
 
   it('defers starting Linux service when .env is still a fresh template', () => {
     const fakeHome = mkdtempSync(join(tmpdir(), 'cd-svc-unready-'));
-    const cdHome = join(fakeHome, '.config', 'carbon-don');
+    const cdHome = join(fakeHome, '.config', 'silico');
     mkdirSync(cdHome, { recursive: true });
     writeFileSync(join(cdHome, '.env'), 'DISCORD_BOT_TOKEN=your_bot_token_here\nHUB_SECRET=\n');
 
@@ -132,7 +132,7 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
     try {
       const res = installService({
         role: 'hub',
-        env: { HOME: fakeHome, CARBON_DON_HOME: cdHome },
+        env: { HOME: fakeHome, SILICO_HOME: cdHome },
         platform: 'linux',
         exec,
       });
@@ -150,7 +150,7 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
 
   it('installs and uninstalls macOS launchd LaunchAgent plist for node role', () => {
     const fakeHome = mkdtempSync(join(tmpdir(), 'cd-svc-mac-'));
-    const cdHome = join(fakeHome, '.config', 'carbon-don');
+    const cdHome = join(fakeHome, '.config', 'silico');
     const fakeRoot = join(fakeHome, 'pkg');
     mkdirSync(join(fakeRoot, 'dist'), { recursive: true });
     writeFileSync(join(fakeRoot, 'dist', 'cli.js'), '#!/usr/bin/env node\n');
@@ -160,7 +160,7 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
       'NODE_NAME=laptop\nHUB_URL=ws://100.64.0.10:7391/ws/node\nHUB_SECRET=shared-secret\n',
     );
 
-    const env: NodeJS.ProcessEnv = { HOME: fakeHome, CARBON_DON_HOME: cdHome };
+    const env: NodeJS.ProcessEnv = { HOME: fakeHome, SILICO_HOME: cdHome };
     const { calls, exec } = makeMockExec();
     try {
       const res = installService({
@@ -173,13 +173,13 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
         exec,
       });
       assert.equal(res.action, 'installed');
-      assert.equal(res.name, 'com.carbon-don.node');
+      assert.equal(res.name, 'com.silico.node');
       assert.equal(res.running, true);
-      assert.ok(res.path.endsWith('Library/LaunchAgents/com.carbon-don.node.plist'));
+      assert.ok(res.path.endsWith('Library/LaunchAgents/com.silico.node.plist'));
 
       const plist = readFileSync(res.path, 'utf8');
-      assert.match(plist, /<!-- carbon-don managed service -->/);
-      assert.match(plist, /<string>com\.carbon-don\.node<\/string>/);
+      assert.match(plist, /<!-- silico managed service -->/);
+      assert.match(plist, /<string>com\.silico\.node<\/string>/);
       assert.match(plist, /<string>node<\/string>/);
       assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
       assert.match(plist, /<key>KeepAlive<\/key>\s*<true\/>/);
@@ -201,8 +201,8 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
   it('wires runSetup --node --autostart and cleans up on --uninstall', () => {
     registerProvider(agyProvider);
     const fakeHome = mkdtempSync(join(tmpdir(), 'cd-setup-auto-'));
-    const cdHome = join(fakeHome, '.config', 'carbon-don');
-    const env: NodeJS.ProcessEnv = { HOME: fakeHome, CARBON_DON_HOME: cdHome };
+    const cdHome = join(fakeHome, '.config', 'silico');
+    const env: NodeJS.ProcessEnv = { HOME: fakeHome, SILICO_HOME: cdHome };
     const { exec } = makeMockExec();
     try {
       const res = runSetup({ node: true, autostart: true, providerId: 'agy', env, serviceExec: exec });

@@ -35,7 +35,7 @@ export function startHubHttpServer(opts: {
 
       if (method === 'POST' && url === '/ingress') {
         const raw = await readRawBody(req, MAX_BODY_BYTES);
-        if (!verifyHmac(raw, req.headers['x-carbon-don-signature'], opts.secret)) {
+        if (!verifyHmac(raw, req.headers['x-silico-signature'], opts.secret)) {
           sendJson(res, 401, { ok: false, error: 'invalid signature' });
           return;
         }
@@ -47,8 +47,8 @@ export function startHubHttpServer(opts: {
           return;
         }
         const providerId =
-          (typeof req.headers['x-carbon-don-provider'] === 'string'
-            ? req.headers['x-carbon-don-provider']
+          (typeof req.headers['x-silico-provider'] === 'string'
+            ? req.headers['x-silico-provider']
             : undefined) ?? (typeof body.provider === 'string' ? body.provider : '');
         if (!providerId) {
           sendJson(res, 400, { ok: false, error: 'missing provider' });

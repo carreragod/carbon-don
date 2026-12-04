@@ -1,6 +1,6 @@
 /**
  * 媒体与附件工具：
- *  - 入站附件落盘目录（~/.config/carbon-don/media/inbox/YYYYMMDD/）与过期自动清理（默认 7 天）
+ *  - 入站附件落盘目录（~/.config/silico/media/inbox/YYYYMMDD/）与过期自动清理（默认 7 天）
  *  - 拼装清晰的「图片在: /path」「文件在: /path」注入文本
  *  - 出站文件校验（存在性、常规文件、单文件 ≤ 20MB、单次 ≤ 10 个）
  */

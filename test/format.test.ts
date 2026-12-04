@@ -592,7 +592,7 @@ describe('Discord Format', () => {
     assert.throws(() => validateTmuxName('bad.name'));
     assert.throws(() => validateTmuxName('   '));
     assert.ok(resolveTmuxCwd('~').length > 0);
-    assert.throws(() => resolveTmuxCwd('/nonexistent-carbon-don-path-xyz'));
+    assert.throws(() => resolveTmuxCwd('/nonexistent-silico-path-xyz'));
 
     const tmuxPanes = [
       ...Array.from({ length: 6 }, (_, i) => ({

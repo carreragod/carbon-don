@@ -88,7 +88,7 @@ export type TranscriptPollResult = {
 };
 
 export type HookInstallContext = {
-  /** hooks/carbon-don-hook.sh 的绝对路径 */
+  /** hooks/silico-hook.sh 的绝对路径 */
   hookScriptPath: string;
   /** 用于测试重定向 HOME，默认 process.env */
   env?: NodeJS.ProcessEnv;
@@ -206,7 +206,7 @@ export interface AgentProvider {
 
   /**
    * 可选：本 Agent 的全局 skills 目录（可多个，按优先级排序）。
-   * setup 会在每个目录下建 carbon-don 软链；指向同一真实目录的条目只处理一次。
+   * setup 会在每个目录下建 silico 软链；指向同一真实目录的条目只处理一次。
    */
   globalSkillDirs?(env?: NodeJS.ProcessEnv): string[];
 

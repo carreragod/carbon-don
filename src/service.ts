@@ -1,7 +1,7 @@
 /**
  * 跨平台开机自启服务管理：
- *  - Linux：`systemd --user`（~/.config/systemd/user/carbon-don[-node].service）
- *  - macOS：`launchd` LaunchAgent（~/Library/LaunchAgents/com.carbon-don.{hub,node}.plist）
+ *  - Linux：`systemd --user`（~/.config/systemd/user/silico[-node].service）
+ *  - macOS：`launchd` LaunchAgent（~/Library/LaunchAgents/com.silico.{hub,node}.plist）
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -41,8 +41,8 @@ export type ServiceReport = {
   note?: string;
 };
 
-const LINUX_MARKER = '# carbon-don managed service';
-const MAC_MARKER = '<!-- carbon-don managed service -->';
+const LINUX_MARKER = '# silico managed service';
+const MAC_MARKER = '<!-- silico managed service -->';
 
 function defaultRootDir(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -160,15 +160,15 @@ function buildDescriptor(opts: ServiceOptions): ServiceDescriptor | null {
   const cliEntry = resolveCliEntry(rootDir);
 
   const extraEnv: [string, string][] = [];
-  if (env.CARBON_DON_HOME?.trim()) {
-    extraEnv.push(['CARBON_DON_HOME', env.CARBON_DON_HOME.trim()]);
+  if (env.SILICO_HOME?.trim()) {
+    extraEnv.push(['SILICO_HOME', env.SILICO_HOME.trim()]);
   }
-  if (env.CARBON_DON_CLAUDE_DIRS?.trim()) {
-    extraEnv.push(['CARBON_DON_CLAUDE_DIRS', env.CARBON_DON_CLAUDE_DIRS.trim()]);
+  if (env.SILICO_CLAUDE_DIRS?.trim()) {
+    extraEnv.push(['SILICO_CLAUDE_DIRS', env.SILICO_CLAUDE_DIRS.trim()]);
   }
 
   if (platform === 'linux') {
-    const name = role === 'node' ? 'carbon-don-node.service' : 'carbon-don.service';
+    const name = role === 'node' ? 'silico-node.service' : 'silico.service';
     const xdgConfig = env.XDG_CONFIG_HOME?.trim() || join(home, '.config');
     const path = join(xdgConfig, 'systemd', 'user', name);
     const servicePath = uniquePaths([
@@ -187,7 +187,7 @@ function buildDescriptor(opts: ServiceOptions): ServiceDescriptor | null {
     const content = [
       LINUX_MARKER,
       '[Unit]',
-      `Description=carbon-don Discord warroom ${role === 'node' ? 'Worker Node' : 'Hub daemon'}`,
+      `Description=SiliCo Discord studio ${role === 'node' ? 'Worker Node' : 'Hub daemon'}`,
       'After=network-online.target',
       '',
       '[Service]',
@@ -205,7 +205,7 @@ function buildDescriptor(opts: ServiceOptions): ServiceDescriptor | null {
     return { platform, role, name, path, subcmd, homeDir, content };
   }
 
-  const name = role === 'node' ? 'com.carbon-don.node' : 'com.carbon-don.hub';
+  const name = role === 'node' ? 'com.silico.node' : 'com.silico.hub';
   const path = join(home, 'Library', 'LaunchAgents', `${name}.plist`);
   const logPath = join(homeDir, role === 'node' ? 'node.log' : 'daemon.log');
   const macPath = uniquePaths([
@@ -290,7 +290,7 @@ export function installService(opts: ServiceOptions = {}): ServiceReport {
     return {
       platform: opts.platform ?? process.platform,
       role,
-      name: 'carbon-don',
+      name: 'silico',
       path: '',
       action: 'skipped',
       note: '当前仅支持 Linux (systemd --user) 与 macOS (launchd) 开机自启',
@@ -334,7 +334,7 @@ export function installService(opts: ServiceOptions = {}): ServiceReport {
         action: 'installed',
         enabled: en.ok,
         running: false,
-        note: '自启已启用；请先填写 ~/.config/carbon-don/.env（或 .env.local），再运行 carbon-don service restart 启动',
+        note: '自启已启用；请先填写 ~/.config/silico/.env（或 .env.local），再运行 silico service restart 启动',
       };
     }
 
@@ -377,7 +377,7 @@ export function installService(opts: ServiceOptions = {}): ServiceReport {
       action: 'installed',
       enabled: true,
       running: false,
-      note: `LaunchAgent 已写入；请先填写 ~/.config/carbon-don/.env（或 .env.local），再运行 carbon-don service install${desc.role === 'node' ? ' --node' : ''} 加载启动`,
+      note: `LaunchAgent 已写入；请先填写 ~/.config/silico/.env（或 .env.local），再运行 silico service install${desc.role === 'node' ? ' --node' : ''} 加载启动`,
     };
   }
 
@@ -405,7 +405,7 @@ export function uninstallService(opts: ServiceOptions = {}): ServiceReport {
     return {
       platform: opts.platform ?? process.platform,
       role,
-      name: 'carbon-don',
+      name: 'silico',
       path: '',
       action: 'skipped',
       note: '当前仅支持 Linux (systemd --user) 与 macOS (launchd) 开机自启',
@@ -423,14 +423,14 @@ export function uninstallService(opts: ServiceOptions = {}): ServiceReport {
   }
 
   const content = readFileSync(desc.path, 'utf8');
-  if (!content.includes(LINUX_MARKER) && !content.includes(MAC_MARKER) && !content.includes('carbon-don')) {
+  if (!content.includes(LINUX_MARKER) && !content.includes(MAC_MARKER) && !content.includes('silico')) {
     return {
       platform: desc.platform,
       role: desc.role,
       name: desc.name,
       path: desc.path,
       action: 'skipped',
-      note: '目标服务文件非 carbon-don 管理，未删除',
+      note: '目标服务文件非 silico 管理，未删除',
     };
   }
 
@@ -464,7 +464,7 @@ export function statusService(opts: ServiceOptions = {}): ServiceReport {
     return {
       platform: opts.platform ?? process.platform,
       role,
-      name: 'carbon-don',
+      name: 'silico',
       path: '',
       action: 'skipped',
       note: '当前仅支持 Linux (systemd --user) 与 macOS (launchd) 开机自启',
@@ -487,7 +487,7 @@ export function statusService(opts: ServiceOptions = {}): ServiceReport {
       action: 'status',
       enabled,
       running,
-      note: installed ? undefined : '尚未安装自启服务（可运行 carbon-don service install）',
+      note: installed ? undefined : '尚未安装自启服务（可运行 silico service install）',
     };
   }
 
@@ -502,7 +502,7 @@ export function statusService(opts: ServiceOptions = {}): ServiceReport {
     action: 'status',
     enabled: installed,
     running,
-    note: installed ? undefined : '尚未安装 LaunchAgent（可运行 carbon-don service install）',
+    note: installed ? undefined : '尚未安装 LaunchAgent（可运行 silico service install）',
   };
 }
 
@@ -514,7 +514,7 @@ export function restartService(opts: ServiceOptions = {}): ServiceReport {
     return {
       platform: opts.platform ?? process.platform,
       role,
-      name: 'carbon-don',
+      name: 'silico',
       path: '',
       action: 'skipped',
       note: '当前仅支持 Linux (systemd --user) 与 macOS (launchd) 开机自启',
@@ -530,7 +530,7 @@ export function restartService(opts: ServiceOptions = {}): ServiceReport {
       action: 'skipped',
       enabled: false,
       running: false,
-      note: '尚未安装自启服务，请先运行 carbon-don service install',
+      note: '尚未安装自启服务，请先运行 silico service install',
     };
   }
 

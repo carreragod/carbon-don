@@ -54,8 +54,8 @@ export function resolveClaudeConfigDirs(env: NodeJS.ProcessEnv = process.env): s
     out.push(abs);
   };
 
-  // 允许通过 CARBON_DON_CLAUDE_DIRS 显式指定要接入的 Claude 配置目录（冒号或逗号分隔），排除废弃目录
-  const explicit = env.CARBON_DON_CLAUDE_DIRS?.trim();
+  // 允许通过 SILICO_CLAUDE_DIRS 显式指定要接入的 Claude 配置目录（冒号或逗号分隔），排除废弃目录
+  const explicit = env.SILICO_CLAUDE_DIRS?.trim();
   if (explicit) {
     for (const part of explicit.split(/[:,]/)) {
       const trimmed = part.trim();

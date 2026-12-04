@@ -16,7 +16,7 @@ export function loadJsonObject(path: string): Record<string, unknown> | null {
 export function backupAndWriteJson(path: string, doc: Record<string, unknown>): void {
   if (existsSync(path)) {
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    copyFileSync(path, `${path}.bak-carbon-don-${stamp}`);
+    copyFileSync(path, `${path}.bak-silico-${stamp}`);
   } else {
     mkdirSync(dirname(path), { recursive: true });
   }

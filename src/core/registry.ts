@@ -2,7 +2,7 @@
  * 作战室花名册（MemberRegistry）：
  *  - 管理当前已入群/单聊的活跃小弟（按 memberId / paneId / roleId / threadId / alias 索引）
  *  - 维护 discordMessageId → memberId（Reply 路由）及已退场消息提示记录
- *  - 持久化至 ~/.config/carbon-don/state.json
+ *  - 持久化至 ~/.config/silico/state.json
  */
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';

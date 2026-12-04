@@ -1,8 +1,8 @@
 /**
  * 小弟随机头像库：
- *  1. 最高优先：用户自定义 URL（`.env` 的 `AVATAR_POOL_URLS` 或 `~/.config/carbon-don/avatars.txt` 每行一个 URL）
- *  2. 本机自定义图片目录：`~/.config/carbon-don/avatars/*.{png,jpg,jpeg,webp}`（启动时自动同步到平台永久 CDN）
- *  3. 内置定制暗黑特工头像包：`<repo>/assets/avatars/*.{png,jpg,jpeg,webp}`（同 Carbon Don 画风，启动自动托管到 CDN）
+ *  1. 最高优先：用户自定义 URL（`.env` 的 `AVATAR_POOL_URLS` 或 `~/.config/silico/avatars.txt` 每行一个 URL）
+ *  2. 本机自定义图片目录：`~/.config/silico/avatars/*.{png,jpg,jpeg,webp}`（启动时自动同步到平台永久 CDN）
+ *  3. 内置 AI 娘头像包：`<repo>/assets/avatars/*.{png,jpg,jpeg,webp}`（启动自动托管到 CDN）
  *  4. 兜底：若平台不支持本机资产托管且无自定义 URL，回退内置公开 URL 列表
  *
  * 入场时优先从当前在场小弟未占用的头像中随机抽取，退场自动归还池子。
@@ -65,7 +65,7 @@ function scanImageDir(dir: string): AvatarAssetFile[] {
   }
 }
 
-/** 发现本机头像文件：优先 `~/.config/carbon-don/avatars/`，否则使用内置 `assets/avatars/`。 */
+/** 发现本机头像文件：优先 `~/.config/silico/avatars/`，否则使用内置 `assets/avatars/`。 */
 export function listLocalAvatarFiles(opts: {
   homeDir?: string;
   bundledDir?: string;
@@ -77,7 +77,7 @@ export function listLocalAvatarFiles(opts: {
   return scanImageDir(opts.bundledDir ?? BUNDLED_AVATARS_DIR);
 }
 
-/** 发现 Provider 品牌图标（如 claude.png / agy.png）：内置 `assets/providers/` 为底，允许 `~/.config/carbon-don/providers/` 按同名覆盖或追加。 */
+/** 发现 Provider 品牌图标（如 claude.png / agy.png）：内置 `assets/providers/` 为底，允许 `~/.config/silico/providers/` 按同名覆盖或追加。 */
 export function listLocalProviderIcons(opts: {
   homeDir?: string;
   bundledDir?: string;

@@ -12,7 +12,7 @@ type ClaudeHookHandler = { type: 'command'; command: string; timeout?: number };
 type ClaudeMatcherGroup = { matcher?: string; hooks: ClaudeHookHandler[] };
 type ClaudeHooksMap = Record<string, ClaudeMatcherGroup[]>;
 
-const OUR_CMD_RE = /carbon-don-hook\.sh['"]?\s+--provider\s+claude(?:\s|$)/;
+const OUR_CMD_RE = /silico-hook\.sh['"]?\s+--provider\s+claude(?:\s|$)/;
 export const CLAUDE_OBSERVE_EVENTS = [
   'SessionStart',
   'UserPromptSubmit',

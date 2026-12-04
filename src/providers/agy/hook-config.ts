@@ -2,7 +2,7 @@
  * agy 全局 Hook 安装/卸载（~/.gemini/config/hooks.json）。
  *
  * 严格遵循 agy hooks.json 规范：
- *  - 顶层 key 为命名 hook（这里独占 "carbon-don"，绝不碰其他命名 hook）；
+ *  - 顶层 key 为命名 hook（这里独占 "silico"，绝不碰其他命名 hook）；
  *  - SessionStart / PreInvocation / Stop 为平铺数组；
  *  - PostToolUse 为带 matcher 的分组数组。
  */
@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { backupAndWriteJson, formatHookCommand, loadJsonObject } from '../hook-fs.ts';
 import type { HookInstallContext, HookInstallReport } from '../types.ts';
 
-const HOOK_KEY = 'carbon-don';
+const HOOK_KEY = 'silico';
 
 function hooksPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(env.HOME || homedir(), '.gemini', 'config', 'hooks.json');

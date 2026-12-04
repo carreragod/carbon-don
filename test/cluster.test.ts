@@ -174,7 +174,7 @@ describe('Cluster Protocol & macOS Parsers', () => {
       );
 
       const env: NodeJS.ProcessEnv = {
-        CARBON_DON_HOME: dir,
+        SILICO_HOME: dir,
         NODE_NAME: 'env-node',
       };
       const merged = loadMergedEnv(env);
@@ -196,10 +196,10 @@ describe('Cluster Protocol & macOS Parsers', () => {
   it('runSetup --node creates .env.node.example template, stages runtime assets, and cleans up on uninstall', () => {
     registerProvider(agyProvider);
     const fakeHome = mkdtempSync(join(tmpdir(), 'cd-setup-node-'));
-    const cdHome = join(fakeHome, '.config', 'carbon-don');
+    const cdHome = join(fakeHome, '.config', 'silico');
     const env: NodeJS.ProcessEnv = {
       HOME: fakeHome,
-      CARBON_DON_HOME: cdHome,
+      SILICO_HOME: cdHome,
     };
     try {
       const res = runSetup({ node: true, providerId: 'agy', env });
@@ -208,8 +208,8 @@ describe('Cluster Protocol & macOS Parsers', () => {
       assert.match(envText, /^HUB_URL=/m);
       assert.doesNotMatch(envText, /^DISCORD_BOT_TOKEN=/m);
 
-      const stagedHook = join(cdHome, 'bin', 'carbon-don-hook.sh');
-      const stagedSkill = join(cdHome, 'skills', 'carbon-don', 'SKILL.md');
+      const stagedHook = join(cdHome, 'bin', 'silico-hook.sh');
+      const stagedSkill = join(cdHome, 'skills', 'silico', 'SKILL.md');
       assert.equal(existsSync(stagedHook), true);
       assert.equal(existsSync(stagedSkill), true);
 
@@ -435,9 +435,9 @@ describe('Cluster Hub <-> Remote Node End-to-End (Loopback WebSocket)', () => {
       const rejected = await new Promise<boolean>((resolve) => {
         const badWs = new WebSocket(`ws://127.0.0.1:${clusterPort}/ws/node`, {
           headers: {
-            'x-carbon-don-node': 'evil',
-            'x-carbon-don-ts': String(Date.now()),
-            'x-carbon-don-signature': 'sha256=deadbeef',
+            'x-silico-node': 'evil',
+            'x-silico-ts': String(Date.now()),
+            'x-silico-signature': 'sha256=deadbeef',
           },
         });
         badWs.on('error', () => {});
@@ -621,8 +621,8 @@ describe('Cluster Hub <-> Remote Node End-to-End (Loopback WebSocket)', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Carbon-Don-Provider': 'claude',
-          'X-Carbon-Don-Signature': hookSig,
+          'X-Silico-Provider': 'claude',
+          'X-Silico-Signature': hookSig,
         },
         body: hookBody,
       });

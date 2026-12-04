@@ -1,7 +1,7 @@
 /**
- * 轻量级远端节点运行器（`carbon-don node`）：
+ * 轻量级远端节点运行器（`silico node`）：
  *  - 运行在 MBP / Mac mini / 远端 Linux 上，无需 Discord Bot Token、不连 Discord；
- *  - 本地启动 127.0.0.1:7390 接住本机 `carbon-don-hook.sh` 与 `carbon-don join/leave/rename/say`；
+ *  - 本地启动 127.0.0.1:7390 接住本机 `silico-hook.sh` 与 `silico join/leave/rename/say`；
  *  - 维护一条主动连往主 Hub（Tailscale `HUB_URL`）的 WebSocket，合盖休眠/切网后自动指数退避重连；
  *  - 用本机原生 `fs.watch`（macOS FSEvents / Linux inotify）实时监听已入群成员的会话变化并推回主 Hub。
  */
@@ -267,9 +267,9 @@ export class CarbonDonNode {
       maxPayload: MAX_WS_PAYLOAD,
       handshakeTimeout: 10_000,
       headers: {
-        'x-carbon-don-node': this.nodeId,
-        'x-carbon-don-ts': ts,
-        'x-carbon-don-signature': sig,
+        'x-silico-node': this.nodeId,
+        'x-silico-ts': ts,
+        'x-silico-signature': sig,
       },
     });
     this.#ws = ws;
@@ -795,7 +795,7 @@ export class CarbonDonNode {
 
         if (method === 'POST' && url === '/ingress') {
           const raw = await readRawBody(req, MAX_HTTP_BODY);
-          if (!verifyHmac(raw, req.headers['x-carbon-don-signature'], this.#opts.secret)) {
+          if (!verifyHmac(raw, req.headers['x-silico-signature'], this.#opts.secret)) {
             sendJson(res, 401, { ok: false, error: 'invalid signature' });
             return;
           }
@@ -807,8 +807,8 @@ export class CarbonDonNode {
             return;
           }
           const providerId =
-            (typeof req.headers['x-carbon-don-provider'] === 'string'
-              ? req.headers['x-carbon-don-provider']
+            (typeof req.headers['x-silico-provider'] === 'string'
+              ? req.headers['x-silico-provider']
               : undefined) ?? (typeof payload.provider === 'string' ? payload.provider : '');
           if (!providerId) {
             sendJson(res, 400, { ok: false, error: 'missing provider' });
@@ -984,7 +984,7 @@ export async function runNodeDaemon(): Promise<void> {
   });
 
   await node.start();
-  log.info('carbon-don 远端工作节点已启动', {
+  log.info('silico 远端工作节点已启动', {
     nodeId: node.nodeId,
     localHttp: `http://${cfg.hubHost}:${node.httpPort}`,
     hubUrl: cfg.hubUrl,

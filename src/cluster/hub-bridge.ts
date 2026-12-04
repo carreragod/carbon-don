@@ -103,9 +103,9 @@ export class ClusterHubServer {
         return;
       }
 
-      const rawNode = headerStr(req, 'x-carbon-don-node');
-      const ts = headerStr(req, 'x-carbon-don-ts');
-      const sig = headerStr(req, 'x-carbon-don-signature');
+      const rawNode = headerStr(req, 'x-silico-node');
+      const ts = headerStr(req, 'x-silico-ts');
+      const sig = headerStr(req, 'x-silico-signature');
       const nodeId = rawNode ? sanitizeNodeName(rawNode) : '';
 
       if (!nodeId || !verifyNodeHandshake(this.#secret, rawNode ?? '', ts ?? '', sig ?? '')) {

@@ -577,7 +577,7 @@ describe('CarbonDonHub Collab End-to-End', () => {
       assert.equal(transport.confirmCards.length, 4);
       assert.equal(transport.confirmCards[3]!.payload.reason, 'peer_confirm');
 
-      // 8. 出站 @ 外部 Role（朋友的 carbon-don）与外部第三方 Bot（isBot）
+      // 8. 出站 @ 外部 Role（外部 silico）与外部第三方 Bot（isBot）
       transport.externalMentions = [
         { query: '后端', kind: 'role', id: 'r_friend_be', mention: '<@&r_friend_be>', displayName: '后端' },
         { query: 'OpenClaw', kind: 'bot', id: 'u_openclaw', mention: '<@u_openclaw>', displayName: 'OpenClaw' },

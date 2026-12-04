@@ -39,10 +39,10 @@ jobs:
         run: |
           npm pack
           PKG_VER=$(node -p "require('./package.json').version")
-          TARBALL="carbon-don-${PKG_VER}.tgz"
+          TARBALL="silico-${PKG_VER}.tgz"
           test -f "${TARBALL}"
-          cp "${TARBALL}" carbon-don-latest.tgz
-          cp "${TARBALL}" carbon-don-nightly.tgz
+          cp "${TARBALL}" silico-latest.tgz
+          cp "${TARBALL}" silico-nightly.tgz
           sha256sum "${TARBALL}" > SHA256SUMS.txt
           echo "version=${PKG_VER}" >> "$GITHUB_OUTPUT"
           echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
@@ -51,12 +51,12 @@ jobs:
       - name: Smoke test global install from tarball
         run: |
           npm install -g "./${{ steps.pack.outputs.tarball }}"
-          carbon-don --help | head -n 5
+          silico --help | head -n 5
 
       - name: Upload tarball artifact
         uses: actions/upload-artifact@v4
         with:
-          name: carbon-don-${{ steps.pack.outputs.version }}-${{ github.run_number }}
+          name: silico-${{ steps.pack.outputs.version }}-${{ github.run_number }}
           path: |
             ${{ steps.pack.outputs.tarball }}
             SHA256SUMS.txt
@@ -70,9 +70,9 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           TARBALL="${{ steps.pack.outputs.tarball }}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${TARBALL}" carbon-don-latest.tgz SHA256SUMS.txt --clobber
+            gh release upload "${TAG}" "${TARBALL}" silico-latest.tgz SHA256SUMS.txt --clobber
           else
-            gh release create "${TAG}" "${TARBALL}" carbon-don-latest.tgz SHA256SUMS.txt \
+            gh release create "${TAG}" "${TARBALL}" silico-latest.tgz SHA256SUMS.txt \
               --title "${TAG}" \
               --generate-notes \
               --latest
@@ -90,7 +90,7 @@ jobs:
 
           Install directly:
           \`\`\`bash
-          npm install -g https://github.com/${{ github.repository }}/releases/download/nightly/carbon-don-nightly.tgz
+          npm install -g https://github.com/${{ github.repository }}/releases/download/nightly/silico-nightly.tgz
           \`\`\`
           EOF
           git config user.name "github-actions[bot]"
@@ -98,10 +98,10 @@ jobs:
           git tag -f nightly "${GITHUB_SHA}"
           git push -f origin refs/tags/nightly
           if gh release view nightly >/dev/null 2>&1; then
-            gh release upload nightly carbon-don-nightly.tgz "${TARBALL}" SHA256SUMS.txt --clobber
+            gh release upload nightly silico-nightly.tgz "${TARBALL}" SHA256SUMS.txt --clobber
             gh release edit nightly --title "nightly (${SHORT_SHA})" --notes-file release-notes.md --prerelease --latest=false
           else
-            gh release create nightly carbon-don-nightly.tgz "${TARBALL}" SHA256SUMS.txt \
+            gh release create nightly silico-nightly.tgz "${TARBALL}" SHA256SUMS.txt \
               --title "nightly (${SHORT_SHA})" \
               --notes-file release-notes.md \
               --prerelease \

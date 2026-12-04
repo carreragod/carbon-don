@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * carbon-don 常驻 daemon 入口：连接 Discord Gateway + 本地控制面 + Hook Ingress + 镜像与巡检。
+ * silico 常驻 daemon 入口：连接 Discord Gateway + 本地控制面 + Hook Ingress + 镜像与巡检。
  */
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -81,7 +81,7 @@ export async function runDaemon(): Promise<void> {
     await cluster.listen(cfg.clusterHost, cfg.clusterPort);
   }
 
-  log.info('carbon-don 作战室已启动', {
+  log.info('SiliCo 硅基事务所已启动', {
     nodeName: hub.localNodeLabel,
     hub: `http://${cfg.hubHost}:${http.port}`,
     cluster: cluster && cfg.clusterHost ? `ws://${cfg.clusterHost}:${cluster.port}/ws/node` : 'disabled',

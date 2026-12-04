@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * carbon-don 轻量 CLI：供 Agent Skill 与终端手动调用。
+ * silico 轻量 CLI：供 Agent Skill 与终端手动调用。
  * 不 import discord.js，保证每次命令毫秒级响应。
  */
 import { resolve } from 'node:path';
@@ -90,7 +90,7 @@ async function callHub<T>(
 ): Promise<{ status: number; data: T }> {
   const cfg = loadConfig();
   if (!cfg.hubSecret) {
-    throw new Error(`未配置 HUB_SECRET，请先运行 carbon-don setup 或检查 ${cfg.homeDir}/.env`);
+    throw new Error(`未配置 HUB_SECRET，请先运行 silico setup 或检查 ${cfg.homeDir}/.env`);
   }
   const url = `http://${cfg.hubHost}:${cfg.hubPort}${path}`;
   let res: Response;
@@ -106,7 +106,7 @@ async function callHub<T>(
     });
   } catch (err) {
     throw new Error(
-      `无法连接本机 carbon-don 服务（${url}）。请确认 daemon 正在运行（npm run daemon）。原始错误：${
+      `无法连接本机 silico 服务（${url}）。请确认 daemon 正在运行（silico service status）。原始错误：${
         err instanceof Error ? err.message : String(err)
       }`,
     );
@@ -116,20 +116,20 @@ async function callHub<T>(
 }
 
 function usage(): void {
-  console.log(`carbon-don — One carbon boss, a crew of silicon agents.
+  console.log(`silico (SiliCo · 硅基事务所) — Multi-machine Discord studio for tmux coding agents.
 
 用法:
-  carbon-don daemon                        前台启动主 Hub（连接 Discord、本机与集群节点）
-  carbon-don node                          前台启动远端轻量节点（无需 Discord Token，连往主 Hub）
-  carbon-don join [--name <代号>] [--solo|--group|--collab] [--task <备注>] [--mode reply|verbose|quiet] [--pane %N]  接入或原地切换群聊/单聊/协作群
-  carbon-don rename <新名字> [--target <代号|%N>]
-  carbon-don leave [--target <代号|%N>] [--note <退场备注>]
-  carbon-don send <文件路径...> [--text <说明>] [--target <代号|%N>]   向 Discord 发送本地图片或文件
-  carbon-don say [正文] [--file <路径>]... [--target <代号|%N>]        发文字或附带图片/文件
-  carbon-don crew                          查看当前在场的小弟花名册
-  carbon-don setup [--node] [--autostart] [--provider <id>] [--uninstall]  安装/卸载 Hook、Skill、CLI 与可选开机自启
-  carbon-don service <install|uninstall|status|restart> [--node|--hub]     管理 Linux systemd / macOS launchd 开机自启服务
-  carbon-don doctor                        自检配置、本机 daemon/node 连通性与可发现的 tmux Agent
+  silico daemon                        前台启动主 Hub（连接 Discord、本机与集群节点）
+  silico node                          前台启动远端轻量节点（无需 Discord Token，连往主 Hub）
+  silico join [--name <代号>] [--solo|--group|--collab] [--task <备注>] [--mode reply|verbose|quiet] [--pane %N]  接入或原地切换群聊/单聊/协作群
+  silico rename <新名字> [--target <代号|%N>]
+  silico leave [--target <代号|%N>] [--note <退场备注>]
+  silico send <文件路径...> [--text <说明>] [--target <代号|%N>]   向 Discord 发送本地图片或文件
+  silico say [正文] [--file <路径>]... [--target <代号|%N>]        发文字或附带图片/文件
+  silico crew                          查看当前在场的事务所成员花名册
+  silico setup [--node] [--autostart] [--provider <id>] [--uninstall]  安装/卸载 Hook、Skill、CLI 与可选开机自启
+  silico service <install|uninstall|status|restart> [--node|--hub]     管理 Linux systemd / macOS launchd 开机自启服务
+  silico doctor                        自检配置、本机 daemon/node 连通性与可发现的 tmux Agent
 `);
 }
 
@@ -302,7 +302,7 @@ async function main(): Promise<void> {
         ? `${m.soloRoomKind === 'channel' ? '专属单聊频道' : '专属单聊子区'} (${m.threadId})`
         : m.scope === 'collab'
           ? `共享协作群 (${m.collabChannelId ?? 'collab'})`
-          : '主群 #warroom';
+          : '主大厅';
     const verb = data.switchedScope ? '切换至' : data.updated ? '更新并接入' : '接入';
     console.log(`✅ ${m.emoji} ${m.alias} 已${verb} Discord ${where}（pane ${m.paneId}）`);
     return;
@@ -311,7 +311,7 @@ async function main(): Promise<void> {
   if (cmd === 'rename') {
     const newName = strFlag(flags, 'name') ?? positionals.join(' ').trim();
     if (!newName) {
-      console.error('❌ 请提供新名字：carbon-don rename <新名字>');
+      console.error('❌ 请提供新名字：silico rename <新名字>');
       process.exit(1);
     }
     const target = strFlag(flags, 'target') ?? (await resolveCurrentPaneId(strFlag(flags, 'pane')));
@@ -346,7 +346,7 @@ async function main(): Promise<void> {
       console.error(`❌ 退群失败：${'error' in data ? data.error : `HTTP ${status}`}`);
       process.exit(1);
     }
-    console.log(`👋 ${data.alias}（${data.paneId}）已退出作战室。`);
+    console.log(`👋 ${data.alias}（${data.paneId}）已退出硅基事务所。`);
     return;
   }
 
@@ -357,7 +357,7 @@ async function main(): Promise<void> {
       .map((f) => resolve(f));
     const text = strFlag(flags, 'text');
     if (!rawFiles.length) {
-      console.error('❌ 请提供至少一个图片或文件路径：carbon-don send /path/to/a.png [--text "说明"]');
+      console.error('❌ 请提供至少一个图片或文件路径：silico send /path/to/a.png [--text "说明"]');
       process.exit(1);
     }
     const target = strFlag(flags, 'target') ?? (await resolveCurrentPaneId(strFlag(flags, 'pane')));
@@ -380,7 +380,7 @@ async function main(): Promise<void> {
     const text = positionals.join(' ').trim();
     const files = (multiFlags.file ?? []).map((f) => resolve(f.trim())).filter(Boolean);
     if (!text && !files.length) {
-      console.error('❌ 请提供正文或 --file：carbon-don say "<正文>" [--file /path/to/a.png]');
+      console.error('❌ 请提供正文或 --file：silico say "<正文>" [--file /path/to/a.png]');
       process.exit(1);
     }
     const target = strFlag(flags, 'target') ?? (await resolveCurrentPaneId(strFlag(flags, 'pane')));
@@ -408,7 +408,7 @@ async function main(): Promise<void> {
       process.exit(1);
     }
     if (!data.members.length) {
-      console.log('作战室目前空着。');
+      console.log('硅基事务所目前空着。');
       return;
     }
     for (const m of data.members) {
