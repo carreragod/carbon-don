@@ -1369,4 +1369,159 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('supports editing and retracting queued messages via native Discord edit/delete and queue actions', async () => {
+    registerProvider(agyProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-queue-edit-'));
+    const transcript = join(dir, 'transcript.jsonl');
+    writeFileSync(transcript, '');
+    const transport = new MockTransport();
+    const registry = new MemberRegistry(join(dir, 'state.json'));
+    const injected: { paneId: string; text: string }[] = [];
+
+    const hub = new CarbonDonHub({
+      config: {
+        allowedUsers: ['boss_1'],
+        sessionAllowlist: [],
+        reaperIntervalMs: 0,
+        watcherIntervalMs: 0,
+        cursorFile: join(dir, 'cursors.json'),
+      },
+      registry,
+      transport,
+      verifyPresence: async () => 'ok',
+      sendKeysFn: async (paneId, text) => {
+        injected.push({ paneId, text });
+      },
+    });
+
+    try {
+      const m: Member = {
+        id: 'm_qedit',
+        alias: '基米',
+        providerId: 'agy',
+        displayName: 'agy',
+        emoji: '🔵',
+        roleColor: 0x58a6ff,
+        scope: 'group',
+        notifyMode: 'reply',
+        paneId: '%88',
+        panePid: 8800,
+        paneTty: '/dev/pts/88',
+        paneDisplay: 'work:0.0',
+        cwd: dir,
+        sessionId: 'conv-qedit',
+        transcriptPath: transcript,
+        roleId: 'role_88',
+        joinedAt: new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+      };
+      registry.upsert(m);
+      await hub.watcher.anchorNow(m);
+
+      // 1) 发送首条消息，让小弟进入忙碌态
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_main',
+        messageId: 'msg_active',
+        mentionedRoleIds: ['role_88'],
+        text: '<@&role_88> 先跑一下单测',
+        attachments: [],
+      });
+      assert.equal(injected.length, 1);
+
+      // 2) 忙碌期间连发 3 条排队消息（#1 带附件）
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_main',
+        messageId: 'msg_q1',
+        mentionedRoleIds: ['role_88'],
+        text: '<@&role_88> 原来的第一条',
+        attachments: [
+          {
+            name: 'shot.png',
+            url: 'https://cdn.example/shot.png',
+            contentType: 'image/png',
+            isImage: true,
+            localPath: '/tmp/shot.png',
+          },
+        ],
+      });
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_main',
+        messageId: 'msg_q2',
+        mentionedRoleIds: ['role_88'],
+        text: '<@&role_88> 原来的第二条',
+        attachments: [],
+      });
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_main',
+        messageId: 'msg_q3',
+        mentionedRoleIds: ['role_88'],
+        text: '<@&role_88> 原来的第三条',
+        attachments: [],
+      });
+      assert.equal(injected.length, 1);
+      assert.equal(hub.getMemberQueueView(m.id)?.items.length, 3);
+
+      // 3) 原生 Discord 编辑 #1 → 剥离 <@&role_88>、保留附件路径、贴 ✏️
+      await hub.handleInboundMessageEdit({
+        userId: 'boss_1',
+        channelId: 'ch_main',
+        messageId: 'msg_q1',
+        text: '<@&role_88> 改成了新的第一条',
+      });
+      const afterEdit1 = hub.getMemberQueueView(m.id)!;
+      assert.equal(afterEdit1.items[0]!.editableText, '改成了新的第一条');
+      assert.ok(transport.reactions.some((r) => r.messageId === 'msg_q1' && r.emoji === '✏️'));
+
+      // 4) 原生 Discord 删除 #2 → 自动从队列移除
+      await hub.handleInboundMessageDelete({
+        channelId: 'ch_main',
+        messageId: 'msg_q2',
+      });
+      const afterDel2 = hub.getMemberQueueView(m.id)!;
+      assert.equal(afterDel2.items.length, 2);
+      assert.equal(afterDel2.items[0]!.messageId, 'msg_q1');
+      assert.equal(afterDel2.items[1]!.messageId, 'msg_q3');
+
+      // 5) 通过面板/Modal action 编辑 #2（即原 msg_q3）
+      const q3Id = afterDel2.items[1]!.id;
+      const editRes = await hub.handleQueueAction({
+        memberId: m.id,
+        action: 'edit',
+        itemId: q3Id,
+        text: '弹窗修改后的第三条',
+      });
+      assert.equal(editRes.ok, true);
+      assert.equal(editRes.view?.items[1]!.editableText, '弹窗修改后的第三条');
+
+      // 6) 首轮完成 → 自动出队 #1，验证注入的是修改后的正文 + 原附件路径
+      appendFileSync(
+        transcript,
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          content: '单测跑完了',
+        }) + '\n',
+      );
+      await hub.watcher.tick();
+      assert.equal(injected.length, 2);
+      assert.match(injected[1]!.text, /改成了新的第一条/);
+      assert.match(injected[1]!.text, /图片在: \/tmp\/shot\.png/);
+
+      // 7) 实况卡快捷撤回 #1（不传 itemId，默认撤回队头即 msg_q3）
+      const cancelRes = await hub.handleQueueAction({
+        memberId: m.id,
+        action: 'cancel',
+      });
+      assert.equal(cancelRes.ok, true);
+      assert.equal(hub.getMemberQueueView(m.id)?.items.length, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

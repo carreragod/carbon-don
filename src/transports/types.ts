@@ -86,6 +86,8 @@ export type OutboundReplyRef = {
 export type QueuedMessagePreview = {
   id: string;
   text: string;
+  /** 可直接预填到编辑弹窗的原始正文（不含内部附件路径或 DM 包装头） */
+  editableText?: string;
   channelId?: string;
   messageId?: string;
   createdAt: number;
@@ -102,6 +104,7 @@ export type QueueActionKind =
   | 'send_enter'
   | 'send_now'
   | 'send_interrupt'
+  | 'edit'
   | 'promote'
   | 'cancel'
   | 'clear'
@@ -299,6 +302,19 @@ export type InboundReaction = {
   added: boolean;
 };
 
+export type InboundMessageEdit = {
+  userId: string;
+  channelId: string;
+  messageId: string;
+  text: string;
+  mentionNames?: { roles: Record<string, string>; users: Record<string, string> };
+};
+
+export type InboundMessageDelete = {
+  channelId: string;
+  messageId: string;
+};
+
 export type DiscoveredPane = {
   /** 所属集群节点 ID（缺省为本机 Hub，远端如 'mbp'） */
   nodeId?: string;
@@ -386,6 +402,8 @@ export type TmuxActionResult =
 
 export type TransportHandlers = {
   onUserMessage(ev: InboundMessage): Promise<void>;
+  onMessageEdit?(ev: InboundMessageEdit): Promise<void>;
+  onMessageDelete?(ev: InboundMessageDelete): Promise<void>;
   onReaction?(ev: InboundReaction): Promise<void>;
   onJoinCommand(args: {
     paneId: string;
@@ -493,6 +511,7 @@ export type TransportHandlers = {
     memberId: string;
     action: QueueActionKind;
     itemId?: string;
+    text?: string;
   }): Promise<QueueActionResult>;
   onToggleLiveWatch?(args: {
     memberId: string;

@@ -84,6 +84,7 @@ export const LIVE_WATCH_PREFIX = 'cd:live:watch:';
 export const LIVE_QUEUE_PREFIX = 'cd:live:queue:';
 export const LIVE_QACT_PREFIX = 'cd:live:qact:';
 export const QUEUE_ACT_PREFIX = 'cd:q:';
+export const QUEUE_EDIT_MODAL_PREFIX = 'cd:qm:';
 export const ASK_FORM_PREFIX = 'cd:ask:form:';
 export const ASK_FORM_MODAL_PREFIX = 'cd:ask:fmodal:';
 export const ASK_SELECT_PREFIX = 'cd:ask:sel:';
@@ -2083,6 +2084,16 @@ export function buildLiveQueueQuickRow(
         .setLabel('Alt+M 立即发 #1')
         .setEmoji('⚡')
         .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`${LIVE_QACT_PREFIX}edit:${memberId}`)
+        .setLabel('改 #1')
+        .setEmoji('✏️')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`${LIVE_QACT_PREFIX}cancel:${memberId}`)
+        .setLabel('撤回 #1')
+        .setEmoji('↩️')
+        .setStyle(ButtonStyle.Secondary),
     );
   }
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -2096,7 +2107,38 @@ export function buildLiveQueueQuickRow(
       .setLabel('打断并重发 #1')
       .setEmoji('✂️')
       .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId(`${LIVE_QACT_PREFIX}edit:${memberId}`)
+      .setLabel('改 #1')
+      .setEmoji('✏️')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`${LIVE_QACT_PREFIX}cancel:${memberId}`)
+      .setLabel('撤回 #1')
+      .setEmoji('↩️')
+      .setStyle(ButtonStyle.Secondary),
   );
+}
+
+export function buildQueueEditModal(
+  source: 'panel' | 'live',
+  memberId: string,
+  itemId: string,
+  currentText: string,
+  index = 1,
+): ModalBuilder {
+  const input = new TextInputBuilder()
+    .setCustomId('text')
+    .setLabel('修改后的排队内容（附件会自动保留）')
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(true)
+    .setMaxLength(2000)
+    .setValue(currentText.slice(0, 2000));
+
+  return new ModalBuilder()
+    .setCustomId(`${QUEUE_EDIT_MODAL_PREFIX}${source}:${memberId}:${itemId}`)
+    .setTitle(`编辑排队消息 #${index}`.slice(0, 45))
+    .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
 }
 
 export function buildQueuePanel(
@@ -2124,10 +2166,10 @@ export function buildQueuePanel(
   } else {
     lines.push(
       paused
-        ? `⏸️ **队列已暂停（${items.length} 条）** — 点下方按钮放行，或点「🗑️ 清空队列」`
+        ? `⏸️ **队列已暂停（${items.length} 条）** — 点下方按钮放行、编辑或撤回（直接编辑/删除原消息也会自动同步）`
         : isAgy
-          ? `⏳ **排队中（${items.length} 条）** — 本轮结束后自动发送；也可「📨 输进终端」入原队列，或「⚡ Alt+M 立即发」插队`
-          : `⏳ **排队中（${items.length} 条）** — 本轮结束后自动发送；也可「⚡ 立即插队发」直接转向，或「⏹️ 打断并重发」中断当前轮`,
+          ? `⏳ **排队中（${items.length} 条）** — 本轮结束后自动发送；直接编辑或删除原消息会自动同步，也可点下方按钮操作`
+          : `⏳ **排队中（${items.length} 条）** — 本轮结束后自动发送；直接编辑或删除原消息会自动同步，也可点下方按钮操作`,
     );
     lines.push('');
     const shown = items.slice(0, 8);
@@ -2204,14 +2246,27 @@ export function buildQueuePanel(
     );
     components.push(primaryRow);
 
+    const editRow = new ActionRowBuilder<ButtonBuilder>();
+    for (let i = 0; i < Math.min(items.length, 4); i++) {
+      const it = items[i]!;
+      editRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${QUEUE_ACT_PREFIX}edit:${member.id}:${it.id}`)
+          .setLabel(`编辑 #${i + 1}`)
+          .setEmoji('✏️')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
+    components.push(editRow);
+
     const cancelRow = new ActionRowBuilder<ButtonBuilder>();
     for (let i = 0; i < Math.min(items.length, 4); i++) {
       const it = items[i]!;
       cancelRow.addComponents(
         new ButtonBuilder()
           .setCustomId(`${QUEUE_ACT_PREFIX}cancel:${member.id}:${it.id}`)
-          .setLabel(`取消 #${i + 1}`)
-          .setEmoji('❌')
+          .setLabel(`撤回 #${i + 1}`)
+          .setEmoji('↩️')
           .setStyle(ButtonStyle.Secondary),
       );
     }

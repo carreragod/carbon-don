@@ -14,8 +14,10 @@ import {
   buildKeysPanel,
   buildLiveControlsRow,
   buildLiveQueueOnlyRow,
+  buildLiveQueueQuickRow,
   buildModePanel,
   buildPeekPanel,
+  buildQueueEditModal,
   buildQueuePanel,
   buildQuestionFormModal,
   buildQuestionPromptView,
@@ -733,9 +735,31 @@ describe('Discord Format', () => {
     assert.ok(serialized.includes('cd:q:send_now:m_1:q_1'));
     assert.ok(serialized.includes('Alt+M 立即发 #1'));
     assert.ok(serialized.includes('cd:q:clear:m_1'));
+    assert.ok(serialized.includes('cd:q:edit:m_1:q_1'));
+    assert.ok(serialized.includes('cd:q:edit:m_1:q_2'));
     assert.ok(serialized.includes('cd:q:cancel:m_1:q_1'));
     assert.ok(serialized.includes('cd:q:cancel:m_1:q_2'));
+    assert.ok(serialized.includes('撤回 #1'));
     assert.ok(serialized.includes('cd:q:promote:m_1:q_2'));
+    assert.ok(panel.components.length <= 4);
+
+    // 实况卡快捷排队行：含 [✏️ 改 #1] 和 [↩️ 撤回 #1] 且不超过 5 个按钮
+    const liveQuickAgy = buildLiveQueueQuickRow('m_1', 'agy').toJSON();
+    assert.equal(liveQuickAgy.components.length, 4);
+    const liveQuickAgyIds = liveQuickAgy.components.map((c) => ('custom_id' in c ? c.custom_id : ''));
+    assert.ok(liveQuickAgyIds.includes('cd:live:qact:edit:m_1'));
+    assert.ok(liveQuickAgyIds.includes('cd:live:qact:cancel:m_1'));
+
+    const liveQuickClaude = buildLiveQueueQuickRow('m_cl_1', 'claude').toJSON();
+    assert.equal(liveQuickClaude.components.length, 4);
+    const liveQuickClaudeIds = liveQuickClaude.components.map((c) =>
+      'custom_id' in c ? c.custom_id : '',
+    );
+    assert.ok(liveQuickClaudeIds.includes('cd:live:qact:edit:m_cl_1'));
+    assert.ok(liveQuickClaudeIds.includes('cd:live:qact:cancel:m_cl_1'));
+
+    const editModal = buildQueueEditModal('panel', 'm_1', 'q_1', '原排队内容', 1).toJSON();
+    assert.equal(editModal.custom_id, 'cd:qm:panel:m_1:q_1');
 
     // Claude Code 队列面板：忙碌时显示 [⚡ 立即插队发 #1] + [⏹️ 打断并重发 #1]（无重复 send_enter / Alt+M）
     const claudeMember = {

@@ -62,6 +62,8 @@ import type {
   InboundAttachment,
   InboundDmMessage,
   InboundMessage,
+  InboundMessageDelete,
+  InboundMessageEdit,
   InboundReaction,
   Member,
   MemberKeysView,
@@ -114,7 +116,11 @@ import {
   validateInlineFiles,
   validateOutboundFiles,
 } from './media.ts';
-import { extractMentions, replaceMentionsForDiscord } from './mentions.ts';
+import {
+  extractMentions,
+  replaceMentionsForDiscord,
+  resolveDiscordMentionTokens,
+} from './mentions.ts';
 import { Reaper } from './reaper.ts';
 import { MemberRegistry, sanitizeAlias } from './registry.ts';
 import { routeInboundMessage } from './router.ts';
@@ -181,6 +187,12 @@ type PendingTurn = {
   normalizedText: string;
   /** 若为 Hub 托管延迟发送（stage === 'queued'），保存待注入的完整文本（含已落盘附件路径） */
   deferredText?: string;
+  /** 可直接预填到编辑框的原始正文（不含附件路径或 DM 提示词包装） */
+  editableText?: string;
+  /** 该目标已解析的附件列表（编辑排队正文时保留附件不丢失） */
+  attachments?: InboundAttachment[];
+  /** 原生编辑 Discord 消息时需要剥离的路由目标 Role ID */
+  stripRoleIds?: string[];
   /** 若本轮来自外部访客 DM，记录回传目标与交付模式（auto / draft） */
   dmContext?: DmTurnContext;
   createdAt: number;
@@ -1175,6 +1187,8 @@ export class CarbonDonHub {
   transportHandlers(): TransportHandlers {
     return {
       onUserMessage: (ev) => this.handleInboundMessage(ev),
+      onMessageEdit: (ev) => this.handleInboundMessageEdit(ev),
+      onMessageDelete: (ev) => this.handleInboundMessageDelete(ev),
       onReaction: (ev) => this.handleReaction(ev),
       onJoinCommand: async ({ paneId, nodeId, scope, alias, task }) => {
         const res = await this.joinMember({ paneId, nodeId, scope, alias, task });
@@ -3378,6 +3392,7 @@ export class CarbonDonHub {
           }
 
           let targetText = localFormatted.text;
+          let targetAttachments = ev.attachments;
           let targetFailedNames: string[] = [];
           if (target.nodeId && ev.attachments.length) {
             const remoteAtts = await this.#resolveAttachmentsForMember(
@@ -3393,6 +3408,7 @@ export class CarbonDonHub {
               continue;
             }
             targetText = remoteFormatted.text;
+            targetAttachments = remoteAtts;
             targetFailedNames = remoteFormatted.failedNames.filter(
               (n) => !localFormatted.failedNames.includes(n),
             );
@@ -3421,6 +3437,9 @@ export class CarbonDonHub {
                 prompt: promptRef,
                 normalizedText: normalizeEchoText(targetText),
                 deferredText: targetText,
+                editableText: effectiveDecisionText,
+                attachments: targetAttachments.length ? targetAttachments : undefined,
+                stripRoleIds: target.roleId ? [target.roleId] : undefined,
                 createdAt: Date.now(),
               };
               const q = this.#prunePendingQueue(target.id);
@@ -3877,10 +3896,122 @@ export class CarbonDonHub {
     };
   }
 
+  #applyQueuedTextEdit(entry: PendingTurn, newCleanText: string): boolean {
+    const trimmed = newCleanText.trim();
+    const atts = entry.attachments ?? [];
+    if (!trimmed && !atts.length) return false;
+
+    if (entry.dmContext) {
+      const { text: rawBody } = formatInboundWithAttachments(trimmed, atts);
+      const wrapped = [
+        `[Discord DM 访客 · ${entry.dmContext.guestName} (@${entry.dmContext.guestUsername}) · 交付模式:${entry.dmContext.deliveryMode === 'auto' ? '直接回复' : '草稿待老大审批'}]`,
+        this.dmReception.getSystemHint(),
+        '---',
+        rawBody || '(访客发送了空消息)',
+      ].join('\n');
+      const summary = trimmed || `[${atts.length} 个附件]`;
+      entry.editableText = trimmed;
+      entry.deferredText = wrapped;
+      entry.normalizedText = normalizeEchoText(wrapped);
+      entry.dmContext.originalText = summary;
+      entry.prompt = { ...entry.prompt, text: summary };
+      return true;
+    }
+
+    const { text: nextText } = formatInboundWithAttachments(trimmed, atts);
+    if (!nextText) return false;
+    entry.editableText = trimmed;
+    entry.deferredText = nextText;
+    entry.normalizedText = normalizeEchoText(nextText);
+    entry.prompt = {
+      ...entry.prompt,
+      text: this.#formatDiscordPromptSummary(trimmed, atts),
+    };
+    return true;
+  }
+
+  async handleInboundMessageDelete(ev: InboundMessageDelete): Promise<void> {
+    if (!ev.messageId) return;
+    const memberIds = [...this.#pendingQueue.keys()];
+    for (const memberId of memberIds) {
+      await this.#serializeMemberDelivery(memberId, async () => {
+        const queue = this.#prunePendingQueue(memberId);
+        const before = queue.length;
+        const kept = queue.filter(
+          (e) => !(e.stage === 'queued' && e.deferredText !== undefined && e.messageId === ev.messageId),
+        );
+        if (kept.length === before) return;
+        if (kept.length) this.#pendingQueue.set(memberId, kept);
+        else this.#pendingQueue.delete(memberId);
+        if (!this.#hasDeferredItem(memberId)) this.#queuePaused.delete(memberId);
+        const member = this.registry.get(memberId);
+        if (member) {
+          await this.#syncLiveQueueView(member);
+          log.info('已随 Discord 删消息自动撤回排队条目', {
+            alias: member.alias,
+            messageId: ev.messageId,
+            removed: before - kept.length,
+          });
+        }
+      });
+    }
+  }
+
+  async handleInboundMessageEdit(ev: InboundMessageEdit): Promise<void> {
+    if (!ev.messageId) return;
+    const memberIds = [...this.#pendingQueue.keys()];
+    const isOwner = this.#cfg.allowedUsers.includes(ev.userId);
+    let anyUpdated = false;
+    for (const memberId of memberIds) {
+      await this.#serializeMemberDelivery(memberId, async () => {
+        const queue = this.#prunePendingQueue(memberId);
+        const matched = queue.filter(
+          (e) => e.stage === 'queued' && e.deferredText !== undefined && e.messageId === ev.messageId,
+        );
+        if (!matched.length) return;
+        let memberUpdated = false;
+        for (const entry of matched) {
+          const allowed = isOwner || entry.dmContext?.guestUserId === ev.userId;
+          if (!allowed) continue;
+          let cleaned: string;
+          if (entry.dmContext) {
+            cleaned = ev.text.trim();
+          } else {
+            const resolved = resolveDiscordMentionTokens(ev.text, {
+              stripRoleIds: entry.stripRoleIds ?? [],
+              roleNames: ev.mentionNames?.roles,
+              userNames: ev.mentionNames?.users,
+            });
+            const cutIn = FORCE_CUT_IN_RE.exec(resolved.trim());
+            cleaned = cutIn ? (cutIn[1] ?? '').trim() : resolved.trim();
+          }
+          if (this.#applyQueuedTextEdit(entry, cleaned)) {
+            memberUpdated = true;
+            anyUpdated = true;
+          }
+        }
+        if (memberUpdated) {
+          const member = this.registry.get(memberId);
+          if (member) {
+            await this.#syncLiveQueueView(member);
+            log.info('已随 Discord 编辑自动更新排队消息', {
+              alias: member.alias,
+              messageId: ev.messageId,
+            });
+          }
+        }
+      });
+    }
+    if (anyUpdated) {
+      await this.#transport.react(ev.channelId, ev.messageId, '✏️');
+    }
+  }
+
   async handleQueueAction(args: {
     memberId: string;
     action: QueueActionKind;
     itemId?: string;
+    text?: string;
   }): Promise<QueueActionResult> {
     const member = this.registry.findByTarget(args.memberId);
     if (!member) {
@@ -3914,13 +4045,15 @@ export class CarbonDonHub {
       }
 
       if (args.action === 'cancel') {
-        const idx = queue.findIndex(
-          (e) => e.stage === 'queued' && e.deferredText !== undefined && e.id === args.itemId,
-        );
+        const idx = args.itemId
+          ? queue.findIndex(
+              (e) => e.stage === 'queued' && e.deferredText !== undefined && e.id === args.itemId,
+            )
+          : queue.findIndex((e) => e.stage === 'queued' && e.deferredText !== undefined);
         if (idx < 0) {
           return {
             ok: false,
-            notice: '这条消息已经发出或被取消了。',
+            notice: '这条消息已经发出或被撤回了。',
             view: this.getMemberQueueView(member.id),
           };
         }
@@ -3935,7 +4068,39 @@ export class CarbonDonHub {
         await this.#syncLiveQueueView(member);
         return {
           ok: true,
-          notice: '❌ 已取消该条待发消息。',
+          notice: '↩️ 已撤回该条排队消息。',
+          view: this.getMemberQueueView(member.id),
+        };
+      }
+
+      if (args.action === 'edit') {
+        const idx = args.itemId
+          ? queue.findIndex(
+              (e) => e.stage === 'queued' && e.deferredText !== undefined && e.id === args.itemId,
+            )
+          : queue.findIndex((e) => e.stage === 'queued' && e.deferredText !== undefined);
+        if (idx < 0) {
+          return {
+            ok: false,
+            notice: '这条消息已经发出或被撤回了。',
+            view: this.getMemberQueueView(member.id),
+          };
+        }
+        const entry = queue[idx]!;
+        if (!this.#applyQueuedTextEdit(entry, args.text ?? '')) {
+          return {
+            ok: false,
+            notice: '⚠️ 修改内容不能为空。',
+            view: this.getMemberQueueView(member.id),
+          };
+        }
+        if (entry.channelId && entry.messageId) {
+          await this.#transport.react(entry.channelId, entry.messageId, '✏️');
+        }
+        await this.#syncLiveQueueView(member);
+        return {
+          ok: true,
+          notice: '✏️ 已更新该条排队消息，本轮结束后将按新内容发送。',
           view: this.getMemberQueueView(member.id),
         };
       }
@@ -4095,6 +4260,7 @@ export class CarbonDonHub {
       .map((e) => ({
         id: e.id,
         text: e.prompt.text,
+        editableText: e.editableText ?? e.prompt.text,
         channelId: e.channelId,
         messageId: e.messageId,
         createdAt: e.createdAt,
@@ -5287,6 +5453,8 @@ export class CarbonDonHub {
           prompt: promptRef,
           normalizedText: normalizeEchoText(wrapped),
           deferredText: wrapped,
+          editableText: ev.text,
+          attachments: ev.attachments.length ? ev.attachments : undefined,
           dmContext,
           createdAt: Date.now(),
         };

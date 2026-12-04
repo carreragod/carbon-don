@@ -94,6 +94,7 @@ import {
   buildKeysPanel,
   buildModePanel,
   buildPeekPanel,
+  buildQueueEditModal,
   buildQueuePanel,
   buildQuestionCustomModal,
   buildQuestionFormModal,
@@ -134,6 +135,7 @@ import {
   PEEK_SCOPE_PREFIX,
   PEEK_VIEW_PREFIX,
   QUEUE_ACT_PREFIX,
+  QUEUE_EDIT_MODAL_PREFIX,
   registerCollabGuildCommands,
   registerGuildCommands,
   SWITCH_SCOPE_BTN_PREFIX,
@@ -310,6 +312,25 @@ export class DiscordTransport implements ChatTransport {
 
     this.#client.on(Events.MessageCreate, (msg) => {
       void this.#onMessage(msg).catch((err) => log.error('处理入站消息异常', err));
+    });
+    this.#client.on(Events.MessageUpdate, (oldMsg, newMsg) => {
+      void this.#onMessageUpdate(oldMsg, newMsg).catch((err) =>
+        log.error('处理编辑消息异常', err),
+      );
+    });
+    this.#client.on(Events.MessageDelete, (msg) => {
+      void this.#handlers?.onMessageDelete?.({
+        channelId: msg.channelId,
+        messageId: msg.id,
+      }).catch((err) => log.error('处理删除消息异常', err));
+    });
+    this.#client.on(Events.MessageBulkDelete, (messages) => {
+      for (const msg of messages.values()) {
+        void this.#handlers?.onMessageDelete?.({
+          channelId: msg.channelId,
+          messageId: msg.id,
+        }).catch((err) => log.error('处理批量删除消息异常', err));
+      }
     });
     this.#client.on(Events.MessageReactionAdd, (reaction, user) => {
       void this.#onReaction(reaction, user, true).catch((err) =>
@@ -1363,6 +1384,30 @@ export class DiscordTransport implements ChatTransport {
     return { roles, users };
   }
 
+  async #onMessageUpdate(
+    oldMsg: Message | import('discord.js').PartialMessage,
+    newMsg: Message | import('discord.js').PartialMessage,
+  ): Promise<void> {
+    if (!this.#handlers?.onMessageEdit) return;
+    const resolved = newMsg.partial ? await newMsg.fetch().catch(() => null) : newMsg;
+    if (!resolved) return;
+    if (
+      resolved.author.id === this.#client.user?.id ||
+      this.#isOwnWebhookId(resolved.webhookId) ||
+      resolved.author.bot
+    ) {
+      return;
+    }
+    if (!oldMsg.partial && oldMsg.content === resolved.content) return;
+    await this.#handlers.onMessageEdit({
+      userId: resolved.author.id,
+      channelId: resolved.channelId,
+      messageId: resolved.id,
+      text: resolved.content ?? '',
+      mentionNames: this.#collectMentionNames(resolved),
+    });
+  }
+
   async #onMessage(msg: Message): Promise<void> {
     if (!this.#handlers) return;
     // 永远忽略自己 Bot 及自己名下的任何 Webhook，杜绝自循环
@@ -2098,12 +2143,28 @@ export class DiscordTransport implements ChatTransport {
       return;
     }
 
-    // 实况卡片底部快捷排队发送：[📨 输进终端 #1] / [⚡ Alt+M 立即发 #1]
+    // 实况卡片底部快捷排队操作：[📥 输进终端 #1] / [⚡ 立即发 #1] / [✏️ 改 #1] / [↩️ 撤回 #1]
     if (interaction.isButton() && interaction.customId.startsWith(LIVE_QACT_PREFIX)) {
       const rest = interaction.customId.slice(LIVE_QACT_PREFIX.length);
       const sep = rest.indexOf(':');
       const action = (sep >= 0 ? rest.slice(0, sep) : rest) as QueueActionKind;
       const memberId = sep >= 0 ? rest.slice(sep + 1) : '';
+      if (action === 'edit') {
+        const view = this.#handlers.getMemberQueueView?.(memberId);
+        const first = view?.items[0];
+        if (!first) {
+          await interaction
+            .reply({ content: '⚠️ 队列里没有可编辑的消息了。', flags: MessageFlags.Ephemeral })
+            .catch(() => {});
+          return;
+        }
+        await interaction
+          .showModal(
+            buildQueueEditModal('live', memberId, first.id, first.editableText ?? first.text, 1),
+          )
+          .catch((err) => log.warn('弹出排队编辑框失败', String(err)));
+        return;
+      }
       let acked = false;
       try {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -2118,13 +2179,36 @@ export class DiscordTransport implements ChatTransport {
       return;
     }
 
-    // 私密队列面板按钮：输进终端 / 立即插队发 / 置顶 / 取消单条 / 清空 / 刷新
+    // 私密队列面板按钮：输进终端 / 立即插队发 / 编辑 / 置顶 / 撤回单条 / 清空 / 刷新
     if (interaction.isButton() && interaction.customId.startsWith(QUEUE_ACT_PREFIX)) {
       const rest = interaction.customId.slice(QUEUE_ACT_PREFIX.length);
       const parts = rest.split(':');
       const action = parts[0] as QueueActionKind;
       const memberId = parts[1] ?? '';
       const itemId = parts[2];
+      if (action === 'edit') {
+        const view = this.#handlers.getMemberQueueView?.(memberId);
+        const idx = view?.items.findIndex((it) => it.id === itemId) ?? -1;
+        const item = idx >= 0 ? view?.items[idx] : undefined;
+        if (!item) {
+          await interaction
+            .reply({ content: '⚠️ 这条消息已经发出或被撤回了。', flags: MessageFlags.Ephemeral })
+            .catch(() => {});
+          return;
+        }
+        await interaction
+          .showModal(
+            buildQueueEditModal(
+              'panel',
+              memberId,
+              item.id,
+              item.editableText ?? item.text,
+              idx + 1,
+            ),
+          )
+          .catch((err) => log.warn('弹出队列编辑框失败', String(err)));
+        return;
+      }
       try {
         await interaction.deferUpdate();
         const res = await this.#handlers.onQueueAction?.({ memberId, action, itemId });
@@ -2139,6 +2223,49 @@ export class DiscordTransport implements ChatTransport {
         });
       } catch (err) {
         log.warn('处理队列管理操作失败', String(err));
+      }
+      return;
+    }
+
+    // 排队消息编辑 Modal 提交
+    if (interaction.isModalSubmit() && interaction.customId.startsWith(QUEUE_EDIT_MODAL_PREFIX)) {
+      const rest = interaction.customId.slice(QUEUE_EDIT_MODAL_PREFIX.length);
+      const [source, memberId = '', itemId = ''] = rest.split(':');
+      const newText = interaction.fields.getTextInputValue('text').trim();
+      try {
+        if (source === 'panel' && interaction.isFromMessage()) {
+          await interaction.deferUpdate();
+          const res = await this.#handlers.onQueueAction?.({
+            memberId,
+            action: 'edit',
+            itemId,
+            text: newText,
+          });
+          if (!res) return;
+          if (!res.view) {
+            await interaction.editReply({
+              content: res.notice || '这位小弟已经退场了。',
+              embeds: [],
+              components: [],
+            });
+            return;
+          }
+          await interaction.editReply({
+            content: '',
+            ...buildQueuePanel(res.view, { guildId: this.#opts.guildId, notice: res.notice }),
+          });
+        } else {
+          await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+          const res = await this.#handlers.onQueueAction?.({
+            memberId,
+            action: 'edit',
+            itemId,
+            text: newText,
+          });
+          await interaction.editReply(res?.notice || '❌ 修改失败。').catch(() => {});
+        }
+      } catch (err) {
+        log.warn('提交排队消息编辑失败', String(err));
       }
       return;
     }
