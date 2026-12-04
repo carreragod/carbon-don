@@ -16,10 +16,12 @@ import {
 import { MemberRegistry } from '../src/core/registry.ts';
 import { routeInboundMessage } from '../src/core/router.ts';
 import {
+  buildCollabChannelPicker,
   buildCollabConfirmCard,
   buildCollabGuildCommands,
   buildCollabTrustPanel,
   buildDismissRow,
+  buildJoinModal,
   buildSlashCommands,
   formatSwitchScopeResult,
 } from '../src/transports/discord/commands.ts';
@@ -784,6 +786,61 @@ describe('Discord Collab UI Builders & Quote Banner', () => {
     assert.ok(collabRowJson.includes('cd:dismiss:m_c'));
     assert.ok(collabRowJson.includes('退出群聊'));
 
+    // 来自单聊的议事厅小弟：欢迎卡按钮显示「💬 退回单聊」（cd:scope:s:...）
+    const collabFromSoloRow = buildDismissRow(
+      makeMember({ id: 'm_cs', scope: 'collab', returnScope: 'solo' }),
+      { collabEnabled: true },
+    );
+    assert.equal(collabFromSoloRow.components.length, 2);
+    const collabFromSoloJson = JSON.stringify(collabFromSoloRow.toJSON());
+    assert.ok(collabFromSoloJson.includes('cd:scope:s:m_cs'));
+    assert.ok(collabFromSoloJson.includes('退回单聊'));
+    assert.ok(collabFromSoloJson.includes('cd:dismiss:m_cs'));
+
+    // 议事厅频道选择器：<=4 频道直接 1-click 按钮，>4 频道自动用下拉选择器
+    const twoChannels = [
+      { guildId: 'g1', guildName: '硅基议事厅', channelId: 'c1', channelName: '常规', isDefault: true, activeCount: 1 },
+      { guildId: 'g1', guildName: '硅基议事厅', channelId: 'c2', channelName: '前后端联调', activeCount: 0 },
+    ];
+    const switchBtnPicker = buildCollabChannelPicker({
+      mode: 'switch',
+      memberId: 'm_1',
+      memberAlias: '基米',
+      channels: twoChannels,
+    });
+    assert.equal(switchBtnPicker.components.length, 1);
+    const switchBtnRow = switchBtnPicker.components[0]!.toJSON() as { components?: unknown[] };
+    assert.equal(switchBtnRow.components?.length, 3); // 2 channels + cancel
+    const switchBtnStr = JSON.stringify(switchBtnRow);
+    assert.ok(switchBtnStr.includes('cd:cpk:m:m_1:c1'));
+    assert.ok(switchBtnStr.includes('cd:cpk:m:m_1:c2'));
+
+    const sixChannels = Array.from({ length: 6 }, (_, i) => ({
+      guildId: 'g1',
+      guildName: '硅基议事厅',
+      channelId: `c${i + 1}`,
+      channelName: `频道${i + 1}`,
+      isDefault: i === 0,
+    }));
+    const switchSelPicker = buildCollabChannelPicker({
+      mode: 'switch',
+      memberId: 'm_1',
+      memberAlias: '基米',
+      channels: sixChannels,
+    });
+    assert.equal(switchSelPicker.components.length, 2);
+    assert.ok(JSON.stringify(switchSelPicker.components[0]!.toJSON()).includes('cd:cpk:ms:m_1'));
+
+    const joinBtnPicker = buildCollabChannelPicker({
+      mode: 'join',
+      paneRef: 'mbp@%5',
+      channels: twoChannels,
+    });
+    assert.ok(JSON.stringify(joinBtnPicker.components[0]!.toJSON()).includes('cd:cpk:j:c2:mbp@%5'));
+
+    const collabModalJson = JSON.stringify(buildJoinModal('collab', 'mbp@%5', 'c2').toJSON());
+    assert.ok(collabModalJson.includes('cd:agents:modal:collab@c2:mbp@%5'));
+
     const switchText = formatSwitchScopeResult({
       ok: true,
       changed: true,
@@ -807,5 +864,117 @@ describe('Discord Collab UI Builders & Quote Banner', () => {
     );
     assert.match(banner, /https:\/\/discord\.com\/channels\/guild_collab\/ch_collab\/m_99/);
     assert.match(banner, /来自 @朋友后端/);
+  });
+
+  it('preserves returnScope across solo -> collab (#ch1) -> collab (#ch2) -> back and isolates multi-channel routing', async () => {
+    registerProvider(agyProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'silico-collab-multi-'));
+    try {
+      const registry = new MemberRegistry(join(dir, 'state.json'));
+      const transport = new CollabMockTransport();
+      const hub = new CarbonDonHub({
+        config: {
+          allowedUsers: ['boss_1'],
+          sessionAllowlist: [],
+          reaperIntervalMs: 0,
+          watcherIntervalMs: 0,
+          collabTrustFile: join(dir, 'collab-trust.json'),
+        },
+        registry,
+        transport,
+        verifyPresence: async () => 'ok',
+        sendKeysFn: async () => {},
+      });
+
+      const soloAgent = makeMember({
+        id: 'm_solo',
+        alias: '单聊米',
+        scope: 'solo',
+        threadId: 'ch_solo_1',
+        soloRoomKind: 'channel',
+        paneId: '%31',
+      });
+      const groupAgent = makeMember({
+        id: 'm_grp',
+        alias: '主群米',
+        scope: 'group',
+        roleId: 'r_grp',
+        paneId: '%32',
+      });
+      registry.upsert(soloAgent);
+      registry.upsert(groupAgent);
+
+      // 1. 单聊 → 议事厅频道 #ch_a：记录 returnScope = 'solo'
+      const toChA = await hub.switchMemberScope(soloAgent.id, 'collab', {
+        collabChannelId: 'ch_a',
+        collabGuildId: 'guild_collab',
+      });
+      assert.equal(toChA.ok, true);
+      assert.equal(registry.get(soloAgent.id)?.scope, 'collab');
+      assert.equal(registry.get(soloAgent.id)?.collabChannelId, 'ch_a');
+      assert.equal(registry.get(soloAgent.id)?.returnScope, 'solo');
+
+      // 2. 议事厅 #ch_a → 议事厅 #ch_b：跨频道切换保留 returnScope = 'solo'
+      const toChB = await hub.switchMemberScope(soloAgent.id, 'collab', {
+        collabChannelId: 'ch_b',
+        collabGuildId: 'guild_collab',
+      });
+      assert.equal(toChB.ok, true);
+      if (toChB.ok) assert.equal(toChB.changed, true);
+      assert.equal(registry.get(soloAgent.id)?.collabChannelId, 'ch_b');
+      assert.equal(registry.get(soloAgent.id)?.returnScope, 'solo');
+
+      // 3. 主群 → 议事厅频道 #ch_a：记录 returnScope = 'group'
+      await hub.switchMemberScope(groupAgent.id, 'collab', {
+        collabChannelId: 'ch_a',
+        collabGuildId: 'guild_collab',
+      });
+      assert.equal(registry.get(groupAgent.id)?.collabChannelId, 'ch_a');
+      assert.equal(registry.get(groupAgent.id)?.returnScope, 'group');
+
+      // 4. 多频道路由隔离：在 #ch_a 里 @单聊米（在 #ch_b）不应误投递，@主群米 正常命中
+      const wrongCh = routeInboundMessage(
+        {
+          userId: 'boss_1',
+          channelId: 'ch_a',
+          isCollab: true,
+          messageId: 'msg_1',
+          mentionedRoleIds: [],
+          text: '@单聊米 听得到吗',
+          attachments: [],
+        },
+        registry,
+      );
+      assert.equal(wrongCh.kind, 'ignore');
+
+      const rightCh = routeInboundMessage(
+        {
+          userId: 'boss_1',
+          channelId: 'ch_b',
+          isCollab: true,
+          messageId: 'msg_2',
+          mentionedRoleIds: [],
+          text: '@单聊米 听得到吗',
+          attachments: [],
+        },
+        registry,
+      );
+      assert.equal(rightCh.kind, 'deliver');
+      if (rightCh.kind === 'deliver') {
+        assert.deepEqual(
+          rightCh.targets.map((m) => m.id),
+          [soloAgent.id],
+        );
+      }
+
+      // 5. 解绑/退回时：单聊来的自动退回 solo 且清空 returnScope，主群来的退回 group
+      await hub.unbindCollabChannel();
+      assert.equal(registry.get(soloAgent.id)?.scope, 'solo');
+      assert.equal(registry.get(soloAgent.id)?.returnScope, undefined);
+      assert.equal(registry.get(groupAgent.id)?.scope, 'group');
+      assert.equal(registry.get(groupAgent.id)?.returnScope, undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

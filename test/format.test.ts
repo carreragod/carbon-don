@@ -1141,11 +1141,42 @@ describe('Discord Format', () => {
     assert.ok((collabLiveRow1.components?.length ?? 0) <= 5);
     assert.ok(JSON.stringify(collabLiveRow1).includes('cd:scope:g:m_col'));
 
+    // 来自单聊的议事厅小弟：消息卡片 & 实况卡 & /agents & /peek 均显示「退回单聊」（cd:scope:s:...）
+    const collabFromSoloMember = {
+      ...collabMember,
+      id: 'm_col_s',
+      returnScope: 'solo' as const,
+    };
+    const collabFromSoloReply = resolveOutboundComponents(
+      collabFromSoloMember,
+      { text: '议事厅答复' },
+      undefined,
+      { collabEnabled: true },
+    );
+    const collabFromSoloReplyStr = JSON.stringify(collabFromSoloReply![0]!.toJSON());
+    assert.ok(collabFromSoloReplyStr.includes('cd:scope:s:m_col_s'));
+    assert.ok(collabFromSoloReplyStr.includes('退回单聊'));
+    assert.ok(collabFromSoloReplyStr.includes('cd:dismiss:m_col_s'));
+
+    const collabFromSoloLive = resolveOutboundComponents(
+      collabFromSoloMember,
+      { text: '议事厅实况', quickActions: 'live_controls', queuedCount: 1, watchToggle: 'expand' },
+      undefined,
+      { collabEnabled: true },
+    );
+    assert.ok(JSON.stringify(collabFromSoloLive![0]!.toJSON()).includes('cd:scope:s:m_col_s'));
+
     // /agents 与 /peek 面板在 collabEnabled 下的议事厅进出按钮校验
     const mixedPanes = [
       { ...joinedPanes[0]!, memberId: 'm_g0', memberScope: 'group' as const },
       { ...joinedPanes[1]!, memberId: 'm_s1', memberScope: 'solo' as const },
       { ...joinedPanes[2]!, memberId: 'm_c2', memberScope: 'collab' as const },
+      {
+        ...joinedPanes[3]!,
+        memberId: 'm_c3',
+        memberScope: 'collab' as const,
+        memberReturnScope: 'solo' as const,
+      },
     ];
     const agCollabPanel = buildAgentsPanel(mixedPanes, {
       filter: 'all',
@@ -1161,6 +1192,15 @@ describe('Discord Format', () => {
     assert.ok(agCollabStr.includes('cd:ag:sc:g:m_c2:1:all'));
     assert.ok(!agCollabStr.includes('cd:ag:sc:s:m_c2:1:all'));
     assert.ok(agCollabStr.includes('cd:agents:leave:m_c2:1:all'));
+
+    const agCollabPage2 = buildAgentsPanel(mixedPanes, {
+      filter: 'all',
+      page: 2,
+      collabEnabled: true,
+    });
+    const agCollabPage2Str = JSON.stringify(agCollabPage2.components.map((c) => c.toJSON()));
+    assert.ok(agCollabPage2Str.includes('cd:ag:sc:s:m_c3:2:all'));
+    assert.ok(agCollabPage2Str.includes('退回单聊'));
 
     const peekSoloCollab = buildPeekPanel(
       { pane: mixedPanes[1]!, recentTurns: [{ role: 'user', text: 'hi' }], screenTail: 'ready' },
@@ -1184,6 +1224,16 @@ describe('Discord Format', () => {
     const peekCollabStr = JSON.stringify(peekCollab.components.map((r) => r.toJSON()));
     assert.ok(peekCollabStr.includes('cd:peek:sc:g:m_c2:'));
     assert.ok(peekCollabStr.includes('cd:dismiss:m_c2'));
+
+    const peekCollabFromSolo = buildPeekPanel(
+      { pane: mixedPanes[3]!, recentTurns: [{ role: 'user', text: 'hi' }], screenTail: 'ready' },
+      { view: 'screen', collabEnabled: true },
+    );
+    const peekCollabFromSoloStr = JSON.stringify(
+      peekCollabFromSolo.components.map((r) => r.toJSON()),
+    );
+    assert.ok(peekCollabFromSoloStr.includes('cd:peek:sc:s:m_c3:'));
+    assert.ok(peekCollabFromSoloStr.includes('退回单聊'));
 
     // user_echo 应使用老大的真实 Discord 头像与「⌨️ 昵称（终端）」身份，避免冒用小弟头像并与小弟回复粘连
     const echoWithOwner = resolveWebhookIdentity(

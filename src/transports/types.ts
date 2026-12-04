@@ -44,6 +44,8 @@ export type Member = {
   /** 仅 scope === 'collab' 时存在：所在协作频道与服务器 ID */
   collabChannelId?: string;
   collabGuildId?: string;
+  /** 仅 scope === 'collab' 时记录：进入议事厅前的来源形态（'solo' 或 'group'），退回时自动还原 */
+  returnScope?: 'group' | 'solo';
   joinMessageId?: string;
   /** 最近一轮触发本小弟响应的老大原消息引用（持久化防重启或半路唤醒丢失） */
   lastPrompt?: OutboundReplyRef;
@@ -334,6 +336,16 @@ export type DiscoveredPane = {
   memberId?: string;
   memberAlias?: string;
   memberScope?: MemberScope;
+  memberReturnScope?: 'group' | 'solo';
+};
+
+export type CollabChannelOption = {
+  guildId: string;
+  guildName: string;
+  channelId: string;
+  channelName: string;
+  activeCount?: number;
+  isDefault?: boolean;
 };
 
 export type PaneContextPreview = {
@@ -422,6 +434,8 @@ export type TransportHandlers = {
     scope: MemberScope;
     alias?: string;
     task?: string;
+    collabChannelId?: string;
+    collabGuildId?: string;
   }): Promise<string>;
   onLeaveCommand(args: {
     target?: string;
@@ -434,6 +448,8 @@ export type TransportHandlers = {
     target?: string;
     targetScope: MemberScope;
     channelId?: string;
+    collabChannelId?: string;
+    collabGuildId?: string;
     beforeRetireOld?: (nextMember: Member) => Promise<void>;
     retireDelayMs?: number;
   }): Promise<SwitchScopeResult>;
@@ -724,10 +740,13 @@ export interface ChatTransport {
   >;
   /** 可选：在运行期热解绑共享协作频道。 */
   unbindCollabChannel?(): Promise<void>;
+  /** 可选：列出当前所有可选的共享议事厅文字频道（用于进议事厅频道选择器）。 */
+  listCollabChannels?(): Promise<CollabChannelOption[]>;
   /** 可选：按名称在协作频道所在服务器中解析外部可提及目标（Role / 成员 / 外部 Bot）。 */
   resolveCollabMentions?(
     names: string[],
     excludeRoleIds: Set<string>,
+    guildId?: string,
   ): Promise<ResolvedCollabMention[]>;
   /** 可选：在协作频道发送仅老大可点的外部消息确认卡片，返回消息 ID。 */
   postCollabConfirmCard?(payload: CollabConfirmCardPayload): Promise<string | undefined>;

@@ -229,6 +229,8 @@ export type JoinInput = {
   notifyMode?: NotifyMode;
   sessionId?: string;
   transcriptPath?: string;
+  collabChannelId?: string;
+  collabGuildId?: string;
 };
 
 export type JoinOutcome =
@@ -1199,8 +1201,24 @@ export class CarbonDonHub {
       onMessageEdit: (ev) => this.handleInboundMessageEdit(ev),
       onMessageDelete: (ev) => this.handleInboundMessageDelete(ev),
       onReaction: (ev) => this.handleReaction(ev),
-      onJoinCommand: async ({ paneId, nodeId, scope, alias, task }) => {
-        const res = await this.joinMember({ paneId, nodeId, scope, alias, task });
+      onJoinCommand: async ({
+        paneId,
+        nodeId,
+        scope,
+        alias,
+        task,
+        collabChannelId,
+        collabGuildId,
+      }) => {
+        const res = await this.joinMember({
+          paneId,
+          nodeId,
+          scope,
+          alias,
+          task,
+          collabChannelId,
+          collabGuildId,
+        });
         if (!res.ok) return `❌ 加入失败：${res.error}`;
         const m = res.member;
         const where =
@@ -1242,6 +1260,8 @@ export class CarbonDonHub {
         target,
         targetScope,
         channelId,
+        collabChannelId,
+        collabGuildId,
         beforeRetireOld,
         retireDelayMs,
       }) => {
@@ -1314,6 +1334,8 @@ export class CarbonDonHub {
           }
         }
         return this.switchMemberScope(member!.id, targetScope, {
+          collabChannelId,
+          collabGuildId,
           beforeRetireOld,
           retireDelayMs,
         });
@@ -1644,6 +1666,7 @@ export class CarbonDonHub {
             memberId: existing?.id,
             memberAlias: existing?.alias,
             memberScope: existing?.scope,
+            memberReturnScope: existing?.returnScope,
           };
         });
       } catch (err) {
@@ -1672,6 +1695,7 @@ export class CarbonDonHub {
         memberId: existing?.id,
         memberAlias: existing?.alias,
         memberScope: existing?.scope,
+        memberReturnScope: existing?.returnScope,
       };
     });
 
@@ -1719,6 +1743,7 @@ export class CarbonDonHub {
         memberId: existing?.id,
         memberAlias: existing?.alias,
         memberScope: existing?.scope,
+        memberReturnScope: existing?.returnScope,
       };
       return {
         pane: discovered,
@@ -1753,6 +1778,7 @@ export class CarbonDonHub {
       memberId: existing?.id,
       memberAlias: existing?.alias,
       memberScope: existing?.scope,
+      memberReturnScope: existing?.returnScope,
     };
 
     const recentTurns: { role: 'user' | 'assistant'; text: string }[] = [];
@@ -1846,7 +1872,11 @@ export class CarbonDonHub {
       }
       const provider = getProvider(providerId);
       const scope: MemberScope = input.scope ?? 'group';
-      if (scope === 'collab' && !this.#transport.getCollabChannelId?.()) {
+      const targetCollabChannelId =
+        scope === 'collab' ? (input.collabChannelId ?? this.#transport.getCollabChannelId?.()) : undefined;
+      const targetCollabGuildId =
+        scope === 'collab' ? (input.collabGuildId ?? this.#transport.getCollabGuildId?.()) : undefined;
+      if (scope === 'collab' && !targetCollabChannelId) {
         return {
           ok: false,
           error: '尚未绑定共享协作频道：请在目标协作频道里直接敲 `/collab bind` 一键绑定（免改 .env、免重启）。',
@@ -1876,8 +1906,17 @@ export class CarbonDonHub {
           current = rn.member;
         }
         let switchedScope = false;
-        if (input.scope && input.scope !== current.scope) {
-          const sw = await this.switchMemberScope(current.id, input.scope);
+        if (
+          input.scope &&
+          (input.scope !== current.scope ||
+            (input.scope === 'collab' &&
+              targetCollabChannelId &&
+              current.collabChannelId !== targetCollabChannelId))
+        ) {
+          const sw = await this.switchMemberScope(current.id, input.scope, {
+            collabChannelId: targetCollabChannelId,
+            collabGuildId: targetCollabGuildId,
+          });
           if (!sw.ok) return { ok: false, error: sw.error };
           current = sw.member;
           switchedScope = sw.changed;
@@ -1906,8 +1945,8 @@ export class CarbonDonHub {
         avatarUrl,
         scope,
         notifyMode,
-        collabChannelId: scope === 'collab' ? this.#transport.getCollabChannelId?.() : undefined,
-        collabGuildId: scope === 'collab' ? this.#transport.getCollabGuildId?.() : undefined,
+        collabChannelId: targetCollabChannelId,
+        collabGuildId: targetCollabGuildId,
         task: input.task?.trim() || undefined,
         nodeId: targetNodeId,
         paneId: detected.paneId,
@@ -1965,7 +2004,11 @@ export class CarbonDonHub {
 
     const provider = getProvider(providerId);
     const scope: MemberScope = input.scope ?? 'group';
-    if (scope === 'collab' && !this.#transport.getCollabChannelId?.()) {
+    const targetCollabChannelId =
+      scope === 'collab' ? (input.collabChannelId ?? this.#transport.getCollabChannelId?.()) : undefined;
+    const targetCollabGuildId =
+      scope === 'collab' ? (input.collabGuildId ?? this.#transport.getCollabGuildId?.()) : undefined;
+    if (scope === 'collab' && !targetCollabChannelId) {
       return {
         ok: false,
         error: '尚未绑定共享协作频道：请在目标协作频道里直接敲 `/collab bind` 一键绑定（免改 .env、免重启）。',
@@ -2006,8 +2049,17 @@ export class CarbonDonHub {
         current = rn.member;
       }
       let switchedScope = false;
-      if (input.scope && input.scope !== current.scope) {
-        const sw = await this.switchMemberScope(current.id, input.scope);
+      if (
+        input.scope &&
+        (input.scope !== current.scope ||
+          (input.scope === 'collab' &&
+            targetCollabChannelId &&
+            current.collabChannelId !== targetCollabChannelId))
+      ) {
+        const sw = await this.switchMemberScope(current.id, input.scope, {
+          collabChannelId: targetCollabChannelId,
+          collabGuildId: targetCollabGuildId,
+        });
         if (!sw.ok) return { ok: false, error: sw.error };
         current = sw.member;
         switchedScope = sw.changed;
@@ -2036,8 +2088,8 @@ export class CarbonDonHub {
       avatarUrl,
       scope,
       notifyMode,
-      collabChannelId: scope === 'collab' ? this.#transport.getCollabChannelId?.() : undefined,
-      collabGuildId: scope === 'collab' ? this.#transport.getCollabGuildId?.() : undefined,
+      collabChannelId: targetCollabChannelId,
+      collabGuildId: targetCollabGuildId,
       task: input.task?.trim() || undefined,
       paneId: pane.paneId,
       panePid: pane.pid,
@@ -2111,6 +2163,8 @@ export class CarbonDonHub {
     target: string,
     targetScope: MemberScope,
     opts?: {
+      collabChannelId?: string;
+      collabGuildId?: string;
       beforeRetireOld?: (nextMember: Member) => Promise<void>;
       retireDelayMs?: number;
     },
@@ -2123,15 +2177,25 @@ export class CarbonDonHub {
     }
 
     const mainChannelId = this.#transport.getMainChannelId?.();
-    const collabChannelId = this.#transport.getCollabChannelId?.();
-    const collabGuildId = this.#transport.getCollabGuildId?.();
+    const collabChannelId =
+      targetScope === 'collab'
+        ? (opts?.collabChannelId ?? this.#transport.getCollabChannelId?.())
+        : this.#transport.getCollabChannelId?.();
+    const collabGuildId =
+      targetScope === 'collab'
+        ? (opts?.collabGuildId ?? this.#transport.getCollabGuildId?.())
+        : this.#transport.getCollabGuildId?.();
     if (targetScope === 'collab' && !collabChannelId) {
       return {
         ok: false,
         error: '尚未绑定共享协作频道：请在目标协作频道里直接敲 `/collab bind` 一键绑定（免改 .env、免重启）。',
       };
     }
-    if (existing.scope === targetScope) {
+    const sameCollabRoom =
+      targetScope !== 'collab' ||
+      !collabChannelId ||
+      existing.collabChannelId === collabChannelId;
+    if (existing.scope === targetScope && sameCollabRoom) {
       return {
         ok: true,
         member: existing,
@@ -2146,6 +2210,12 @@ export class CarbonDonHub {
     try {
       const oldMember: Member = { ...existing };
       const now = new Date().toISOString();
+      const nextReturnScope: 'group' | 'solo' | undefined =
+        targetScope === 'collab'
+          ? oldMember.scope === 'collab'
+            ? oldMember.returnScope
+            : oldMember.scope
+          : undefined;
       const candidate: Member = {
         ...oldMember,
         scope: targetScope,
@@ -2154,6 +2224,7 @@ export class CarbonDonHub {
         soloRoomKind: undefined,
         collabChannelId: targetScope === 'collab' ? collabChannelId : undefined,
         collabGuildId: targetScope === 'collab' ? collabGuildId : undefined,
+        returnScope: nextReturnScope,
         joinMessageId: undefined,
         lastActiveAt: now,
       };
@@ -2197,6 +2268,7 @@ export class CarbonDonHub {
         soloRoomKind: spawned.soloRoomKind,
         collabChannelId: targetScope === 'collab' ? collabChannelId : undefined,
         collabGuildId: targetScope === 'collab' ? collabGuildId : undefined,
+        returnScope: nextReturnScope,
         joinMessageId: spawned.joinMessageId,
         lastPrompt: nextLastPrompt,
         lastActiveAt: now,
@@ -4484,7 +4556,7 @@ export class CarbonDonHub {
     if (switchingChannel) {
       const existingCollabs = this.registry.listByScope('collab');
       for (const m of existingCollabs) {
-        const sw = await this.switchMemberScope(m.id, 'group');
+        const sw = await this.switchMemberScope(m.id, m.returnScope ?? 'group');
         if (sw.ok && sw.changed) recalledCount++;
       }
       for (const c of [...this.#pendingCollabConfirms.values()]) {
@@ -4536,7 +4608,7 @@ export class CarbonDonHub {
 
     let recalledCount = 0;
     for (const m of this.registry.listByScope('collab')) {
-      const sw = await this.switchMemberScope(m.id, 'group');
+      const sw = await this.switchMemberScope(m.id, m.returnScope ?? 'group');
       if (sw.ok && sw.changed) recalledCount++;
     }
     for (const c of [...this.#pendingCollabConfirms.values()]) {
@@ -5035,7 +5107,14 @@ export class CarbonDonHub {
 
     const sameScopePeers = this.registry
       .listByScope(member.scope)
-      .filter((m) => m.id !== member.id);
+      .filter(
+        (m) =>
+          m.id !== member.id &&
+          (member.scope !== 'collab' ||
+            !member.collabChannelId ||
+            !m.collabChannelId ||
+            m.collabChannelId === member.collabChannelId),
+      );
 
     const localTargets: Member[] = [];
     const localMap = new Map<string, string>();
@@ -5068,6 +5147,7 @@ export class CarbonDonHub {
         const resolved = await this.#transport.resolveCollabMentions(
           externalNames,
           this.registry.activeRoleIds(),
+          member.collabGuildId,
         );
         for (const r of resolved) {
           externalMap.set(r.query.toLowerCase(), r.mention);
@@ -5115,9 +5195,12 @@ export class CarbonDonHub {
   ): Promise<void> {
     const channelId =
       sender.scope === 'collab'
-        ? this.#transport.getCollabChannelId?.()
+        ? (sender.collabChannelId ?? this.#transport.getCollabChannelId?.())
         : this.#transport.getMainChannelId?.();
-    const guildId = sender.scope === 'collab' ? this.#transport.getCollabGuildId?.() : undefined;
+    const guildId =
+      sender.scope === 'collab'
+        ? (sender.collabGuildId ?? this.#transport.getCollabGuildId?.())
+        : undefined;
 
     const maxHops = this.collabTrust.getPolicy().maxAutoHops;
     const used = this.#localAutoHops.get(sender.scope) ?? 0;

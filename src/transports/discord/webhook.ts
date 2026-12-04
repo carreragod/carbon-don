@@ -198,10 +198,10 @@ function resolveWebhookThreadId(member: Member): string | undefined {
 function resolveLiveScopeAction(
   member: Member,
   collabEnabled: boolean,
-): 'solo' | 'collab' | 'group' | undefined {
+): 'solo' | 'collab' | 'group' | 'return_solo' | undefined {
   if (member.scope === 'group') return 'solo';
   if (member.scope === 'solo' && collabEnabled) return 'collab';
-  if (member.scope === 'collab') return 'group';
+  if (member.scope === 'collab') return member.returnScope === 'solo' ? 'return_solo' : 'group';
   return undefined;
 }
 
@@ -239,7 +239,7 @@ export function resolveOutboundComponents(
       return [buildSoloToCollabRow(member.id)];
     }
     if (member.scope === 'collab') {
-      return [buildCollabQuickRow(member.id)];
+      return [buildCollabQuickRow(member.id, member.returnScope)];
     }
   }
   return undefined;

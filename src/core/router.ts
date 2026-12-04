@@ -81,12 +81,16 @@ export function routeInboundMessage(
   const hasAttachments = msg.attachments.length > 0;
   const allowCommands = opts?.allowCommands ?? !msg.senderPeer;
 
-  // 共享协作频道（#agent-collab）：严格只匹配 scope === 'collab'，绝不走 P4 无目标直通或刷屏提示
+  // 共享协作频道（#agent-collab）：严格只匹配当前协作频道的 scope === 'collab'，绝不走 P4 无目标直通或刷屏提示
   if (msg.isCollab) {
+    const inThisCollabChannel = (m: Member): boolean =>
+      m.scope === 'collab' &&
+      (!m.collabChannelId || !msg.channelId || m.collabChannelId === msg.channelId);
+
     // P1: Reply 我方协作群小弟发出的消息
     if (msg.replyToMessageId) {
       const hit = registry.lookupMessage(msg.replyToMessageId);
-      if (hit.active && hit.active.scope === 'collab') {
+      if (hit.active && inThisCollabChannel(hit.active)) {
         const cleaned = cleanMessageText(
           rawText,
           hit.active.roleId ? [hit.active.roleId] : [],
@@ -99,13 +103,13 @@ export function routeInboundMessage(
       }
     }
 
-    // P2: @Role 提及（仅命中 scope === 'collab' 的我方小弟，混合提及时自动剥离非协作小弟）
+    // P2: @Role 提及（仅命中当前频道 scope === 'collab' 的我方小弟，混合提及时自动剥离非协作小弟）
     if (msg.mentionedRoleIds.length) {
       const matched: Member[] = [];
       const matchedRoleIds: string[] = [];
       for (const rid of msg.mentionedRoleIds) {
         const m = registry.findByRole(rid);
-        if (m && m.scope === 'collab' && !matched.some((x) => x.id === m.id)) {
+        if (m && inThisCollabChannel(m) && !matched.some((x) => x.id === m.id)) {
           matched.push(m);
           matchedRoleIds.push(rid);
         }
@@ -116,14 +120,14 @@ export function routeInboundMessage(
       }
     }
 
-    // P3: 文本 @alias（支持行首前缀 `@alias ...` 或句中显式 `@alias`，仅命中 scope === 'collab'）
+    // P3: 文本 @alias（支持行首前缀 `@alias ...` 或句中显式 `@alias`，仅命中当前频道 scope === 'collab'）
     const translated = cleanMessageText(rawText, [], msg.mentionNames);
     const atMatch = /^@([\p{L}\p{N}_-]+)(?:\s+([\s\S]*))?$/u.exec(translated);
     if (atMatch) {
       const alias = atMatch[1] ?? '';
       const rest = (atMatch[2] ?? '').trim();
       const m = registry.findByTarget(alias);
-      if (m && m.scope === 'collab') {
+      if (m && inThisCollabChannel(m)) {
         return decideForTargets([m], rest, hasAttachments, allowCommands);
       }
     }
@@ -133,7 +137,7 @@ export function routeInboundMessage(
       const matched: Member[] = [];
       for (const name of mentionedNames) {
         const m = registry.findByTarget(name);
-        if (m && m.scope === 'collab' && !matched.some((x) => x.id === m.id)) {
+        if (m && inThisCollabChannel(m) && !matched.some((x) => x.id === m.id)) {
           matched.push(m);
         }
       }

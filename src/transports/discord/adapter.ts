@@ -3,6 +3,7 @@
  * 封装 1 Bot + 1 Application Webhook + 临时 Role（群聊）+ 专属 Thread（单聊）。
  */
 import {
+  ChannelType,
   Client,
   Events,
   GatewayIntentBits,
@@ -33,6 +34,7 @@ import { logger } from '../../infra/logger.ts';
 import type {
   AvatarAssetFile,
   ChatTransport,
+  CollabChannelOption,
   CollabConfirmAction,
   CollabConfirmCardPayload,
   CollabPeerIdentity,
@@ -82,6 +84,7 @@ import {
   ASK_SUBMIT_PREFIX,
   buildAgentsPanel,
   buildClosedV2Panel,
+  buildCollabChannelPicker,
   buildCollabConfirmCard,
   buildCollabTrustPanel,
   buildCustomKeyModal,
@@ -105,6 +108,10 @@ import {
   buildTmuxRunModal,
   buildTmuxScreenPanel,
   COLLAB_CONFIRM_PREFIX,
+  COLLAB_PICK_BTN_PREFIX,
+  COLLAB_PICK_JOIN_BTN_PREFIX,
+  COLLAB_PICK_JOIN_SELECT_PREFIX,
+  COLLAB_PICK_SELECT_PREFIX,
   COLLAB_TRUST_BTN_PREFIX,
   COLLAB_TRUST_SELECT_ID,
   DISMISS_BTN_PREFIX,
@@ -224,14 +231,18 @@ export class DiscordTransport implements ChatTransport {
   #guild?: Guild;
   #channel?: TextChannel;
   #webhook?: Webhook;
-  /** 可选：共享协作频道（同服或跨服独立服务器）及专属 Webhook */
+  /** 可选：共享协作频道（同服或跨服独立服务器）及专属 Webhook（支持同服/跨服多频道） */
   #collabGuild?: Guild;
   #collabChannel?: TextChannel;
   #collabWebhook?: Webhook;
   #collabAliasPrefix?: string;
+  #collabGuilds = new Map<string, Guild>();
+  #collabChannels = new Map<string, TextChannel>();
+  #collabWebhooks = new Map<string, Webhook>();
+  #collabAliasPrefixes = new Map<string, string>();
   /** 协作频道 Webhook ID → 归属 Bot 信息缓存（自动把外部 silico 实例的 Webhook 映射到其 Bot ID） */
   #collabWebhookOwners = new Map<string, { botId?: string; botName?: string; name: string }>();
-  #collabWebhooksFetchedAt = 0;
+  #collabWebhooksFetchedAt = new Map<string, number>();
   /** 单聊独立文字频道的专属 Application Webhook 缓存（channelId → Webhook） */
   #soloWebhooks = new Map<string, Webhook>();
   /** 老大（首位 allowedUser）的 Discord 昵称与头像缓存，用于 user_echo（终端同步）消息展示真实头像 */
@@ -494,14 +505,83 @@ export class DiscordTransport implements ChatTransport {
 
   #resolveGuild(member: Member): Guild {
     if (member.scope === 'collab') {
-      if (!this.#collabGuild) throw new Error('尚未配置共享协作频道（COLLAB_CHANNEL_ID）');
-      return this.#collabGuild;
+      const g =
+        (member.collabGuildId ? this.#collabGuilds.get(member.collabGuildId) : undefined) ??
+        this.#collabGuild;
+      if (!g) throw new Error('尚未配置共享协作频道（COLLAB_CHANNEL_ID）');
+      return g;
     }
     return this.#requireGuild();
   }
 
+  async #ensureCollabChannel(
+    channelId?: string,
+    guildId?: string,
+  ): Promise<{ guild: Guild; channel: TextChannel; webhook: Webhook; aliasPrefix?: string }> {
+    const targetChannelId = channelId?.trim() || this.#collabChannel?.id;
+    if (!targetChannelId) {
+      throw new Error('尚未配置共享协作频道（COLLAB_CHANNEL_ID）');
+    }
+    if (targetChannelId === this.#opts.channelId) {
+      throw new Error('不能把私人主群 #warroom 用作共享议事厅频道');
+    }
+
+    const cachedCh = this.#collabChannels.get(targetChannelId);
+    const cachedWh = this.#collabWebhooks.get(targetChannelId);
+    if (cachedCh && cachedWh) {
+      const guild = this.#collabGuilds.get(cachedCh.guildId) ?? cachedCh.guild;
+      this.#collabGuilds.set(guild.id, guild);
+      return {
+        guild,
+        channel: cachedCh,
+        webhook: cachedWh,
+        aliasPrefix: this.#collabAliasPrefixes.get(guild.id) ?? this.#collabAliasPrefix,
+      };
+    }
+
+    const targetGuild =
+      (guildId ? this.#collabGuilds.get(guildId) : undefined) ??
+      (guildId ? await this.#client.guilds.fetch(guildId).catch(() => null) : null) ??
+      this.#collabGuild;
+    const fetchedCh =
+      (targetGuild ? await targetGuild.channels.fetch(targetChannelId).catch(() => null) : null) ??
+      (await this.#client.channels.fetch(targetChannelId).catch(() => null));
+    if (
+      !fetchedCh ||
+      !fetchedCh.isTextBased() ||
+      fetchedCh.isThread() ||
+      !('createWebhook' in fetchedCh) ||
+      !('guild' in fetchedCh)
+    ) {
+      throw new Error(`议事厅频道 ${targetChannelId} 不存在或不是标准文字频道`);
+    }
+    if (!this.#client.user) {
+      throw new Error('Bot 尚未登录就绪');
+    }
+    const textCh = fetchedCh as TextChannel;
+    const guild = textCh.guild;
+    const webhook = await ensureAppWebhook(textCh, this.#client.user.id);
+    this.#collabGuilds.set(guild.id, guild);
+    this.#collabChannels.set(textCh.id, textCh);
+    this.#collabWebhooks.set(textCh.id, webhook);
+    await this.#refreshCollabWebhookOwners(textCh);
+    return {
+      guild,
+      channel: textCh,
+      webhook,
+      aliasPrefix: this.#collabAliasPrefixes.get(guild.id) ?? this.#collabAliasPrefix,
+    };
+  }
+
   async #resolveWebhook(member: Member): Promise<Webhook> {
     if (member.scope === 'collab') {
+      const chId = member.collabChannelId ?? this.#collabChannel?.id;
+      const cached = chId ? this.#collabWebhooks.get(chId) : undefined;
+      if (cached) return cached;
+      if (chId) {
+        const ensured = await this.#ensureCollabChannel(chId, member.collabGuildId);
+        return ensured.webhook;
+      }
       if (!this.#collabWebhook) throw new Error('尚未配置共享协作频道（COLLAB_CHANNEL_ID）');
       return this.#collabWebhook;
     }
@@ -530,6 +610,90 @@ export class DiscordTransport implements ChatTransport {
 
   getCollabGuildId(): string | undefined {
     return this.#collabGuild?.id;
+  }
+
+  async listCollabChannels(): Promise<CollabChannelOption[]> {
+    const counts = new Map<string, number>();
+    for (const m of this.#handlers?.listActiveMembers() ?? []) {
+      if (m.scope === 'collab' && m.collabChannelId) {
+        counts.set(m.collabChannelId, (counts.get(m.collabChannelId) ?? 0) + 1);
+      }
+    }
+
+    const orderedGuilds: Guild[] = [];
+    const seenGuilds = new Set<string>();
+    if (this.#collabGuild) {
+      orderedGuilds.push(this.#collabGuild);
+      seenGuilds.add(this.#collabGuild.id);
+    }
+    for (const g of this.#collabGuilds.values()) {
+      if (!seenGuilds.has(g.id)) {
+        orderedGuilds.push(g);
+        seenGuilds.add(g.id);
+      }
+    }
+
+    const options: CollabChannelOption[] = [];
+    const seenCh = new Set<string>();
+    const mainGuildId = this.#guild?.id ?? this.#opts.guildId;
+
+    for (const guild of orderedGuilds) {
+      if (guild.id === mainGuildId) {
+        // 同服协作模式：只列出显式绑定的协作频道，绝不暴露私人主群或单聊频道
+        for (const ch of this.#collabChannels.values()) {
+          if (ch.guildId !== guild.id || ch.id === this.#opts.channelId || seenCh.has(ch.id)) {
+            continue;
+          }
+          seenCh.add(ch.id);
+          options.push({
+            guildId: guild.id,
+            guildName: guild.name,
+            channelId: ch.id,
+            channelName: ch.name,
+            activeCount: counts.get(ch.id) ?? 0,
+            isDefault: ch.id === this.#collabChannel?.id,
+          });
+        }
+        continue;
+      }
+
+      // 独立外部议事厅服务器：自动列出 Bot 有权发言与建 Webhook 的全部标准文字频道（按侧栏顺序）
+      const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
+      let channels = [...guild.channels.cache.values()];
+      if (!channels.length) {
+        const fetched = await guild.channels.fetch().catch(() => null);
+        if (fetched) {
+          channels = [...fetched.values()].filter((c): c is NonNullable<typeof c> => Boolean(c));
+        }
+      }
+      const textChannels = channels
+        .filter((ch): ch is TextChannel => {
+          if (ch.type !== ChannelType.GuildText) return false;
+          if (!me) return true;
+          const perms = ch.permissionsFor(me);
+          return Boolean(
+            perms?.has(PermissionFlagsBits.ViewChannel) &&
+              perms?.has(PermissionFlagsBits.SendMessages) &&
+              perms?.has(PermissionFlagsBits.ManageWebhooks),
+          );
+        })
+        .sort((a, b) => a.rawPosition - b.rawPosition);
+
+      for (const ch of textChannels) {
+        if (seenCh.has(ch.id)) continue;
+        seenCh.add(ch.id);
+        options.push({
+          guildId: guild.id,
+          guildName: guild.name,
+          channelId: ch.id,
+          channelName: ch.name,
+          activeCount: counts.get(ch.id) ?? 0,
+          isDefault: ch.id === this.#collabChannel?.id,
+        });
+      }
+    }
+
+    return options;
   }
 
   async bindCollabChannel(args: {
@@ -577,8 +741,17 @@ export class DiscordTransport implements ChatTransport {
       this.#collabGuild = collabGuild;
       this.#collabChannel = textCh;
       this.#collabWebhook = webhook;
-      this.#collabAliasPrefix = args.aliasPrefix?.trim() || undefined;
-      await this.#refreshCollabWebhookOwners();
+      const cleanPrefix = args.aliasPrefix?.trim() || undefined;
+      this.#collabAliasPrefix = cleanPrefix;
+      this.#collabGuilds.set(collabGuild.id, collabGuild);
+      this.#collabChannels.set(textCh.id, textCh);
+      this.#collabWebhooks.set(textCh.id, webhook);
+      if (cleanPrefix) {
+        this.#collabAliasPrefixes.set(collabGuild.id, cleanPrefix);
+      } else {
+        this.#collabAliasPrefixes.delete(collabGuild.id);
+      }
+      await this.#refreshCollabWebhookOwners(textCh);
 
       if (collabGuild.id !== mainGuild.id) {
         await registerCollabGuildCommands(collabGuild).catch((err) =>
@@ -609,8 +782,12 @@ export class DiscordTransport implements ChatTransport {
     this.#collabChannel = undefined;
     this.#collabWebhook = undefined;
     this.#collabAliasPrefix = undefined;
+    this.#collabGuilds.clear();
+    this.#collabChannels.clear();
+    this.#collabWebhooks.clear();
+    this.#collabAliasPrefixes.clear();
     this.#collabWebhookOwners.clear();
-    this.#collabWebhooksFetchedAt = 0;
+    this.#collabWebhooksFetchedAt.clear();
     log.info('共享协作频道已解绑');
   }
 
@@ -634,11 +811,11 @@ export class DiscordTransport implements ChatTransport {
     return this.#allowedUsers.size > 0;
   }
 
-  async #refreshCollabWebhookOwners(): Promise<void> {
-    if (!this.#collabChannel) return;
+  async #refreshCollabWebhookOwners(targetChannel?: TextChannel): Promise<void> {
+    const ch = targetChannel ?? this.#collabChannel;
+    if (!ch) return;
     try {
-      const hooks = await this.#collabChannel.fetchWebhooks();
-      this.#collabWebhookOwners.clear();
+      const hooks = await ch.fetchWebhooks();
       for (const wh of hooks.values()) {
         const botId = wh.owner?.id ?? wh.applicationId ?? undefined;
         this.#collabWebhookOwners.set(wh.id, {
@@ -647,7 +824,7 @@ export class DiscordTransport implements ChatTransport {
           name: wh.name,
         });
       }
-      this.#collabWebhooksFetchedAt = Date.now();
+      this.#collabWebhooksFetchedAt.set(ch.id, Date.now());
     } catch (err) {
       log.debug('拉取协作频道 Webhook 列表失败（忽略）', String(err));
     }
@@ -657,17 +834,36 @@ export class DiscordTransport implements ChatTransport {
     if (!webhookId) return false;
     if (this.#webhook?.id === webhookId) return true;
     if (this.#collabWebhook?.id === webhookId) return true;
+    for (const wh of this.#collabWebhooks.values()) {
+      if (wh.id === webhookId) return true;
+    }
     for (const wh of this.#soloWebhooks.values()) {
       if (wh.id === webhookId) return true;
     }
     return false;
   }
 
+  #isCollabChannelId(channelId: string): boolean {
+    if (this.#collabChannels.has(channelId)) return true;
+    if (this.#collabChannel?.id === channelId) return true;
+    return Boolean(
+      this.#handlers
+        ?.listActiveMembers()
+        .some((m) => m.scope === 'collab' && m.collabChannelId === channelId),
+    );
+  }
+
   async #resolveExternalPeer(msg: Message): Promise<CollabPeerIdentity> {
     if (msg.webhookId) {
       let info = this.#collabWebhookOwners.get(msg.webhookId);
-      if (!info && Date.now() - this.#collabWebhooksFetchedAt > 15_000) {
-        await this.#refreshCollabWebhookOwners();
+      const lastFetched = this.#collabWebhooksFetchedAt.get(msg.channelId) ?? 0;
+      if (!info && Date.now() - lastFetched > 15_000) {
+        const ch =
+          this.#collabChannels.get(msg.channelId) ??
+          (!msg.channel.isThread() && 'fetchWebhooks' in msg.channel
+            ? (msg.channel as TextChannel)
+            : undefined);
+        await this.#refreshCollabWebhookOwners(ch);
         info = this.#collabWebhookOwners.get(msg.webhookId);
       }
       if (info?.botId) {
@@ -708,11 +904,14 @@ export class DiscordTransport implements ChatTransport {
   async resolveCollabMentions(
     names: string[],
     excludeRoleIds: Set<string>,
+    guildId?: string,
   ): Promise<ResolvedCollabMention[]> {
-    if (!this.#collabGuild || !names.length) return [];
+    const targetGuild =
+      (guildId ? this.#collabGuilds.get(guildId) : undefined) ?? this.#collabGuild;
+    if (!targetGuild || !names.length) return [];
     const results: ResolvedCollabMention[] = [];
-    const roles = this.#collabGuild.roles.cache;
-    const members = this.#collabGuild.members.cache;
+    const roles = targetGuild.roles.cache;
+    const members = targetGuild.members.cache;
     const myBotId = this.#client.user?.id;
 
     for (const query of names) {
@@ -721,7 +920,7 @@ export class DiscordTransport implements ChatTransport {
       const roleHit = roles.find(
         (r) =>
           !r.managed &&
-          r.id !== this.#collabGuild!.roles.everyone.id &&
+          r.id !== targetGuild.roles.everyone.id &&
           !excludeRoleIds.has(r.id) &&
           r.name.toLowerCase() === lower,
       );
@@ -745,7 +944,7 @@ export class DiscordTransport implements ChatTransport {
             (gm.user.globalName?.toLowerCase() === lower)),
       );
       if (!memberHit) {
-        const fetched = await this.#collabGuild.members
+        const fetched = await targetGuild.members
           .fetch({ query, limit: 5 })
           .catch(() => null);
         memberHit = fetched?.find(
@@ -770,7 +969,15 @@ export class DiscordTransport implements ChatTransport {
   }
 
   async postCollabConfirmCard(payload: CollabConfirmCardPayload): Promise<string | undefined> {
-    const ch = this.#collabChannel;
+    let ch =
+      (payload.sourceChannelId ? this.#collabChannels.get(payload.sourceChannelId) : undefined) ??
+      this.#collabChannel;
+    if (!ch && payload.sourceChannelId) {
+      const fetched = await this.#client.channels.fetch(payload.sourceChannelId).catch(() => null);
+      if (fetched && fetched.isTextBased() && !fetched.isThread() && 'send' in fetched) {
+        ch = fetched as TextChannel;
+      }
+    }
     if (!ch) return undefined;
     try {
       const card = buildCollabConfirmCard(payload);
@@ -802,9 +1009,21 @@ export class DiscordTransport implements ChatTransport {
     soloRoomKind?: 'channel' | 'thread';
     joinMessageId?: string;
   }> {
-    const guild = this.#resolveGuild(member);
-    const channel = member.scope === 'collab' ? this.#collabChannel! : this.#requireChannel();
-    let webhook = member.scope === 'collab' ? this.#collabWebhook! : this.#requireWebhook();
+    let guild: Guild;
+    let channel: TextChannel;
+    let webhook: Webhook;
+    let collabPrefix: string | undefined;
+    if (member.scope === 'collab') {
+      const ensured = await this.#ensureCollabChannel(member.collabChannelId, member.collabGuildId);
+      guild = ensured.guild;
+      channel = ensured.channel;
+      webhook = ensured.webhook;
+      collabPrefix = ensured.aliasPrefix;
+    } else {
+      guild = this.#resolveGuild(member);
+      channel = this.#requireChannel();
+      webhook = this.#requireWebhook();
+    }
     const collabEnabled = Boolean(this.#collabChannel);
 
     let roleId: string | undefined;
@@ -840,9 +1059,7 @@ export class DiscordTransport implements ChatTransport {
         soloRoomKind = 'thread';
       }
     } else if (member.scope === 'collab') {
-      const roleName = this.#collabAliasPrefix
-        ? `${this.#collabAliasPrefix}${member.alias}`
-        : member.alias;
+      const roleName = collabPrefix ? `${collabPrefix}${member.alias}` : member.alias;
       roleId = await createMemberRole(guild, member, { mentionable: true, roleName });
     } else {
       const hideFromPeers = this.#isSameGuildCollab() && (await this.#ownersHaveMentionEveryone());
@@ -853,10 +1070,11 @@ export class DiscordTransport implements ChatTransport {
     const lines = [`📁 \`${member.cwd}\``];
     if (member.task) lines.push(`🎯 任务：${member.task}`);
     if (member.scope === 'collab') {
+      const returnHint = member.returnScope === 'solo' ? '「💬 退回单聊」' : '「🏠 退回事务所」';
       lines.push(
         roleId
-          ? `🏛️ 已进入议事厅：直接 **Reply** 我或提及 <@&${roleId}> 即可协作；随时可点下方「🏠 退回事务所」或「🚪 退出群聊」。`
-          : `🏛️ 已进入议事厅：直接 **Reply** 我或输入 \`@${member.alias}\` 即可协作；随时可点下方「🏠 退回事务所」或「🚪 退出群聊」。`,
+          ? `🏛️ 已进入议事厅：直接 **Reply** 我或提及 <@&${roleId}> 即可协作；随时可点下方${returnHint}或「🚪 退出群聊」。`
+          : `🏛️ 已进入议事厅：直接 **Reply** 我或输入 \`@${member.alias}\` 即可协作；随时可点下方${returnHint}或「🚪 退出群聊」。`,
       );
     } else if (member.scope === 'group') {
       lines.push(
@@ -883,13 +1101,15 @@ export class DiscordTransport implements ChatTransport {
     const title =
       opts?.switchedFrom && member.scope === 'collab'
         ? `🏛️ 已进入议事厅 · ${member.displayName}${nodeTag}`
-        : opts?.switchedFrom && member.scope === 'solo'
-          ? `💬 已转入专属单聊 · ${member.displayName}${nodeTag}`
-          : opts?.switchedFrom && member.scope === 'group'
-            ? `👥 已转回主群 · ${member.displayName}${nodeTag}`
-            : member.scope === 'collab'
-              ? `🏛️ 加入了议事厅 · ${member.displayName}${nodeTag}`
-              : `🟢 加入了作战室 · ${member.displayName}${nodeTag}`;
+        : opts?.switchedFrom === 'collab' && member.scope === 'solo'
+          ? `💬 已退回专属单聊 · ${member.displayName}${nodeTag}`
+          : opts?.switchedFrom && member.scope === 'solo'
+            ? `💬 已转入专属单聊 · ${member.displayName}${nodeTag}`
+            : opts?.switchedFrom && member.scope === 'group'
+              ? `👥 已转回主群 · ${member.displayName}${nodeTag}`
+              : member.scope === 'collab'
+                ? `🏛️ 加入了议事厅 · ${member.displayName}${nodeTag}`
+                : `🟢 加入了作战室 · ${member.displayName}${nodeTag}`;
 
     const ids = await sendViaWebhook(
       webhook,
@@ -1017,7 +1237,7 @@ export class DiscordTransport implements ChatTransport {
               style: 'system' as const,
               accentColor: 0x58a6ff,
               title: '🏛️ 已进入议事厅',
-              text: `已移至共享议事厅${this.#collabChannel ? ` <#${this.#collabChannel.id}>` : ''}。`,
+              text: `已移至共享议事厅${newMember.collabChannelId || this.#collabChannel ? ` <#${newMember.collabChannelId ?? this.#collabChannel!.id}>` : ''}。`,
             }
           : oldMember.scope === 'collab'
             ? newMember.scope === 'solo'
@@ -1094,7 +1314,10 @@ export class DiscordTransport implements ChatTransport {
 
   async postAs(member: Member, msg: OutboundMessage): Promise<string[]> {
     const webhook = await this.#resolveWebhook(member);
-    const guildId = member.scope === 'collab' ? (this.#collabGuild?.id ?? this.#opts.guildId) : this.#opts.guildId;
+    const guildId =
+      member.scope === 'collab'
+        ? (member.collabGuildId ?? this.#collabGuild?.id ?? this.#opts.guildId)
+        : this.#opts.guildId;
     const ownerProfile = msg.style === 'user_echo' ? await this.#resolveOwnerProfile() : undefined;
     return sendViaWebhook(
       webhook,
@@ -1110,7 +1333,10 @@ export class DiscordTransport implements ChatTransport {
 
   async editAs(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean> {
     const webhook = await this.#resolveWebhook(member);
-    const guildId = member.scope === 'collab' ? (this.#collabGuild?.id ?? this.#opts.guildId) : this.#opts.guildId;
+    const guildId =
+      member.scope === 'collab'
+        ? (member.collabGuildId ?? this.#collabGuild?.id ?? this.#opts.guildId)
+        : this.#opts.guildId;
     return editViaWebhook(
       webhook,
       member,
@@ -1365,8 +1591,12 @@ export class DiscordTransport implements ChatTransport {
     knownRoleIds: Set<string>,
   ): Promise<string[]> {
     const guilds: Guild[] = [this.#requireGuild()];
-    if (this.#collabGuild && this.#collabGuild.id !== guilds[0]!.id) {
-      guilds.push(this.#collabGuild);
+    const seen = new Set<string>([guilds[0]!.id]);
+    for (const g of this.#collabGuilds.values()) {
+      if (!seen.has(g.id)) {
+        guilds.push(g);
+        seen.add(g.id);
+      }
     }
     return cleanupOrphanGuildRoles(guilds, activeRoleIds, knownRoleIds);
   }
@@ -1475,7 +1705,7 @@ export class DiscordTransport implements ChatTransport {
       return;
     }
 
-    const isCollabChannel = Boolean(this.#collabChannel && msg.channelId === this.#collabChannel.id);
+    const isCollabChannel = this.#isCollabChannelId(msg.channelId);
     if (isCollabChannel) {
       const isOwner = !msg.author.bot && !msg.webhookId && this.#allowedUsers.has(msg.author.id);
       const mentionNames = this.#collectMentionNames(msg);
@@ -1510,7 +1740,7 @@ export class DiscordTransport implements ChatTransport {
         userId: msg.author.id,
         channelId: msg.channelId,
         isCollab: true,
-        guildId: this.#collabGuild?.id,
+        guildId: msg.guildId ?? this.#collabGuild?.id,
         senderPeer,
         mentionNames,
         messageId: msg.id,
@@ -1742,6 +1972,7 @@ export class DiscordTransport implements ChatTransport {
           mainChannelId: this.#opts.channelId,
           collabEnabled: Boolean(this.#collabChannel),
           collabChannelId: this.#collabChannel?.id,
+          collabGuildIds: new Set(this.#collabGuilds.keys()),
           onPanelSent: (msgId, isV2) => this.#trackEphemeralPanel(msgId, interaction, isV2),
         }).catch(async (err) => {
           log.error('Slash Command 执行失败', err);
@@ -1774,6 +2005,7 @@ export class DiscordTransport implements ChatTransport {
           mainChannelId: this.#opts.channelId,
           collabEnabled: Boolean(this.#collabChannel),
           collabChannelId: this.#collabChannel?.id,
+          collabGuildIds: new Set(this.#collabGuilds.keys()),
           onPanelSent: (msgId, isV2) => this.#trackEphemeralPanel(msgId, interaction, isV2),
         }).catch(async (err) => {
           log.error('Slash Command 执行失败', err);
@@ -1829,6 +2061,7 @@ export class DiscordTransport implements ChatTransport {
         mainChannelId: this.#opts.channelId,
         collabEnabled: Boolean(this.#collabChannel),
         collabChannelId: this.#collabChannel?.id,
+        collabGuildIds: new Set(this.#collabGuilds.keys()),
         onPanelSent: (msgId, isV2) => this.#trackEphemeralPanel(msgId, interaction, isV2),
       }).catch(async (err) => {
         log.error('Slash Command 执行失败', err);
@@ -2856,7 +3089,7 @@ export class DiscordTransport implements ChatTransport {
       return;
     }
 
-    // /agents 行内按钮：拉入群聊 / 开单聊 / 进议事厅（弹赐名弹窗）
+    // /agents 行内按钮：拉入群聊 / 开单聊 / 进议事厅（议事厅先选频道，再弹赐名弹窗）
     if (interaction.isButton() && interaction.customId.startsWith(AGENTS_ROW_JOIN_PREFIX)) {
       const rest = interaction.customId.slice(AGENTS_ROW_JOIN_PREFIX.length);
       const sep = rest.indexOf(':');
@@ -2864,6 +3097,10 @@ export class DiscordTransport implements ChatTransport {
       const scope: MemberScope =
         rawScope === 'solo' ? 'solo' : rawScope === 'collab' ? 'collab' : 'group';
       const paneId = rest.slice(sep + 1);
+      if (scope === 'collab') {
+        await this.#openCollabChannelPicker(interaction, { mode: 'join', paneRef: paneId });
+        return;
+      }
       await interaction.showModal(buildJoinModal(scope, paneId)).catch((err) => {
         log.warn('弹赐名弹窗失败（请重试）', String(err));
       });
@@ -2882,6 +3119,10 @@ export class DiscordTransport implements ChatTransport {
         await interaction
           .reply({ content: '❌ 当前版本未启用房间切换能力。', flags: MessageFlags.Ephemeral })
           .catch(() => {});
+        return;
+      }
+      if (targetScope === 'collab') {
+        await this.#openCollabChannelPicker(interaction, { mode: 'switch', memberId });
         return;
       }
       const cur = this.#handlers.listActiveMembers().find((m) => m.id === memberId);
@@ -2905,17 +3146,11 @@ export class DiscordTransport implements ChatTransport {
           beforeRetireOld: async (nextMember) => {
             if (!acked) return;
             repliedBeforeRetire = true;
-            const dest =
-              targetScope === 'collab'
-                ? `议事厅${this.#collabChannel ? ` <#${this.#collabChannel.id}>` : ''}`
-                : `<#${this.#opts.channelId}>`;
-            const prefix = targetScope === 'collab' ? '🏛️' : '👥';
-            const verb = targetScope === 'collab' ? '已进入' : '已转回';
             await interaction
               .editReply(
                 cur?.soloRoomKind === 'channel'
-                  ? `${prefix} **${nextMember.alias}** ${verb}${dest}，本单聊频道即将清理…`
-                  : `${prefix} **${nextMember.alias}** ${verb}${dest}（本子区即将归档）。`,
+                  ? `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>，本单聊频道即将清理…`
+                  : `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>（本子区即将归档）。`,
               )
               .catch(() => {});
           },
@@ -3037,6 +3272,10 @@ export class DiscordTransport implements ChatTransport {
           .catch(() => {});
         return;
       }
+      if (targetScope === 'collab') {
+        await this.#openCollabChannelPicker(interaction, { mode: 'switch', memberId });
+        return;
+      }
       const cur = this.#handlers.listActiveMembers().find((m) => m.id === memberId);
       const isInDeletedSoloRoom =
         targetScope !== 'solo' && cur?.scope === 'solo' && cur.threadId === interaction.channelId;
@@ -3058,17 +3297,11 @@ export class DiscordTransport implements ChatTransport {
           beforeRetireOld: async (nextMember) => {
             if (!acked) return;
             repliedBeforeRetire = true;
-            const dest =
-              targetScope === 'collab'
-                ? `议事厅${this.#collabChannel ? ` <#${this.#collabChannel.id}>` : ''}`
-                : `<#${this.#opts.channelId}>`;
-            const prefix = targetScope === 'collab' ? '🏛️' : '👥';
-            const verb = targetScope === 'collab' ? '已进入' : '已转回';
             await interaction
               .editReply(
                 cur?.soloRoomKind === 'channel'
-                  ? `${prefix} **${nextMember.alias}** ${verb}${dest}，本单聊频道即将清理…`
-                  : `${prefix} **${nextMember.alias}** ${verb}${dest}（本子区即将归档）。`,
+                  ? `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>，本单聊频道即将清理…`
+                  : `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>（本子区即将归档）。`,
               )
               .catch(() => {});
           },
@@ -3122,6 +3355,10 @@ export class DiscordTransport implements ChatTransport {
       const scope: MemberScope =
         rawScope === 'solo' ? 'solo' : rawScope === 'collab' ? 'collab' : 'group';
       const paneId = rest.slice(sep + 1);
+      if (scope === 'collab') {
+        await this.#openCollabChannelPicker(interaction, { mode: 'join', paneRef: paneId });
+        return;
+      }
       await interaction.showModal(buildJoinModal(scope, paneId)).catch((err) => {
         log.warn('从上下文预览弹赐名弹窗失败', String(err));
       });
@@ -3787,12 +4024,68 @@ export class DiscordTransport implements ChatTransport {
       return;
     }
 
+    // 议事厅频道选择器：按钮点击（已有小弟切入所选频道）
+    if (interaction.isButton() && interaction.customId.startsWith(COLLAB_PICK_BTN_PREFIX)) {
+      const rest = interaction.customId.slice(COLLAB_PICK_BTN_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const memberId = rest.slice(0, sep);
+      const channelId = rest.slice(sep + 1);
+      if (memberId && channelId) {
+        await this.#executePickedCollabSwitch(interaction, memberId, channelId);
+      }
+      return;
+    }
+
+    // 议事厅频道选择器：按钮点击（未入群小弟选定频道 → 弹赐名框）
+    if (interaction.isButton() && interaction.customId.startsWith(COLLAB_PICK_JOIN_BTN_PREFIX)) {
+      const rest = interaction.customId.slice(COLLAB_PICK_JOIN_BTN_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const channelId = rest.slice(0, sep);
+      const paneRef = rest.slice(sep + 1);
+      if (channelId && paneRef) {
+        await interaction.showModal(buildJoinModal('collab', paneRef, channelId)).catch((err) => {
+          log.warn('议事厅选频道后弹赐名弹窗失败', String(err));
+        });
+      }
+      return;
+    }
+
+    // 议事厅频道选择器：下拉框选择（已有小弟 / 未入群小弟）
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith(COLLAB_PICK_SELECT_PREFIX)) {
+      const memberId = interaction.customId.slice(COLLAB_PICK_SELECT_PREFIX.length);
+      const channelId = interaction.values[0];
+      if (memberId && channelId) {
+        await this.#executePickedCollabSwitch(interaction, memberId, channelId);
+      }
+      return;
+    }
+
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith(COLLAB_PICK_JOIN_SELECT_PREFIX)) {
+      const paneRef = interaction.customId.slice(COLLAB_PICK_JOIN_SELECT_PREFIX.length);
+      const channelId = interaction.values[0];
+      if (channelId && paneRef) {
+        await interaction.showModal(buildJoinModal('collab', paneRef, channelId)).catch((err) => {
+          log.warn('议事厅下拉选频道后弹赐名弹窗失败', String(err));
+        });
+      }
+      return;
+    }
+
     if (interaction.isModalSubmit() && interaction.customId.startsWith(AGENTS_MODAL_PREFIX)) {
       const rest = interaction.customId.slice(AGENTS_MODAL_PREFIX.length);
       const sep = rest.indexOf(':');
       const rawScope = rest.slice(0, sep);
-      const scope: MemberScope =
-        rawScope === 'solo' ? 'solo' : rawScope === 'collab' ? 'collab' : 'group';
+      let scope: MemberScope = 'group';
+      let collabChannelId: string | undefined;
+      let collabGuildId: string | undefined;
+      if (rawScope === 'solo') {
+        scope = 'solo';
+      } else if (rawScope === 'collab' || rawScope.startsWith('collab@')) {
+        scope = 'collab';
+        if (rawScope.startsWith('collab@')) {
+          collabChannelId = rawScope.slice('collab@'.length) || undefined;
+        }
+      }
       const paneRef = rest.slice(sep + 1);
       const { paneId, nodeId } = parsePaneRef(paneRef);
       const alias = interaction.fields.getTextInputValue('alias').trim();
@@ -3805,7 +4098,21 @@ export class DiscordTransport implements ChatTransport {
       } catch (err) {
         log.warn('赐名弹窗 deferReply 超时，仍继续执行入群', String(err));
       }
-      const msg = await this.#handlers.onJoinCommand({ paneId, nodeId, scope, alias, task });
+      if (scope === 'collab' && collabChannelId) {
+        collabGuildId =
+          this.#collabChannels.get(collabChannelId)?.guildId ??
+          (await this.listCollabChannels()).find((c) => c.channelId === collabChannelId)?.guildId ??
+          this.#collabGuild?.id;
+      }
+      const msg = await this.#handlers.onJoinCommand({
+        paneId,
+        nodeId,
+        scope,
+        alias,
+        task,
+        collabChannelId,
+        collabGuildId,
+      });
       if (acked) {
         await interaction.editReply(msg).catch(() => {});
       }
@@ -3841,6 +4148,10 @@ export class DiscordTransport implements ChatTransport {
           .catch(() => {});
         return;
       }
+      if (targetScope === 'collab') {
+        await this.#openCollabChannelPicker(interaction, { mode: 'switch', memberId });
+        return;
+      }
       let acked = false;
       try {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -3861,17 +4172,11 @@ export class DiscordTransport implements ChatTransport {
           ? async (nextMember) => {
               if (!acked) return;
               repliedBeforeRetire = true;
-              const dest =
-                targetScope === 'collab'
-                  ? `议事厅${this.#collabChannel ? ` <#${this.#collabChannel.id}>` : ''}`
-                  : `<#${this.#opts.channelId}>`;
-              const prefix = targetScope === 'collab' ? '🏛️' : '👥';
-              const verb = targetScope === 'collab' ? '已进入' : '已转回';
               await interaction
                 .editReply(
                   cur?.soloRoomKind === 'channel'
-                    ? `${prefix} **${nextMember.alias}** ${verb}${dest}，本单聊频道即将清理…`
-                    : `${prefix} **${nextMember.alias}** ${verb}${dest}（本子区即将归档）。`,
+                    ? `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>，本单聊频道即将清理…`
+                    : `👥 **${nextMember.alias}** 已转回 <#${this.#opts.channelId}>（本子区即将归档）。`,
                 )
                 .catch(() => {});
             }
@@ -3897,6 +4202,125 @@ export class DiscordTransport implements ChatTransport {
       const msg = await this.#handlers.onDismissAction(memberId);
       if (acked) {
         await interaction.editReply(msg).catch(() => {});
+      }
+    }
+  }
+
+  async #openCollabChannelPicker(
+    interaction: import('discord.js').ButtonInteraction,
+    args: { mode: 'switch'; memberId: string } | { mode: 'join'; paneRef: string },
+  ): Promise<void> {
+    if (!this.#handlers) return;
+    try {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    } catch (err) {
+      log.warn('议事厅频道选择器 deferReply 失败', String(err));
+      return;
+    }
+    const channels = await this.listCollabChannels();
+    if (!channels.length) {
+      await interaction
+        .editReply('⚠️ 尚未绑定议事厅频道，请先在议事厅文字频道里执行 `/collab bind`。')
+        .catch(() => {});
+      return;
+    }
+    let picker;
+    if (args.mode === 'switch') {
+      const member = this.#handlers.listActiveMembers().find((m) => m.id === args.memberId);
+      if (!member) {
+        await interaction.editReply('⚠️ 该小弟已不在场。').catch(() => {});
+        return;
+      }
+      picker = buildCollabChannelPicker({
+        mode: 'switch',
+        memberId: member.id,
+        memberAlias: member.alias,
+        channels,
+      });
+    } else {
+      picker = buildCollabChannelPicker({
+        mode: 'join',
+        paneRef: args.paneRef,
+        channels,
+      });
+    }
+    const sent = await interaction.editReply(picker).catch(() => null);
+    if (sent) {
+      this.#trackEphemeralPanel(sent.id, interaction, false);
+    }
+  }
+
+  async #executePickedCollabSwitch(
+    interaction:
+      | import('discord.js').ButtonInteraction
+      | import('discord.js').StringSelectMenuInteraction,
+    memberId: string,
+    channelId: string,
+  ): Promise<void> {
+    if (!this.#handlers?.onSwitchScopeCommand) {
+      await interaction
+        .reply({ content: '❌ 当前版本未启用房间切换能力。', flags: MessageFlags.Ephemeral })
+        .catch(() => {});
+      return;
+    }
+    let acked = false;
+    try {
+      await interaction.deferUpdate();
+      acked = true;
+    } catch (err) {
+      log.warn('议事厅频道选择 deferUpdate 超时，仍继续切换', String(err));
+    }
+
+    const cur = this.#handlers.listActiveMembers().find((m) => m.id === memberId);
+    const guildId =
+      this.#collabChannels.get(channelId)?.guildId ??
+      (await this.listCollabChannels()).find((c) => c.channelId === channelId)?.guildId ??
+      this.#collabGuild?.id;
+    const isInDeletedSoloRoom = cur?.scope === 'solo' && cur.threadId === interaction.channelId;
+
+    let repliedBeforeRetire = false;
+    const res = await this.#handlers.onSwitchScopeCommand({
+      target: memberId,
+      targetScope: 'collab',
+      channelId: interaction.channelId,
+      collabChannelId: channelId,
+      collabGuildId: guildId,
+      retireDelayMs: isInDeletedSoloRoom && cur?.soloRoomKind === 'channel' ? 800 : 0,
+      beforeRetireOld: isInDeletedSoloRoom
+        ? async (nextMember) => {
+            if (!acked) return;
+            repliedBeforeRetire = true;
+            await interaction
+              .editReply({
+                content:
+                  cur?.soloRoomKind === 'channel'
+                    ? `🏛️ **${nextMember.alias}** 已进入议事厅 <#${channelId}>，本单聊频道即将清理…`
+                    : `🏛️ **${nextMember.alias}** 已进入议事厅 <#${channelId}>（本子区即将归档）。`,
+                components: [],
+              })
+              .catch(() => {});
+          }
+        : undefined,
+    });
+    if (acked && !repliedBeforeRetire) {
+      await interaction
+        .editReply({ content: formatSwitchScopeResult(res), components: [] })
+        .catch(() => {});
+    }
+    const tracked = this.#lastAgentsPanel.get(interaction.user.id);
+    if (tracked) {
+      const panes = await this.#fetchAndCachePanes().catch(() => null);
+      if (panes) {
+        await tracked.interaction
+          .editReply(
+            buildAgentsPanel(panes, {
+              filter: tracked.filter,
+              page: tracked.page,
+              providerIcons: this.#providerIcons,
+              collabEnabled: Boolean(this.#collabChannel),
+            }),
+          )
+          .catch(() => {});
       }
     }
   }
