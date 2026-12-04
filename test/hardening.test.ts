@@ -254,6 +254,50 @@ describe('Hardening: LiveProgressTracker race & throttling', () => {
     assert.match(edited[2]?.title ?? '', /已完成/);
     tracker.stop();
   });
+
+  it('pulses compact reply-mode status card via heartbeat and auto-deletes on finishTurn', async () => {
+    const tracker = new LiveProgressTracker({ editThrottleMs: 0, heartbeatMs: 30 });
+    const member = makeMember({ id: 'm4', alias: '精简', paneId: '%4', notifyMode: 'reply' });
+    const posted: OutboundMessage[] = [];
+    const edited: OutboundMessage[] = [];
+    const deleted: string[] = [];
+
+    const io = {
+      postAs: async (_m: Member, msg: OutboundMessage) => {
+        posted.push(msg);
+        return ['card_4'];
+      },
+      editAs: async (_m: Member, _id: string, msg: OutboundMessage) => {
+        edited.push(msg);
+        return true;
+      },
+      deleteAs: async (_m: Member, id: string) => {
+        deleted.push(id);
+        return true;
+      },
+      recordMessages: () => {},
+    };
+
+    tracker.beginTurn(member.id, { active: true, compact: true });
+    await tracker.flush(member, io);
+    assert.equal(posted.length, 1);
+    assert.match(posted[0]?.title ?? '', /已收到，思考中/);
+    assert.match(posted[0]?.text ?? '', /●○○/);
+    assert.match(posted[0]?.footer ?? '', /仅答复模式/);
+
+    // 心跳自动推进动效帧（●○○ → ○●○ → ○○●）
+    await waitFor(() => edited.length >= 2, 1000);
+    assert.match(edited[0]?.text ?? '', /○●○/);
+    assert.match(edited[1]?.text ?? '', /○○●/);
+
+    // finishTurn 自动删除临时精简卡并停止心跳
+    await tracker.finishTurn(member, 'done', io);
+    assert.deepEqual(deleted, ['card_4']);
+    const editsAfterFinish = edited.length;
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(edited.length, editsAfterFinish);
+    tracker.stop();
+  });
 });
 
 describe('Hardening: Hook script & command quoting', () => {

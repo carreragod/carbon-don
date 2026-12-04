@@ -28,6 +28,10 @@ export type LiveTurnState = {
   startedAt: number;
   lastActivityAt: number;
   active: boolean;
+  /** reply 模式的精简「已收到，处理中…」状态卡（回复落地自动删除，点 👀 原地展开为完整步骤） */
+  compact?: boolean;
+  /** 精简状态卡心跳动效计数（驱动 ●○○ / ○●○ / ○○● 与省略号滚动） */
+  pulseTick?: number;
   /** 区分是 verbose 常驻开启还是点 👀 临时追看，决定底部提示文案 */
   viaReaction: boolean;
   /** 触发本轮进展的老大原始消息引用 */
@@ -45,6 +49,8 @@ export type LiveTurnState = {
 
 const MAX_VISIBLE_ITEMS = 12;
 const MAX_BODY_CHARS = 3400;
+const COMPACT_PULSE_FRAMES = ['●○○', '○●○', '○○●'] as const;
+const COMPACT_DOTS = ['.', '..', '...'] as const;
 
 function clip(text: string, max: number): string {
   const clean = text.replace(/\s+/g, ' ').trim();
@@ -69,6 +75,59 @@ export function renderLiveCard(
   now = Date.now(),
 ): OutboundMessage {
   const elapsed = formatElapsed(state.startedAt, now);
+
+  const queued = state.queuedItems ?? [];
+  let queueBlock = '';
+  if (queued.length) {
+    const qHeader = state.queuePaused
+      ? `⏸️ 待发队列已暂停（${queued.length} 条，点下方按钮直接发送或点「📋 队列」管理）：`
+      : `⏳ 待发队列（${queued.length} 条，本轮结束后自动发送）：`;
+    const qLines = [qHeader];
+    const shown = queued.slice(0, 5);
+    for (let i = 0; i < shown.length; i++) {
+      qLines.push(`${i + 1}. ${clip(shown[i]!.text, 68)}`);
+    }
+    if (queued.length > shown.length) {
+      qLines.push(`-# …还有 ${queued.length - shown.length} 条未展开`);
+    }
+    if (!state.queuePaused) {
+      qLines.push('-# 点下方「📨 输进终端」按回车输入，或「⚡ 立即发」直接插队（开头加 `!!` 也可直接插队）');
+    }
+    queueBlock = `\n\n──────────────────\n${qLines.join('\n')}`;
+  }
+
+  const isRunningPhase = state.phase === 'thinking' || state.phase === 'running_tool';
+  const queuedCount = queued.length;
+
+  // reply 模式精简动效状态框：只反馈「已收到 + 推进状态 + 耗时」，不刷工具细节，答复落地前自动删除
+  if (state.compact && isRunningPhase) {
+    const tick = Math.max(0, state.pulseTick ?? 0);
+    const frame = COMPACT_PULSE_FRAMES[tick % COMPACT_PULSE_FRAMES.length]!;
+    const dots = COMPACT_DOTS[tick % COMPACT_DOTS.length]!;
+    let title: string;
+    let statusLine: string;
+    if (state.phase === 'running_tool') {
+      title = `⚙️ 执行工具中${dots}`;
+      statusLine = `\`${frame}\` ⚙️ 正在调用工具（已推进 ${state.totalSteps} 步）…`;
+    } else if (state.totalSteps > 0) {
+      title = `🧠 思考处理中${dots}`;
+      statusLine = `\`${frame}\` 🧠 正在思考处理中（已推进 ${state.totalSteps} 步）…`;
+    } else {
+      title = `✨ 已收到，思考中${dots}`;
+      statusLine = `\`${frame}\` 🧠 已收到指令，正在思考中…`;
+    }
+    const body = queueBlock ? `${statusLine}${queueBlock}` : statusLine;
+    return {
+      style: 'tool',
+      title,
+      accentColor: memberColor,
+      text: body,
+      footer: `⏳ 仅答复模式 · 已用 ${elapsed} · 点 👀 可展开完整过程`,
+      replyTo: state.prompt,
+      quickActions: 'live_controls',
+      queuedCount,
+    };
+  }
 
   const visible = state.items.slice(-MAX_VISIBLE_ITEMS);
   const hiddenCount = Math.max(0, state.totalSteps - visible.length);
@@ -104,26 +163,6 @@ export function renderLiveCard(
     } else {
       lines.push('✅ 本轮执行完成。');
     }
-  }
-
-  const queued = state.queuedItems ?? [];
-  let queueBlock = '';
-  if (queued.length) {
-    const qHeader = state.queuePaused
-      ? `⏸️ 待发队列已暂停（${queued.length} 条，点下方按钮直接发送或点「📋 队列」管理）：`
-      : `⏳ 待发队列（${queued.length} 条，本轮结束后自动发送）：`;
-    const qLines = [qHeader];
-    const shown = queued.slice(0, 5);
-    for (let i = 0; i < shown.length; i++) {
-      qLines.push(`${i + 1}. ${clip(shown[i]!.text, 68)}`);
-    }
-    if (queued.length > shown.length) {
-      qLines.push(`-# …还有 ${queued.length - shown.length} 条未展开`);
-    }
-    if (!state.queuePaused) {
-      qLines.push('-# 点下方「📨 输进终端」按回车输入，或「⚡ 立即发」直接插队（开头加 `!!` 也可直接插队）');
-    }
-    queueBlock = `\n\n──────────────────\n${qLines.join('\n')}`;
   }
 
   let body = lines.join('\n');
@@ -170,9 +209,6 @@ export function renderLiveCard(
       break;
   }
 
-  const isRunningPhase = state.phase === 'thinking' || state.phase === 'running_tool';
-  const queuedCount = queued.length;
-
   return {
     style: 'tool',
     title,
@@ -190,6 +226,7 @@ const RUNNING_STALE_MS = 120_000;
 export type LiveProgressIo = {
   postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
   editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;
+  deleteAs?(member: Member, messageId: string): Promise<boolean>;
   recordMessages(memberId: string, ids: string[]): void;
 };
 
@@ -198,10 +235,13 @@ export class LiveProgressTracker {
   #flushChain = new Map<string, Promise<void>>();
   #activeDrain = new Set<string>();
   #throttleTimers = new Map<string, NodeJS.Timeout>();
+  #heartbeatTimers = new Map<string, NodeJS.Timeout>();
   #editThrottleMs: number;
+  #heartbeatMs: number;
 
-  constructor(opts: { editThrottleMs?: number } = {}) {
+  constructor(opts: { editThrottleMs?: number; heartbeatMs?: number } = {}) {
     this.#editThrottleMs = opts.editThrottleMs ?? 1200;
+    this.#heartbeatMs = opts.heartbeatMs ?? 4000;
   }
 
   get(memberId: string): LiveTurnState | undefined {
@@ -230,12 +270,14 @@ export class LiveProgressTracker {
     memberId: string,
     opts: {
       active: boolean;
+      compact?: boolean;
       viaReaction?: boolean;
       prompt?: OutboundReplyRef;
       queuedItems?: QueuedMessagePreview[];
       queuePaused?: boolean;
     },
   ): LiveTurnState {
+    this.#clearHeartbeatTimer(memberId);
     const now = Date.now();
     const state: LiveTurnState = {
       memberId,
@@ -245,6 +287,8 @@ export class LiveProgressTracker {
       startedAt: now,
       lastActivityAt: now,
       active: opts.active,
+      compact: opts.compact ?? false,
+      pulseTick: 0,
       viaReaction: opts.viaReaction ?? false,
       prompt: opts.prompt,
       queuedItems: opts.queuedItems?.length ? [...opts.queuedItems] : undefined,
@@ -273,7 +317,7 @@ export class LiveProgressTracker {
 
   ensureTurn(
     memberId: string,
-    opts: { active: boolean; viaReaction?: boolean; prompt?: OutboundReplyRef },
+    opts: { active: boolean; compact?: boolean; viaReaction?: boolean; prompt?: OutboundReplyRef },
   ): LiveTurnState {
     const existing = this.#turns.get(memberId);
     if (existing) {
@@ -294,9 +338,11 @@ export class LiveProgressTracker {
   }
 
   setWatching(memberId: string, watching: boolean): LiveTurnState | undefined {
+    this.#clearHeartbeatTimer(memberId);
     if (watching) {
-      const state = this.ensureTurn(memberId, { active: true, viaReaction: true });
+      const state = this.ensureTurn(memberId, { active: true, compact: false, viaReaction: true });
       state.active = true;
+      state.compact = false;
       state.viaReaction = true;
       if (state.phase === 'paused') {
         const hasRunning = state.items.some((i) => i.kind === 'tool' && i.status === 'running');
@@ -320,8 +366,13 @@ export class LiveProgressTracker {
     memberId: string,
     defaultActive: boolean,
     prompt?: OutboundReplyRef,
+    defaultCompact = false,
   ): LiveTurnState {
-    const state = this.ensureTurn(memberId, { active: defaultActive, prompt });
+    const state = this.ensureTurn(memberId, {
+      active: defaultActive,
+      compact: defaultCompact,
+      prompt,
+    });
     state.lastActivityAt = Date.now();
     state.interrupted = false;
     if (state.phase !== 'paused') {
@@ -336,13 +387,18 @@ export class LiveProgressTracker {
     entries: ChatEntry[],
     defaultActive: boolean,
     prompt?: OutboundReplyRef,
+    defaultCompact = false,
   ): LiveTurnState | undefined {
     let touched = false;
     let state = this.#turns.get(memberId);
 
     for (const entry of entries) {
       if (entry.role === 'thinking') {
-        state ??= this.beginTurn(memberId, { active: defaultActive, prompt });
+        state ??= this.beginTurn(memberId, {
+          active: defaultActive,
+          compact: defaultCompact,
+          prompt,
+        });
         const text = clip(entry.text, 140);
         if (!text) continue;
         const prev = state.items[state.items.length - 1];
@@ -352,14 +408,22 @@ export class LiveProgressTracker {
         if (state.phase !== 'paused') state.phase = 'thinking';
         touched = true;
       } else if (entry.role === 'assistant' && entry.isFinal === false) {
-        state ??= this.beginTurn(memberId, { active: defaultActive, prompt });
+        state ??= this.beginTurn(memberId, {
+          active: defaultActive,
+          compact: defaultCompact,
+          prompt,
+        });
         const text = clip(entry.text, 180);
         if (!text) continue;
         state.items.push({ kind: 'say', text });
         state.totalSteps++;
         touched = true;
       } else if (entry.role === 'tool') {
-        state ??= this.beginTurn(memberId, { active: defaultActive, prompt });
+        state ??= this.beginTurn(memberId, {
+          active: defaultActive,
+          compact: defaultCompact,
+          prompt,
+        });
         const label = clip(entry.toolLabel || entry.text, 100);
         if (!label) continue;
         state.items.push({ kind: 'tool', label, status: 'running' });
@@ -402,6 +466,47 @@ export class LiveProgressTracker {
       clearTimeout(timer);
       this.#throttleTimers.delete(memberId);
     }
+  }
+
+  #clearHeartbeatTimer(memberId: string): void {
+    const timer = this.#heartbeatTimers.get(memberId);
+    if (timer) {
+      clearTimeout(timer);
+      this.#heartbeatTimers.delete(memberId);
+    }
+  }
+
+  #scheduleHeartbeat(state: LiveTurnState, member: Member, io: LiveProgressIo): void {
+    this.#clearHeartbeatTimer(member.id);
+    if (
+      this.#heartbeatMs <= 0 ||
+      !state.compact ||
+      !state.active ||
+      state.interrupted ||
+      !state.cardMessageId ||
+      (state.phase !== 'thinking' && state.phase !== 'running_tool')
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.#heartbeatTimers.delete(member.id);
+      if (this.#turns.get(member.id) !== state) return;
+      if (
+        !state.compact ||
+        !state.active ||
+        state.interrupted ||
+        !state.cardMessageId ||
+        (state.phase !== 'thinking' && state.phase !== 'running_tool') ||
+        Date.now() - state.lastActivityAt >= RUNNING_STALE_MS
+      ) {
+        return;
+      }
+      state.pulseTick = (state.pulseTick ?? 0) + 1;
+      state.dirty = true;
+      void this.flush(member, io);
+    }, this.#heartbeatMs);
+    timer.unref?.();
+    this.#heartbeatTimers.set(member.id, timer);
   }
 
   /** 将当前实况卡片同步到 IM 平台（按成员串行队列防竞态与重发，非终态连续编辑按间隔节流合并）。 */
@@ -484,20 +589,24 @@ export class LiveProgressTracker {
       const msg = renderLiveCard(state, member.roleColor || 0x58a6ff);
       if (state.cardMessageId && io.editAs) {
         const ok = await io.editAs(member, state.cardMessageId, msg);
-        state.lastEditAt = Date.now();
-        if (ok) continue;
+        state.lastEditAt = force ? 0 : Date.now();
+        if (ok) {
+          this.#scheduleHeartbeat(state, member, io);
+          continue;
+        }
       } else if (!state.cardMessageId) {
         const ids = await io.postAs(member, msg);
         if (ids[0]) {
           state.cardMessageId = ids[0];
           state.lastEditAt = 0;
           io.recordMessages(member.id, ids);
+          this.#scheduleHeartbeat(state, member, io);
         }
       }
     }
   }
 
-  /** 结束本轮：等待在途刷新落地，若曾展示过实况卡片则原地定格为「已完成/出错」，再清理本轮状态。 */
+  /** 结束本轮：等待在途刷新落地，若为 reply 模式临时精简卡则自动删除，否则原地定格为「已完成/出错」，再清理本轮状态。 */
   async finishTurn(
     member: Member,
     outcome: 'done' | 'error',
@@ -507,6 +616,7 @@ export class LiveProgressTracker {
     if (!state) return;
 
     this.#clearThrottleTimer(member.id);
+    this.#clearHeartbeatTimer(member.id);
     for (const item of state.items) {
       if (item.kind === 'tool' && item.status === 'running') {
         item.status = outcome === 'error' ? 'error' : 'ok';
@@ -519,9 +629,16 @@ export class LiveProgressTracker {
     if (inflight) {
       await inflight.catch(() => {});
     }
+    this.#clearHeartbeatTimer(member.id);
 
-    if (state.cardMessageId && state.dirty) {
-      await this.#flushState(state, member, io, true);
+    if (state.cardMessageId) {
+      const shouldAutoDelete =
+        Boolean(state.compact) && !state.viaReaction && (state.queuedItems?.length ?? 0) === 0;
+      if (shouldAutoDelete && io.deleteAs) {
+        await io.deleteAs(member, state.cardMessageId).catch(() => {});
+      } else if (state.dirty) {
+        await this.#flushState(state, member, io, true);
+      }
     }
     if (this.#turns.get(member.id) === state) {
       this.#turns.delete(member.id);
@@ -530,8 +647,8 @@ export class LiveProgressTracker {
 
   /**
    * 群聊 ↔ 单聊原地切换房间时，安全迁移进行中的实况卡片：
-   *  - 清理旧节流定时器并等待在途编辑落地，避免旧房间句柄竞态；
-   *  - 若旧房间仍保留（主群或子区），将旧卡片定格并去掉快捷按钮；
+   *  - 清理旧节流/心跳定时器并等待在途编辑落地，避免旧房间句柄竞态；
+   *  - 若为 reply 模式临时精简卡则直接删除旧卡；否则若旧房间仍保留，将旧卡片定格并去掉快捷按钮；
    *  - 重置卡片消息句柄，并在新房间立即续播当前进展与待发队列。
    */
   async migrateRoom(
@@ -545,21 +662,27 @@ export class LiveProgressTracker {
     },
   ): Promise<void> {
     this.#clearThrottleTimer(oldMember.id);
+    this.#clearHeartbeatTimer(oldMember.id);
     const inflight = this.#flushChain.get(oldMember.id);
     if (inflight) {
       await inflight.catch(() => {});
     }
+    this.#clearHeartbeatTimer(oldMember.id);
 
     const state = this.#turns.get(oldMember.id);
     if (!state) return;
 
-    if (state.cardMessageId && opts?.freezeOldCard && io.editAs) {
-      const frozen = renderLiveCard(state, oldMember.roleColor || 0x58a6ff);
-      frozen.quickActions = 'clear';
-      if (opts.oldCardNote) {
-        frozen.footer = opts.oldCardNote;
+    if (state.cardMessageId) {
+      if (state.compact && !state.viaReaction && io.deleteAs) {
+        await io.deleteAs(oldMember, state.cardMessageId).catch(() => {});
+      } else if (opts?.freezeOldCard && io.editAs) {
+        const frozen = renderLiveCard(state, oldMember.roleColor || 0x58a6ff);
+        frozen.quickActions = 'clear';
+        if (opts.oldCardNote) {
+          frozen.footer = opts.oldCardNote;
+        }
+        await io.editAs(oldMember, state.cardMessageId, frozen).catch(() => {});
       }
-      await io.editAs(oldMember, state.cardMessageId, frozen).catch(() => {});
     }
 
     if (opts?.clearDeadChannelLink && state.prompt?.channelId === opts.clearDeadChannelLink) {
@@ -577,6 +700,7 @@ export class LiveProgressTracker {
 
   clear(memberId: string): void {
     this.#clearThrottleTimer(memberId);
+    this.#clearHeartbeatTimer(memberId);
     this.#turns.delete(memberId);
   }
 
@@ -585,5 +709,9 @@ export class LiveProgressTracker {
       clearTimeout(timer);
     }
     this.#throttleTimers.clear();
+    for (const timer of this.#heartbeatTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.#heartbeatTimers.clear();
   }
 }

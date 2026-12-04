@@ -21,6 +21,7 @@ class MockTransport implements ChatTransport {
   dismissed: { member: Member; reason: string }[] = [];
   posted: { member: Member; msg: OutboundMessage; messageId: string }[] = [];
   edited: { member: Member; messageId: string; msg: OutboundMessage }[] = [];
+  deleted: { member: Member; messageId: string }[] = [];
   reactions: { channelId: string; messageId: string; emoji: string }[] = [];
   unreactions: { channelId: string; messageId: string; emoji: string }[] = [];
   notices: { channelId: string; messageId: string; text: string }[] = [];
@@ -54,6 +55,11 @@ class MockTransport implements ChatTransport {
 
   async editAs(member: Member, messageId: string, msg: OutboundMessage) {
     this.edited.push({ member, messageId, msg });
+    return true;
+  }
+
+  async deleteAs(member: Member, messageId: string) {
+    this.deleted.push({ member, messageId });
     return true;
   }
 
@@ -201,7 +207,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       await hub.watcher.anchorNow(m);
       assert.equal(transport.posted.length, 0); // 旧历史不回放
 
-      // 3. 老大从 Discord 发话 → 注入 tmux 并记住回声
+      // 3. 老大从 Discord 发话 → 注入 tmux 并记住回声，reply 模式立即弹出精简「已收到，思考中…」动效状态卡
       await hub.handleInboundMessage({
         userId: 'boss_1',
         channelId: 'ch_warroom',
@@ -213,6 +219,12 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       assert.equal(injected.length, 1);
       assert.equal(injected[0]?.text, '跑一下单测');
       assert.equal(transport.reactions[0]?.emoji, '📨');
+      assert.equal(transport.posted.length, 1);
+      const compactCard = transport.posted[0]!;
+      assert.equal(compactCard.msg.style, 'tool');
+      assert.equal(compactCard.msg.quickActions, 'live_controls');
+      assert.match(compactCard.msg.title ?? '', /已收到，思考中/);
+      assert.match(compactCard.msg.footer ?? '', /仅答复模式/);
 
       // 4. agy 把老大刚才那句话 + 工具调用 + 最终答复写进 transcript.jsonl
       appendFileSync(
@@ -240,10 +252,14 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       );
       await hub.watcher.tick();
 
-      // reply 模式下：回声被去重、tool_calls 被跳过，只推送最终答复，且带上老大发出的原消息引用！
-      assert.equal(transport.posted.length, 1);
-      assert.equal(transport.posted[0]?.msg.text, '老大，单测全部通过了！');
-      assert.deepEqual(transport.posted[0]?.msg.replyTo, {
+      // reply 模式下：最终答复落地前自动删除临时精简状态卡，再发干干净净的最终答复！
+      assert.ok(
+        transport.deleted.some((d) => d.messageId === compactCard.messageId),
+        'reply 模式精简状态卡应在最终答复前自动删除',
+      );
+      assert.equal(transport.posted.length, 2);
+      assert.equal(transport.posted[1]?.msg.text, '老大，单测全部通过了！');
+      assert.deepEqual(transport.posted[1]?.msg.replyTo, {
         text: '跑一下单测',
         source: 'discord',
         channelId: 'ch_warroom',
@@ -255,7 +271,7 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         ['📨', '👀', '✅'],
       );
 
-      // 4b. 点 👀 弹出单张实时进展卡片原地滚动刷新（含中途点 👀 补全已走步骤 + 取消 👀 停更 + 完成定格）
+      // 4b. reply 模式先发精简状态卡 → 中途点 👀 原地展开同一张卡为完整实时进展（补全已走步骤）→ 取消 👀 停更 → 完成定格
       const beforeWatchPost = transport.posted.length;
       const beforeWatchEdit = transport.edited.length;
       await hub.handleInboundMessage({
@@ -266,7 +282,14 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         text: '<@&role_99> 帮我排查构建',
         attachments: [],
       });
-      // 先写盘一步思考 + 工具调用（此时老大还没点 👀，默认 reply 不发任何卡片，但内存已静默缓冲）
+      assert.equal(transport.posted.length, beforeWatchPost + 1);
+      const liveCard = transport.posted[beforeWatchPost]!;
+      assert.equal(liveCard.msg.style, 'tool');
+      assert.equal(liveCard.msg.accentColor, m.roleColor);
+      assert.equal(liveCard.msg.quickActions, 'live_controls');
+      assert.match(liveCard.msg.title ?? '', /已收到，思考中/);
+
+      // 先写盘一步思考 + 工具调用（此时老大还没点 👀，精简卡原地更新为「执行工具中」，但不泄露完整思考/工具详情）
       appendFileSync(
         transcript,
         JSON.stringify({
@@ -279,9 +302,13 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         }) + '\n',
       );
       await hub.watcher.tick();
-      assert.equal(transport.posted.length, beforeWatchPost);
+      assert.equal(transport.posted.length, beforeWatchPost + 1);
+      const compactToolEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(compactToolEdit.messageId, liveCard.messageId);
+      assert.match(compactToolEdit.msg.title ?? '', /执行工具中/);
+      assert.doesNotMatch(compactToolEdit.msg.text ?? '', /Inspecting package\.json/);
 
-      // 老大中途点 👀 → 立刻发出唯一一张实况卡片，并包含前面已经缓冲好的思考与正在执行的 read_file！
+      // 老大中途点 👀 → 原地把同一张卡展开为完整实况卡片，并补全前面缓冲好的思考与正在执行的 read_file！
       await hub.handleReaction({
         userId: 'boss_1',
         channelId: 'ch_warroom',
@@ -290,19 +317,20 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
         added: true,
       });
       assert.equal(transport.posted.length, beforeWatchPost + 1);
-      const liveCard = transport.posted[beforeWatchPost]!;
-      assert.equal(liveCard.msg.style, 'tool');
-      assert.equal(liveCard.msg.accentColor, m.roleColor);
-      assert.equal(liveCard.msg.quickActions, 'live_controls');
-      assert.deepEqual(liveCard.msg.replyTo, {
+      const expandedEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(expandedEdit.messageId, liveCard.messageId);
+      assert.equal(expandedEdit.msg.style, 'tool');
+      assert.equal(expandedEdit.msg.accentColor, m.roleColor);
+      assert.equal(expandedEdit.msg.quickActions, 'live_controls');
+      assert.deepEqual(expandedEdit.msg.replyTo, {
         text: '帮我排查构建',
         source: 'discord',
         channelId: 'ch_warroom',
         messageId: 'boss_watch_1',
       });
-      assert.match(liveCard.msg.title ?? '', /执行工具中/);
-      assert.match(liveCard.msg.text ?? '', /Inspecting package\.json/);
-      assert.match(liveCard.msg.text ?? '', /⏳ `read_file/);
+      assert.match(expandedEdit.msg.title ?? '', /实时进展 · 执行工具中/);
+      assert.match(expandedEdit.msg.text ?? '', /Inspecting package\.json/);
+      assert.match(expandedEdit.msg.text ?? '', /⏳ `read_file/);
 
       // 正在执行中尝试切思考强度 → 命中运行中防误触保护，不注入命令
       const busySwitch = await hub.switchMemberEffort('%99', 'medium');

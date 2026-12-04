@@ -432,6 +432,23 @@ export async function editViaWebhook(
   }
 }
 
+export async function deleteViaWebhook(
+  webhook: Webhook,
+  member: Member,
+  messageId: string,
+): Promise<boolean> {
+  const threadId = resolveWebhookThreadId(member);
+  try {
+    await webhook.deleteMessage(messageId, threadId);
+    return true;
+  } catch (err) {
+    const msg = String(err);
+    if (/Unknown Message|10008/i.test(msg)) return true;
+    log.warn('删除临时 Webhook 卡片失败（忽略）', { alias: member.alias, messageId, err: msg });
+    return false;
+  }
+}
+
 export async function clearWebhookMessageComponents(
   webhook: Webhook,
   member: Member,

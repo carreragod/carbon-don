@@ -1230,10 +1230,19 @@ export class CarbonDonHub {
         if (turn) {
           if (mode === 'verbose') {
             turn.active = true;
+            turn.compact = false;
             turn.dirty = true;
             await this.liveProgress.flush(updated, this.#liveIo(), { force: true });
+          } else if (mode === 'reply') {
+            if (!turn.viaReaction) {
+              turn.active = true;
+              turn.compact = true;
+              turn.dirty = true;
+              await this.liveProgress.flush(updated, this.#liveIo(), { force: true });
+            }
           } else if (!turn.viaReaction) {
             turn.active = false;
+            turn.compact = false;
           }
         }
         if (updated.nodeId) {
@@ -1293,11 +1302,13 @@ export class CarbonDonHub {
             if (r.ok) {
               if (!wasBusy) {
                 this.#setCurrentPrompt(m.id, promptRef);
+                const lm = this.#liveModeFor(m);
                 this.liveProgress.beginTurn(m.id, {
-                  active: m.notifyMode === 'verbose',
+                  active: lm.active,
+                  compact: lm.compact,
                   prompt: promptRef,
                 });
-                if (m.notifyMode === 'verbose') {
+                if (lm.active) {
                   await this.liveProgress.flush(m, this.#liveIo());
                 }
               }
@@ -3319,13 +3330,15 @@ export class CarbonDonHub {
                 );
                 this.#pendingQueue.set(target.id, [entry, ...remainingDeferred]);
                 this.#setCurrentPrompt(target.id, promptRef);
+                const lm = this.#liveModeFor(target);
                 this.liveProgress.beginTurn(target.id, {
-                  active: target.notifyMode === 'verbose',
+                  active: lm.active,
+                  compact: lm.compact,
                   prompt: promptRef,
                   queuedItems: this.#getDeferredPreviews(target.id),
                   queuePaused: false,
                 });
-                if (target.notifyMode === 'verbose') {
+                if (lm.active) {
                   await this.liveProgress.flush(target, this.#liveIo());
                 }
               }
@@ -3434,15 +3447,16 @@ export class CarbonDonHub {
           if (matched && matched.stage !== 'seen') {
             await this.#promotePendingToSeen(matched);
             this.#setCurrentPrompt(member.id, matched.prompt);
-            const activeWatch = member.notifyMode === 'verbose' || matched.watching;
+            const lm = this.#liveModeFor(member, matched.watching);
             if (!this.liveProgress.get(member.id)) {
               this.liveProgress.beginTurn(member.id, {
-                active: activeWatch,
+                active: lm.active,
+                compact: lm.compact,
                 viaReaction: matched.watching,
                 prompt: matched.prompt,
               });
             } else {
-              this.liveProgress.markThinking(member.id, activeWatch, matched.prompt);
+              this.liveProgress.markThinking(member.id, lm.active, matched.prompt, lm.compact);
               if (matched.watching) {
                 this.liveProgress.setWatching(member.id, true);
               }
@@ -3455,8 +3469,8 @@ export class CarbonDonHub {
             const promptRef =
               existing ?? ({ text: entry.text, source: 'discord' } satisfies OutboundReplyRef);
             this.#setCurrentPrompt(member.id, promptRef);
-            const defaultActive = member.notifyMode === 'verbose' || this.#isLiveWatching(member.id);
-            this.liveProgress.markThinking(member.id, defaultActive, promptRef);
+            const lm = this.#liveModeFor(member, this.#isLiveWatching(member.id));
+            this.liveProgress.markThinking(member.id, lm.active, promptRef, lm.compact);
           }
           liveTouched = true;
           continue;
@@ -3468,8 +3482,10 @@ export class CarbonDonHub {
         if (existingTurn && existingTurn.items.length === 0 && !existingTurn.prompt) {
           this.liveProgress.setPrompt(member.id, termPrompt);
         } else {
+          const lm = this.#liveModeFor(member);
           this.liveProgress.beginTurn(member.id, {
-            active: member.notifyMode === 'verbose',
+            active: lm.active,
+            compact: lm.compact,
             prompt: termPrompt,
           });
         }
@@ -3495,9 +3511,9 @@ export class CarbonDonHub {
           // 同一批次里如果紧跟着 tool_result，说明终端已经把刚出现的提问答完了
           pendingQuestionEntry = null;
         }
-        const defaultActive = member.notifyMode === 'verbose' || this.#isLiveWatching(member.id);
+        const lm = this.#liveModeFor(member, this.#isLiveWatching(member.id));
         const promptRef = await this.#ensurePrompt(member);
-        this.liveProgress.recordEntries(member.id, [entry], defaultActive, promptRef);
+        this.liveProgress.recordEntries(member.id, [entry], lm.active, promptRef, lm.compact);
         liveTouched = true;
         continue;
       }
@@ -3597,11 +3613,24 @@ export class CarbonDonHub {
     return `[📎 附件：${names}${attachments.length > 3 ? ' 等' : ''}]`;
   }
 
+  #liveModeFor(member: Member, viaReaction = false): { active: boolean; compact: boolean } {
+    if (viaReaction || member.notifyMode === 'verbose') {
+      return { active: true, compact: false };
+    }
+    if (member.notifyMode === 'reply') {
+      return { active: true, compact: true };
+    }
+    return { active: false, compact: false };
+  }
+
   #liveIo() {
     return {
       postAs: (m: Member, msg: OutboundMessage) => this.#transport.postAs(m, msg),
       editAs: this.#transport.editAs
         ? (m: Member, id: string, msg: OutboundMessage) => this.#transport.editAs!(m, id, msg)
+        : undefined,
+      deleteAs: this.#transport.deleteAs
+        ? (m: Member, id: string) => this.#transport.deleteAs!(m, id)
         : undefined,
       recordMessages: (memberId: string, ids: string[]) =>
         this.registry.recordMessages(memberId, ids),
@@ -3796,14 +3825,16 @@ export class CarbonDonHub {
 
         if (!wasBusy) {
           this.#setCurrentPrompt(member.id, entry.prompt);
+          const lm = this.#liveModeFor(member, entry.watching);
           this.liveProgress.beginTurn(member.id, {
-            active: member.notifyMode === 'verbose' || entry.watching,
+            active: lm.active,
+            compact: lm.compact,
             viaReaction: entry.watching,
             prompt: entry.prompt,
             queuedItems: this.#getDeferredPreviews(member.id),
             queuePaused: false,
           });
-          if (member.notifyMode === 'verbose' || entry.watching) {
+          if (lm.active) {
             await this.liveProgress.flush(member, this.#liveIo(), { force: true });
           }
         } else {
@@ -3915,15 +3946,16 @@ export class CarbonDonHub {
 
       this.#setCurrentPrompt(member.id, entry.prompt);
       const remaining = this.#getDeferredPreviews(member.id);
-      const activeWatch = member.notifyMode === 'verbose' || entry.watching;
+      const lm = this.#liveModeFor(member, entry.watching);
       this.liveProgress.beginTurn(member.id, {
-        active: activeWatch,
+        active: lm.active,
+        compact: lm.compact,
         viaReaction: entry.watching,
         prompt: entry.prompt,
         queuedItems: remaining,
         queuePaused: false,
       });
-      if (activeWatch) {
+      if (lm.active) {
         await this.liveProgress.flush(member, this.#liveIo(), { force: true });
       }
       this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
@@ -3953,8 +3985,10 @@ export class CarbonDonHub {
     } else if (head?.stage === 'queued' && !this.liveProgress.isRunning(member.id)) {
       await this.#promotePendingToSeen(head);
       this.#setCurrentPrompt(member.id, head.prompt);
+      const lm = this.#liveModeFor(member, head.watching);
       this.liveProgress.beginTurn(member.id, {
-        active: member.notifyMode === 'verbose' || head.watching,
+        active: lm.active,
+        compact: lm.compact,
         viaReaction: head.watching,
         prompt: head.prompt,
       });
@@ -3965,10 +3999,12 @@ export class CarbonDonHub {
     // 不在这里盲清 #currentPrompt：若只是子代理/后台任务唤醒，后续仍需沿用原问题引用；
     // 若确为本地终端新提问，下面 watcher.kick() 会在几毫秒内读到新的 USER_INPUT 并覆盖。
     if (!promotedQueued) {
+      const lm = this.#liveModeFor(member, this.#isLiveWatching(member.id));
       this.liveProgress.markThinking(
         member.id,
-        member.notifyMode === 'verbose' || this.#isLiveWatching(member.id),
+        lm.active,
         hasActiveTurn ? this.#currentPrompt.get(member.id) : undefined,
+        lm.compact,
       );
     }
     if (hasActiveTurn || promotedQueued) {
@@ -4547,13 +4583,15 @@ export class CarbonDonHub {
             );
             this.#pendingQueue.set(target.id, [entry, ...remainingDeferred]);
             this.#setCurrentPrompt(target.id, promptRef);
+            const lm = this.#liveModeFor(target);
             this.liveProgress.beginTurn(target.id, {
-              active: target.notifyMode === 'verbose',
+              active: lm.active,
+              compact: lm.compact,
               prompt: promptRef,
               queuedItems: this.#getDeferredPreviews(target.id),
               queuePaused: false,
             });
-            if (target.notifyMode === 'verbose') {
+            if (lm.active) {
               await this.liveProgress.flush(target, this.#liveIo());
             }
           }
@@ -4753,13 +4791,15 @@ export class CarbonDonHub {
             );
             this.#pendingQueue.set(target.id, [entry, ...remainingDeferred]);
             this.#setCurrentPrompt(target.id, promptRef);
+            const lm = this.#liveModeFor(target);
             this.liveProgress.beginTurn(target.id, {
-              active: target.notifyMode === 'verbose',
+              active: lm.active,
+              compact: lm.compact,
               prompt: promptRef,
               queuedItems: this.#getDeferredPreviews(target.id),
               queuePaused: false,
             });
-            if (target.notifyMode === 'verbose') {
+            if (lm.active) {
               await this.liveProgress.flush(target, this.#liveIo());
             }
           }

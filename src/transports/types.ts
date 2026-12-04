@@ -587,6 +587,8 @@ export interface ChatTransport {
   postAs(member: Member, msg: OutboundMessage): Promise<string[]>;
   /** 可选：原地编辑小弟发出的某条消息卡片（用于单张实时进展卡片滚动刷新） */
   editAs?(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean>;
+  /** 可选：删除小弟发出的某条临时卡片消息（用于 reply 模式「处理中…」卡片在回复落地前自动清理） */
+  deleteAs?(member: Member, messageId: string): Promise<boolean>;
   react(targetChannelOrThreadId: string, messageId: string, emoji: string): Promise<void>;
   unreact?(targetChannelOrThreadId: string, messageId: string, emoji: string): Promise<void>;
   replyNotice(targetChannelOrThreadId: string, messageId: string, text: string): Promise<void>;

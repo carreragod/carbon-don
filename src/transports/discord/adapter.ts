@@ -152,6 +152,7 @@ import {
 } from './threads.ts';
 import {
   clearWebhookMessageComponents,
+  deleteViaWebhook,
   editViaWebhook,
   ensureAppWebhook,
   sendViaWebhook,
@@ -1011,6 +1012,11 @@ export class DiscordTransport implements ChatTransport {
     const webhook = await this.#resolveWebhook(member);
     const guildId = member.scope === 'collab' ? (this.#collabGuild?.id ?? this.#opts.guildId) : this.#opts.guildId;
     return editViaWebhook(webhook, member, messageId, msg, this.#providerIcons, guildId);
+  }
+
+  async deleteAs(member: Member, messageId: string): Promise<boolean> {
+    const webhook = await this.#resolveWebhook(member);
+    return deleteViaWebhook(webhook, member, messageId);
   }
 
   async react(targetChannelOrThreadId: string, messageId: string, emoji: string): Promise<void> {
