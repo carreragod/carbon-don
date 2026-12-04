@@ -35,7 +35,11 @@ import {
   formatSoloChannelTopic,
   formatSoloThreadName,
 } from '../src/transports/discord/threads.ts';
-import { formatReplyQuoteBanner, resolveOutboundComponents } from '../src/transports/discord/webhook.ts';
+import {
+  formatReplyQuoteBanner,
+  resolveOutboundComponents,
+  resolveWebhookIdentity,
+} from '../src/transports/discord/webhook.ts';
 
 describe('Discord Format', () => {
   it('sanitizes forbidden webhook username substrings and file:// markdown links', () => {
@@ -986,6 +990,23 @@ describe('Discord Format', () => {
     });
     assert.ok(soloLive?.length === 1);
     assert.ok(!JSON.stringify(soloLive[0]!.toJSON()).includes('cd:scope:s:'));
+
+    // user_echo 应使用老大的真实 Discord 头像与「⌨️ 昵称（终端）」身份，避免冒用小弟头像并与小弟回复粘连
+    const echoWithOwner = resolveWebhookIdentity(
+      soloMember,
+      { style: 'user_echo', text: '终端输入' },
+      { name: '老大', avatarUrl: 'https://cdn.discordapp.com/avatars/1/boss.png' },
+    );
+    assert.equal(echoWithOwner.avatarURL, 'https://cdn.discordapp.com/avatars/1/boss.png');
+    assert.ok(echoWithOwner.username.includes('老大（终端）'));
+    assert.notEqual(
+      echoWithOwner.username,
+      resolveWebhookIdentity(soloMember, { style: 'reply', text: '答复' }).username,
+    );
+
+    const echoFallback = resolveWebhookIdentity(soloMember, { style: 'user_echo', text: '终端输入' });
+    assert.equal(echoFallback.avatarURL, undefined);
+    assert.ok(echoFallback.username.includes('我（终端）'));
   });
 
   it('parses agy & Claude statusline quota/context and renders compact & /keys detail lines', () => {

@@ -108,13 +108,13 @@ export function renderLiveCard(
     let statusLine: string;
     if (state.phase === 'running_tool') {
       title = `⚙️ 执行工具中${dots}`;
-      statusLine = `\`${frame}\` ⚙️ 正在调用工具（已推进 ${state.totalSteps} 步）…`;
+      statusLine = `\`${frame}\` 正在调用工具 · 已推进 ${state.totalSteps} 步`;
     } else if (state.totalSteps > 0) {
       title = `🧠 思考处理中${dots}`;
-      statusLine = `\`${frame}\` 🧠 正在思考处理中（已推进 ${state.totalSteps} 步）…`;
+      statusLine = `\`${frame}\` 正在思考处理 · 已推进 ${state.totalSteps} 步`;
     } else {
       title = `✨ 已收到，思考中${dots}`;
-      statusLine = `\`${frame}\` 🧠 已收到指令，正在思考中…`;
+      statusLine = `\`${frame}\` 已收到指令，正在思考中…`;
     }
     const body = queueBlock ? `${statusLine}${queueBlock}` : statusLine;
     return {
@@ -122,7 +122,7 @@ export function renderLiveCard(
       title,
       accentColor: memberColor,
       text: body,
-      footer: `⏳ 仅答复模式 · 已用 ${elapsed} · 点下方「👀 看过程」展开完整步骤`,
+      footer: `仅答复模式 · ${elapsed} · 点「👀 看过程」`,
       replyTo: state.prompt,
       quickActions: 'live_controls',
       queuedCount,

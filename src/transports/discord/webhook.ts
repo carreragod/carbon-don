@@ -34,6 +34,29 @@ import {
 const log = logger('discord:webhook');
 const WEBHOOK_NAME = 'SiliCo Relay';
 
+export type WebhookOwnerProfile = {
+  name: string;
+  avatarUrl?: string;
+};
+
+export function resolveWebhookIdentity(
+  member: Member,
+  msg: OutboundMessage,
+  owner?: WebhookOwnerProfile,
+): { username: string; avatarURL?: string } {
+  if ((msg.style ?? 'reply') === 'user_echo') {
+    const label = owner?.name?.trim() ? `${owner.name.trim()}（终端）` : '我（终端）';
+    return {
+      username: formatWebhookUsername('⌨️', label),
+      avatarURL: owner?.avatarUrl,
+    };
+  }
+  return {
+    username: formatWebhookUsername(member.emoji, member.alias),
+    avatarURL: member.avatarUrl,
+  };
+}
+
 function resolveEmbedColor(member: Member, msg: OutboundMessage): number {
   if (msg.accentColor !== undefined) return msg.accentColor;
   const style: OutboundStyle = msg.style ?? 'reply';
@@ -95,13 +118,14 @@ function buildStyledEmbed(
   const style: OutboundStyle = msg.style ?? 'reply';
   const embed = new EmbedBuilder().setColor(resolveEmbedColor(member, msg));
 
+  const hasAuthorIcon = Boolean(
+    (msg.title || style === 'tool') && style !== 'user_echo' && opts.providerIconUrl,
+  );
   if (msg.title) {
     embed.setAuthor({
       name: msg.title,
       ...(style !== 'user_echo' && opts.providerIconUrl ? { iconURL: opts.providerIconUrl } : {}),
     });
-  } else if (style === 'user_echo') {
-    embed.setAuthor({ name: '👤 我（终端输入）' });
   } else if (style === 'tool') {
     embed.setAuthor({
       name: '🛠️ 工具调用',
@@ -122,10 +146,13 @@ function buildStyledEmbed(
     embed.setImage(`attachment://${opts.inlineImageName}`);
   }
 
+  const footerIcon = !hasAuthorIcon && style !== 'user_echo' && opts.providerIconUrl
+    ? { iconURL: opts.providerIconUrl }
+    : {};
   if (msg.footer && opts.isLast) {
     embed.setFooter({
       text: opts.pageTag ? `${msg.footer} · ${opts.pageTag}` : msg.footer,
-      ...(style !== 'user_echo' && opts.providerIconUrl ? { iconURL: opts.providerIconUrl } : {}),
+      ...footerIcon,
     });
   } else if (opts.isLast && style !== 'tool') {
     const usageStr = style !== 'user_echo' ? formatUsageCompact(msg.usage) : '';
@@ -137,7 +164,7 @@ function buildStyledEmbed(
           : `${member.alias} (${member.displayName}) · ${member.paneDisplay}`;
     embed.setFooter({
       text: opts.pageTag ? `${baseFooter} · ${opts.pageTag}` : baseFooter,
-      ...(style !== 'user_echo' && opts.providerIconUrl ? { iconURL: opts.providerIconUrl } : {}),
+      ...footerIcon,
     });
   } else if (opts.pageTag) {
     embed.setFooter({ text: opts.pageTag });
@@ -203,15 +230,16 @@ export async function sendViaWebhook(
   components?: ActionRowBuilder<ButtonBuilder>[],
   providerIcons?: ProviderIconMap,
   guildId?: string,
+  ownerProfile?: WebhookOwnerProfile,
 ): Promise<string[]> {
-  const username = formatWebhookUsername(member.emoji, member.alias);
+  const { username, avatarURL } = resolveWebhookIdentity(member, msg, ownerProfile);
   const threadId = resolveWebhookThreadId(member);
 
   if (msg.questionPrompt) {
     const view = buildQuestionPromptView(member, msg.questionPrompt, providerIcons);
     const sent = await webhook.send({
       username,
-      avatarURL: member.avatarUrl,
+      avatarURL,
       threadId,
       embeds: view.embeds,
       ...(view.components.length ? { components: view.components, withComponents: true } : {}),
@@ -270,7 +298,7 @@ export async function sendViaWebhook(
         });
         const sent = await webhook.send({
           username,
-          avatarURL: member.avatarUrl,
+          avatarURL,
           threadId,
           ...(i === 0 ? mentionPayload : {}),
           embeds: [embed],
@@ -293,7 +321,7 @@ export async function sendViaWebhook(
     });
     const sent = await webhook.send({
       username,
-      avatarURL: member.avatarUrl,
+      avatarURL,
       threadId,
       ...mentionPayload,
       embeds: [embed],
@@ -319,7 +347,7 @@ export async function sendViaWebhook(
     });
     const sent = await webhook.send({
       username,
-      avatarURL: member.avatarUrl,
+      avatarURL,
       threadId,
       ...mentionPayload,
       embeds: [embed],
@@ -343,7 +371,7 @@ export async function sendViaWebhook(
     });
     const sent = await webhook.send({
       username,
-      avatarURL: member.avatarUrl,
+      avatarURL,
       threadId,
       ...(i === 0 ? mentionPayload : {}),
       embeds: [embed],

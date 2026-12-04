@@ -157,6 +157,7 @@ import {
   editViaWebhook,
   ensureAppWebhook,
   sendViaWebhook,
+  type WebhookOwnerProfile,
 } from './webhook.ts';
 
 const log = logger('discord');
@@ -212,6 +213,9 @@ export class DiscordTransport implements ChatTransport {
   #collabWebhooksFetchedAt = 0;
   /** 单聊独立文字频道的专属 Application Webhook 缓存（channelId → Webhook） */
   #soloWebhooks = new Map<string, Webhook>();
+  /** 老大（首位 allowedUser）的 Discord 昵称与头像缓存，用于 user_echo（终端同步）消息展示真实头像 */
+  #ownerProfile?: WebhookOwnerProfile;
+  #ownerProfileFetchedAt = 0;
   #handlers?: TransportHandlers;
   #allowedUsers: Set<string>;
   /** 记住每个用户最近一次 /collab trust 面板，重敲时自动清理旧面板 */
@@ -1003,10 +1007,44 @@ export class DiscordTransport implements ChatTransport {
     return { roleDeleted };
   }
 
+  async #resolveOwnerProfile(): Promise<WebhookOwnerProfile | undefined> {
+    const ownerId = this.#opts.allowedUsers[0];
+    if (!ownerId) return undefined;
+    const now = Date.now();
+    if (this.#ownerProfile && now - this.#ownerProfileFetchedAt < 600_000) {
+      return this.#ownerProfile;
+    }
+    try {
+      if (this.#guild) {
+        const gm = await this.#guild.members.fetch(ownerId);
+        this.#ownerProfile = {
+          name: gm.displayName,
+          avatarUrl: gm.displayAvatarURL({ extension: 'png', size: 256 }),
+        };
+        this.#ownerProfileFetchedAt = now;
+        return this.#ownerProfile;
+      }
+    } catch {
+      /* 降级到 client.users.fetch */
+    }
+    try {
+      const u = await this.#client.users.fetch(ownerId);
+      this.#ownerProfile = {
+        name: u.displayName || u.username,
+        avatarUrl: u.displayAvatarURL({ extension: 'png', size: 256 }),
+      };
+      this.#ownerProfileFetchedAt = now;
+      return this.#ownerProfile;
+    } catch {
+      return this.#ownerProfile;
+    }
+  }
+
   async postAs(member: Member, msg: OutboundMessage): Promise<string[]> {
     const webhook = await this.#resolveWebhook(member);
     const guildId = member.scope === 'collab' ? (this.#collabGuild?.id ?? this.#opts.guildId) : this.#opts.guildId;
-    return sendViaWebhook(webhook, member, msg, undefined, this.#providerIcons, guildId);
+    const ownerProfile = msg.style === 'user_echo' ? await this.#resolveOwnerProfile() : undefined;
+    return sendViaWebhook(webhook, member, msg, undefined, this.#providerIcons, guildId, ownerProfile);
   }
 
   async editAs(member: Member, messageId: string, msg: OutboundMessage): Promise<boolean> {
