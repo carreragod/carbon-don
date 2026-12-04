@@ -104,6 +104,10 @@ describe('Autostart Service Management (systemd --user & launchd)', () => {
       assert.match(unit, /# silico managed service/);
       assert.match(unit, /ExecStart=\/usr\/local\/bin\/node .*dist\/cli\.js daemon/);
       assert.match(unit, /Environment=SILICO_CLAUDE_DIRS=/);
+      assert.match(unit, /OOMScoreAdjust=0/);
+      assert.match(unit, /OOMPolicy=continue/);
+      assert.match(unit, /ManagedOOMMemoryPressure=none/);
+      assert.match(unit, /Restart=always/);
 
       const st = statusService({ role: 'hub', env, platform: 'linux', rootDir: fakeRoot, exec });
       assert.equal(st.enabled, true);

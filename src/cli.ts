@@ -143,12 +143,14 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'daemon') {
+    process.title = 'silico-hub';
     const { runDaemon } = await import('./main.ts');
     await runDaemon();
     return;
   }
 
   if (cmd === 'node') {
+    process.title = 'silico-node';
     const { runNodeDaemon } = await import('./cluster/node-runner.ts');
     await runNodeDaemon();
     return;
