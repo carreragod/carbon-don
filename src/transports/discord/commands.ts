@@ -91,6 +91,7 @@ export const KEYS_CMD_MODAL_PREFIX = 'cd:keys:cmdm:';
 export const KEYS_SCREEN_PREFIX = 'cd:keys:scr:';
 export const CTRL_OPEN_PREFIX = 'cd:ctrl:open:';
 export const CTRL_MODE_PREFIX = 'cd:ctrl:mode:';
+export const CTRL_MODE_SELECT_PREFIX = 'cd:ctrl:msel:';
 export const LIVE_ESC_PREFIX = 'cd:live:esc:';
 export const LIVE_KEYS_PREFIX = 'cd:live:keys:';
 export const LIVE_WATCH_PREFIX = 'cd:live:watch:';
@@ -2266,7 +2267,7 @@ export function buildMemberReplyRow(memberId: string): ActionRowBuilder<ButtonBu
 
 /**
  * 渲染小弟的「⚙️ 控制」合集面板（Ephemeral Components V2）：
- * 收纳房间切换（单聊/事务所/议事厅）、推送级别（过程/答复/静音）、遥控与退场操作。
+ * 收纳房间切换（单聊/事务所/议事厅）、回复模式切换下拉列表与退场操作。
  */
 export function buildMemberControlPanel(
   member: Member,
@@ -2285,7 +2286,7 @@ export function buildMemberControlPanel(
 
   const headerLines = [
     `### ⚙️ 控制 · ${icon} **${member.alias}** \`${coord}\``,
-    `-# ${formatScopeLabel(member.scope)} · 推送：**${MODE_LABELS[member.notifyMode]}**`,
+    `-# ${formatScopeLabel(member.scope)} · 回复模式：**${MODE_LABELS[member.notifyMode]}**`,
   ];
   if (opts.statusNote) {
     headerLines.push(`-# ${opts.statusNote}`);
@@ -2344,27 +2345,32 @@ export function buildMemberControlPanel(
   }
   container.addActionRowComponents(scopeRow);
 
-  // Row 2: 推送级别一键切换
+  // Row 2: 回复模式切换下拉列表
   container.addActionRowComponents(
     new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`${CTRL_MODE_PREFIX}${member.id}:verbose`)
-        .setLabel('过程')
-        .setEmoji('🔍')
-        .setStyle(member.notifyMode === 'verbose' ? ButtonStyle.Primary : ButtonStyle.Secondary)
-        .setDisabled(member.notifyMode === 'verbose'),
-      new ButtonBuilder()
-        .setCustomId(`${CTRL_MODE_PREFIX}${member.id}:reply`)
-        .setLabel('答复')
-        .setEmoji('💬')
-        .setStyle(member.notifyMode === 'reply' ? ButtonStyle.Primary : ButtonStyle.Secondary)
-        .setDisabled(member.notifyMode === 'reply'),
-      new ButtonBuilder()
-        .setCustomId(`${CTRL_MODE_PREFIX}${member.id}:quiet`)
-        .setLabel('静音')
-        .setEmoji('🔇')
-        .setStyle(member.notifyMode === 'quiet' ? ButtonStyle.Primary : ButtonStyle.Secondary)
-        .setDisabled(member.notifyMode === 'quiet'),
+      new StringSelectMenuBuilder()
+        .setCustomId(`${CTRL_MODE_SELECT_PREFIX}${member.id}`)
+        .setPlaceholder(`🎛️ 回复模式切换（当前：${MODE_LABELS[member.notifyMode]}）`.slice(0, 150))
+        .addOptions(
+          {
+            label: '🔍 过程 (verbose)',
+            description: '实时单卡刷新思考与工具调用 + 最终答复',
+            value: 'verbose',
+            default: member.notifyMode === 'verbose',
+          },
+          {
+            label: '💬 答复 (reply)',
+            description: '精简处理中卡片 + 仅推最终答复，可点 👀 看过程',
+            value: 'reply',
+            default: member.notifyMode === 'reply',
+          },
+          {
+            label: '🔇 静音 (quiet)',
+            description: '仅报错或主动 say，在 Discord 提问自动切为答复',
+            value: 'quiet',
+            default: member.notifyMode === 'quiet',
+          },
+        ),
     ),
   );
 

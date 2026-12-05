@@ -1421,9 +1421,11 @@ describe('Discord Format', () => {
     const ctrlSoloStr = JSON.stringify(ctrlSoloJson);
     assert.ok(ctrlSoloStr.includes('cd:scope:g:m_ctrl'));
     assert.ok(ctrlSoloStr.includes('cd:scope:c:m_ctrl'));
-    assert.ok(ctrlSoloStr.includes('cd:ctrl:mode:m_ctrl:verbose'));
-    assert.ok(ctrlSoloStr.includes('cd:ctrl:mode:m_ctrl:reply'));
-    assert.ok(ctrlSoloStr.includes('cd:ctrl:mode:m_ctrl:quiet'));
+    assert.ok(ctrlSoloStr.includes('cd:ctrl:msel:m_ctrl'));
+    assert.ok(ctrlSoloStr.includes('回复模式切换'));
+    assert.ok(ctrlSoloStr.includes('"value":"verbose"'));
+    assert.ok(ctrlSoloStr.includes('"value":"reply"'));
+    assert.ok(ctrlSoloStr.includes('"value":"quiet"'));
     assert.ok(!ctrlSoloStr.includes('cd:live:keys:m_ctrl'), 'control panel should not duplicate 遥控 button');
     assert.ok(ctrlSoloStr.includes('cd:dismiss:m_ctrl'));
 

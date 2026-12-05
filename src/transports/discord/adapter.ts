@@ -118,6 +118,7 @@ import {
   COLLAB_TRUST_BTN_PREFIX,
   COLLAB_TRUST_SELECT_ID,
   CTRL_MODE_PREFIX,
+  CTRL_MODE_SELECT_PREFIX,
   CTRL_OPEN_PREFIX,
   DISMISS_BTN_PREFIX,
   DM_CFG_PREFIX,
@@ -3726,6 +3727,33 @@ export class DiscordTransport implements ChatTransport {
 
       const selected = interaction.values[0];
       if (!selected) return;
+
+      // 控制面板：下拉切换回复模式（过程 / 答复 / 静音）
+      if (interaction.customId.startsWith(CTRL_MODE_SELECT_PREFIX)) {
+        const memberId = interaction.customId.slice(CTRL_MODE_SELECT_PREFIX.length);
+        const level = selected as NotifyMode;
+        if (memberId && (level === 'reply' || level === 'verbose' || level === 'quiet')) {
+          try {
+            await this.#handlers.onModeCommand({ target: memberId, mode: level });
+            const updated = this.#handlers.listActiveMembers().find((x) => x.id === memberId);
+            if (!updated) {
+              await interaction
+                .update({ content: '这位小弟已经退场了。', components: [] })
+                .catch(() => {});
+              return;
+            }
+            const panel = buildMemberControlPanel(updated, {
+              collabEnabled: Boolean(this.#collabChannel),
+              providerIcons: this.#providerIcons,
+              statusNote: `✅ 回复模式已切换为 \`${level}\``,
+            });
+            await interaction.update({ components: panel.components, flags: panel.flags });
+          } catch (err) {
+            log.warn('控制面板下拉切换回复模式失败', String(err));
+          }
+        }
+        return;
+      }
 
       // /keys 遥控器：下拉执行 Agent 斜杠命令（/compact、/new、/clear 等）
       if (interaction.customId.startsWith(KEYS_CMD_SELECT_PREFIX)) {
