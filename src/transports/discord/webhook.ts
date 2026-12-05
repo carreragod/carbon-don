@@ -22,6 +22,7 @@ import {
   buildLiveControlsRow,
   buildLiveQueueOnlyRow,
   buildLiveQueueQuickRow,
+  buildPermissionPromptView,
   buildQuestionPromptView,
   buildSoloToCollabRow,
 } from './commands.ts';
@@ -270,6 +271,18 @@ export async function sendViaWebhook(
     return [sent.id];
   }
 
+  if (msg.permissionPrompt) {
+    const view = buildPermissionPromptView(member, msg.permissionPrompt, providerIcons);
+    const sent = await webhook.send({
+      username,
+      avatarURL,
+      threadId,
+      embeds: view.embeds,
+      ...(view.components.length ? { components: view.components, withComponents: true } : {}),
+    });
+    return [sent.id];
+  }
+
   const resolvedComponents = resolveOutboundComponents(member, msg, components, { collabEnabled });
   const withComponents = Boolean(resolvedComponents?.length);
   const mentionPayload = msg.mentionContent
@@ -429,6 +442,22 @@ export async function editViaWebhook(
       return true;
     } catch (err) {
       log.warn('原地刷新提问卡片失败', { alias: member.alias, messageId, err: String(err) });
+      return false;
+    }
+  }
+
+  if (msg.permissionPrompt) {
+    const view = buildPermissionPromptView(member, msg.permissionPrompt, providerIcons);
+    try {
+      await webhook.editMessage(messageId, {
+        threadId,
+        embeds: view.embeds,
+        components: view.components,
+        withComponents: true,
+      });
+      return true;
+    } catch (err) {
+      log.warn('原地刷新授权卡片失败', { alias: member.alias, messageId, err: String(err) });
       return false;
     }
   }

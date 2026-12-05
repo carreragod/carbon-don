@@ -82,6 +82,7 @@ import {
   ASK_MODAL_PREFIX,
   ASK_SELECT_PREFIX,
   ASK_SUBMIT_PREFIX,
+  PERM_ACT_PREFIX,
   buildAgentsPanel,
   buildClosedV2Panel,
   buildCollabChannelPicker,
@@ -2335,6 +2336,31 @@ export class DiscordTransport implements ChatTransport {
         }
       } catch (err) {
         log.warn('跳过提问失败', String(err));
+      }
+      return;
+    }
+
+    // 终端授权弹窗卡片：[✅ 允许] [❌ 拒绝] [🔄 刷新]
+    if (interaction.isButton() && interaction.customId.startsWith(PERM_ACT_PREFIX)) {
+      const rest = interaction.customId.slice(PERM_ACT_PREFIX.length);
+      const sep = rest.indexOf(':');
+      const action = rest.slice(0, sep) as 'allow' | 'deny' | 'refresh';
+      const permId = rest.slice(sep + 1);
+      if (permId && (action === 'allow' || action === 'deny' || action === 'refresh')) {
+        try {
+          await interaction.deferUpdate();
+          const res = await this.#handlers.onPermissionAction?.({ permId, action });
+          if (!res || !res.ok) {
+            await interaction
+              .followUp({
+                content: `⚠️ ${res ? res.error : '该授权请求已失效。'}`,
+                flags: MessageFlags.Ephemeral,
+              })
+              .catch(() => {});
+          }
+        } catch (err) {
+          log.warn('处理终端授权按钮失败', String(err));
+        }
       }
       return;
     }

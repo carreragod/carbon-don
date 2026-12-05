@@ -29,6 +29,8 @@ Every agent entering the studio needs a clear, recognizable name:
 
 After `join` succeeds, confirm in one short sentence. **Do NOT manually call `silico say` for normal text replies** — your final replies sync to Discord automatically through hooks and your native transcript.
 
+- **Proactive completion notifications from an unjoined pane**: when joining just to send a report/notification without streaming intermediate thinking/tool steps, prefer `silico join --name "<alias>" --mode reply` (shows a compact "processing..." card and syncs final replies). Do **NOT** pass `--mode quiet` unless the user explicitly asks for do-not-disturb (`quiet` suppresses routine terminal mirroring, and automatically promotes to `reply` as soon as the user messages or replies from Discord).
+
 ## Switch between Group, Solo & Collab (原地切换群聊 / 单聊 / 共享协作群)
 
 If this pane is **already joined** and the user asks to move between group chat, solo chat, or the shared collab channel (e.g. "转单聊", "切到单聊", "转群聊", "放回主群", "派去协作群", "进 agent 群聊", "撤回主群"), run `join` directly without leaving or re-asking for a name:

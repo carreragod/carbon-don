@@ -1683,4 +1683,281 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('auto-promotes quiet member to reply on Discord message without leaking stale history, shows compact card, and syncs final reply', async () => {
+    registerProvider(claudeProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-quiet-promote-'));
+    const transcript = join(dir, 'session.jsonl');
+    writeFileSync(
+      transcript,
+      JSON.stringify({
+        type: 'assistant',
+        message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: '入群前旧消息' }] },
+      }) + '\n',
+    );
+
+    const transport = new MockTransport();
+    const registry = new MemberRegistry(join(dir, 'state.json'));
+    const injected: { paneId: string; text: string }[] = [];
+    const hub = new CarbonDonHub({
+      config: {
+        allowedUsers: ['u_boss'],
+        sessionAllowlist: [],
+        reaperIntervalMs: 0,
+        watcherIntervalMs: 0,
+        cursorFile: join(dir, 'cursors.json'),
+      },
+      registry,
+      transport,
+      verifyPresence: async () => 'ok',
+      sendKeysFn: async (paneId, text) => {
+        injected.push({ paneId, text });
+      },
+      capturePaneFn: async () => '',
+      liveEditThrottleMs: 0,
+      permissionCaptureDelayMs: 0,
+    });
+
+    const member: Member = {
+      id: 'm_quiet_52',
+      alias: 'admin审PR',
+      providerId: 'claude',
+      displayName: 'Claude Code',
+      emoji: '📖',
+      roleColor: 0x58a6ff,
+      scope: 'group',
+      notifyMode: 'quiet',
+      paneId: '%52',
+      panePid: 5200,
+      paneTty: '/dev/pts/52',
+      paneDisplay: 'review · claude · %52',
+      cwd: dir,
+      sessionId: 'sess-52',
+      transcriptPath: transcript,
+      roleId: 'role_52',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    registry.upsert(member);
+
+    try {
+      await hub.watcher.anchorNow(member);
+
+      // quiet 期间终端产生了若干旧对话，不应在后续从 Discord 提问时漏出
+      appendFileSync(
+        transcript,
+        JSON.stringify({
+          type: 'user',
+          message: { role: 'user', content: 'quiet 期间终端私聊提问' },
+        }) +
+          '\n' +
+          JSON.stringify({
+            type: 'assistant',
+            message: {
+              role: 'assistant',
+              stop_reason: 'end_turn',
+              content: [{ type: 'text', text: 'quiet 期间终端私聊回复（绝不能漏到 Discord）' }],
+            },
+          }) +
+          '\n',
+      );
+      await hub.watcher.tick();
+      assert.equal(transport.posted.length, 0, 'quiet member should not mirror terminal chatter');
+
+      // 老大从 Discord 主动 @ 该 quiet 小弟提问
+      await hub.handleInboundMessage({
+        guildId: 'g_1',
+        channelId: 'ch_main',
+        messageId: 'msg_boss_1',
+        userId: 'u_boss',
+        text: '<@&role_52> 前端审完了吗？',
+        mentionedRoleIds: ['role_52'],
+        attachments: [],
+      });
+
+      assert.equal(registry.get(member.id)?.notifyMode, 'reply', 'should auto-promote quiet -> reply');
+      assert.equal(injected.length, 1);
+      assert.equal(injected[0]?.text, '前端审完了吗？');
+
+      // 立刻弹出精简「处理中」状态卡片
+      const compactCard = transport.posted.find((p) => p.msg.style === 'tool');
+      assert.ok(compactCard, 'should post compact processing card immediately');
+      assert.match(compactCard.msg.title ?? '', /已收到|思考/);
+
+      // 此时刷新 watcher 不应吐出 quiet 期间积压的旧终端回复
+      await hub.watcher.tick();
+      assert.ok(
+        !transport.posted.some((p) => (p.msg.text ?? '').includes('绝不能漏到 Discord')),
+        'stale terminal replies from quiet period must not leak',
+      );
+
+      // 模拟 Claude 写入本轮用户回显与最终答复并触发 Stop hook
+      appendFileSync(
+        transcript,
+        JSON.stringify({
+          type: 'user',
+          message: { role: 'user', content: '前端审完了吗？' },
+        }) +
+          '\n' +
+          JSON.stringify({
+            type: 'assistant',
+            message: {
+              role: 'assistant',
+              stop_reason: 'end_turn',
+              content: [{ type: 'text', text: '老大，前端 #369 还在跑门禁。' }],
+            },
+          }) +
+          '\n',
+      );
+      await hub.handleHookIngress('claude', {
+        hook_event_name: 'Stop',
+        session_id: 'sess-52',
+        transcript_path: transcript,
+        cwd: dir,
+        paneId: '%52',
+      });
+      await hub.watcher.tick();
+
+      const replyPost = transport.posted.find(
+        (p) => p.msg.style === 'reply' && (p.msg.text ?? '').includes('前端 #369 还在跑门禁'),
+      );
+      assert.ok(replyPost, 'final reply should sync to Discord');
+      assert.ok(
+        transport.deleted.some((d) => d.messageId === compactCard.messageId),
+        'compact processing card should be auto-deleted after reply lands',
+      );
+    } finally {
+      hub.watcher.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('renders interactive permission card with terminal screen, supports refresh/allow/deny, and auto-freezes on terminal resolution', async () => {
+    registerProvider(claudeProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-perm-card-'));
+    const transport = new MockTransport();
+    const registry = new MemberRegistry(join(dir, 'state.json'));
+    const sentRawKeys: { paneId: string; keys: string[] }[] = [];
+    let currentScreen = 'Do you want to proceed?\n  rm -rf "$HOME/.cache/lint"\n❯ 1. Yes\n  2. No';
+
+    const hub = new CarbonDonHub({
+      config: {
+        allowedUsers: ['u_boss'],
+        sessionAllowlist: [],
+        reaperIntervalMs: 0,
+        watcherIntervalMs: 0,
+      },
+      registry,
+      transport,
+      verifyPresence: async () => 'ok',
+      sendRawKeysFn: async (paneId, keys) => {
+        sentRawKeys.push({ paneId, keys: [...keys] });
+      },
+      capturePaneFn: async () => currentScreen,
+      permissionCaptureDelayMs: 0,
+      liveEditThrottleMs: 0,
+    });
+
+    const member: Member = {
+      id: 'm_perm_50',
+      alias: 'review克酱',
+      providerId: 'claude',
+      displayName: 'Claude Code',
+      emoji: '🍵',
+      roleColor: 0xf47067,
+      scope: 'solo',
+      notifyMode: 'reply',
+      paneId: '%50',
+      panePid: 5000,
+      paneTty: '/dev/pts/50',
+      paneDisplay: 'review · claude · %50',
+      cwd: dir,
+      sessionId: 'sess-50',
+      threadId: 'ch_solo_50',
+      soloRoomKind: 'channel',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    registry.upsert(member);
+
+    try {
+      // 1. 收到 permission_prompt → 发带终端弹窗内容与按钮的交互授权卡
+      await hub.handleHookIngress('claude', {
+        hook_event_name: 'Notification',
+        session_id: 'sess-50',
+        cwd: dir,
+        paneId: '%50',
+        notification_type: 'permission_prompt',
+        message: 'Claude needs your permission',
+      });
+      const card1 = transport.posted[transport.posted.length - 1]!;
+      assert.ok(card1.msg.permissionPrompt?.permId);
+      assert.equal(card1.msg.permissionPrompt?.status, 'pending');
+      assert.match(card1.msg.permissionPrompt?.screenTail ?? '', /rm -rf/);
+
+      // 2. 点击刷新 → 原地更新截屏内容
+      const permId1 = card1.msg.permissionPrompt!.permId;
+      currentScreen = 'Updated prompt:\n  git push --force\n❯ 1. Yes\n  2. No';
+      const refRes = await hub.handlePermissionAction({ permId: permId1, action: 'refresh' });
+      assert.equal(refRes.ok, true);
+      const refEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(refEdit.messageId, card1.messageId);
+      assert.match(refEdit.msg.permissionPrompt?.screenTail ?? '', /git push --force/);
+
+      // 3. 点击允许 → 发送 Enter，定格为 approved，重复点击返回失败
+      const allowRes = await hub.handlePermissionAction({ permId: permId1, action: 'allow' });
+      assert.equal(allowRes.ok, true);
+      assert.deepEqual(sentRawKeys[sentRawKeys.length - 1], { paneId: '%50', keys: ['Enter'] });
+      const allowEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(allowEdit.messageId, card1.messageId);
+      assert.equal(allowEdit.msg.permissionPrompt?.status, 'approved');
+      const dupRes = await hub.handlePermissionAction({ permId: permId1, action: 'allow' });
+      assert.equal(dupRes.ok, false);
+
+      // 4. 点击拒绝 → 发送 Escape，且不会把正在跑的实况轮次标成 interrupted
+      hub.liveProgress.beginTurn(member.id, { active: true, compact: true });
+      await hub.handleHookIngress('claude', {
+        hook_event_name: 'Notification',
+        session_id: 'sess-50',
+        cwd: dir,
+        paneId: '%50',
+        notification_type: 'permission_prompt',
+        message: 'Claude needs your permission',
+      });
+      const card2 = transport.posted[transport.posted.length - 1]!;
+      const permId2 = card2.msg.permissionPrompt!.permId;
+      const denyRes = await hub.handlePermissionAction({ permId: permId2, action: 'deny' });
+      assert.equal(denyRes.ok, true);
+      assert.deepEqual(sentRawKeys[sentRawKeys.length - 1], { paneId: '%50', keys: ['Escape'] });
+      assert.notEqual(hub.liveProgress.get(member.id)?.interrupted, true);
+      assert.equal(
+        transport.edited[transport.edited.length - 1]?.msg.permissionPrompt?.status,
+        'denied',
+      );
+
+      // 5. 终端自行处理或超时后收到 PostToolUse → 自动定格为 resolved_terminal
+      await hub.handleHookIngress('claude', {
+        hook_event_name: 'Notification',
+        session_id: 'sess-50',
+        cwd: dir,
+        paneId: '%50',
+        notification_type: 'permission_prompt',
+        message: 'Claude needs your permission',
+      });
+      const card3 = transport.posted[transport.posted.length - 1]!;
+      await hub.handleHookIngress('claude', {
+        hook_event_name: 'PostToolUse',
+        session_id: 'sess-50',
+        cwd: dir,
+        paneId: '%50',
+        tool_name: 'Bash',
+      });
+      const termEdit = transport.edited[transport.edited.length - 1]!;
+      assert.equal(termEdit.messageId, card3.messageId);
+      assert.equal(termEdit.msg.permissionPrompt?.status, 'resolved_terminal');
+    } finally {
+      hub.watcher.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

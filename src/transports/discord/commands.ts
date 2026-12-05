@@ -44,6 +44,7 @@ import type {
   MemberScope,
   NotifyMode,
   PaneContextPreview,
+  PermissionPromptPayload,
   QuestionPromptPayload,
   SwitchScopeResult,
   TmuxPaneView,
@@ -98,6 +99,7 @@ export const ASK_SUBMIT_PREFIX = 'cd:ask:submit:';
 export const ASK_CUSTOM_PREFIX = 'cd:ask:custom:';
 export const ASK_CANCEL_PREFIX = 'cd:ask:cancel:';
 export const ASK_MODAL_PREFIX = 'cd:ask:modal:';
+export const PERM_ACT_PREFIX = 'cd:perm:';
 export const TMUX_NODE_BTN_PREFIX = 'cd:tmux:node:';
 export const TMUX_NODE_SELECT_ID = 'cd:tmux:nodesel';
 export const TMUX_FILTER_ID = 'cd:tmux:filter';
@@ -1847,7 +1849,7 @@ export function buildModePanel(
   container.addTextDisplayComponents(
     new TextDisplayBuilder().setContent(
       `${headerTitle}\n` +
-        '-# 🔍 过程(verbose，默认)：实时单卡刷新思考与工具｜💬 答复(reply)：仅推最终答复｜🔇 静音(quiet)：仅报错\n' +
+        '-# 🔍 过程(verbose，默认)：实时单卡刷新思考与工具｜💬 答复(reply)：精简处理中卡片+仅推最终答复｜🔇 静音(quiet)：仅报错，从 Discord 提问自动切为答复\n' +
         '-# 💡 切到答复模式后，如某轮想临时监工，点你消息下的 👀 即可追看，取消 👀 停看',
     ),
   );
@@ -2142,6 +2144,94 @@ export function buildQuestionPromptView(
         .setLabel('跳过')
         .setEmoji('✋')
         .setStyle(ButtonStyle.Danger),
+    ),
+  ];
+
+  return { embeds: [embed], components };
+}
+
+/**
+ * 将终端权限弹窗（Notification permission_prompt）渲染为可读、可点的交互授权卡片：
+ * 展示最新捕获的终端弹窗内容，并附带 [✅ 允许] [❌ 拒绝] [🔄 刷新] [🎛️ 遥控] 按钮。
+ */
+export function buildPermissionPromptView(
+  member: Member,
+  prompt: PermissionPromptPayload,
+  providerIcons?: ProviderIconMap,
+): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+} {
+  const providerIconUrl = providerIcons?.get(member.providerId.toLowerCase())?.url;
+  const safeScreen = prompt.screenTail
+    ?.trim()
+    .replace(/```/g, "'''")
+    .slice(-2400);
+
+  if (prompt.status !== 'pending') {
+    const color = prompt.status === 'denied' ? 0x6e7681 : 0x3fb950;
+    const title =
+      prompt.status === 'approved'
+        ? '✅ 已允许授权'
+        : prompt.status === 'denied'
+          ? '❌ 已拒绝授权'
+          : '✅ 授权已处理';
+    const descParts = [prompt.resolutionText || prompt.summary];
+    if (prompt.resolutionText && prompt.summary && !prompt.resolutionText.includes(prompt.summary)) {
+      descParts.push(`-# ${prompt.summary}`);
+    }
+    const embed = new EmbedBuilder()
+      .setColor(color)
+      .setAuthor({
+        name: title,
+        ...(providerIconUrl ? { iconURL: providerIconUrl } : {}),
+      })
+      .setDescription(descParts.join('\n').slice(0, 3900))
+      .setFooter({
+        text: `${member.alias} (${member.displayName}) · ${member.paneDisplay}`,
+        ...(providerIconUrl ? { iconURL: providerIconUrl } : {}),
+      });
+    return { embeds: [embed], components: [] };
+  }
+
+  const descBody = safeScreen
+    ? `${prompt.summary}\n\n\`\`\`text\n${safeScreen}\n\`\`\``
+    : `${prompt.summary}\n\n-# （暂未抓到终端弹窗内容，点「🔄 刷新」或「🎛️ 遥控」查看）`;
+
+  const embed = new EmbedBuilder()
+    .setColor(0xf0b132)
+    .setAuthor({
+      name: '🔐 需要授权',
+      ...(providerIconUrl ? { iconURL: providerIconUrl } : {}),
+    })
+    .setDescription(descBody.slice(0, 3900))
+    .setFooter({
+      text: `${member.alias} (${member.displayName}) · ${member.paneDisplay} · 允许=Enter / 拒绝=Esc，多选项点「🎛️ 遥控」`,
+      ...(providerIconUrl ? { iconURL: providerIconUrl } : {}),
+    });
+
+  const components: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${PERM_ACT_PREFIX}allow:${prompt.permId}`)
+        .setLabel('允许')
+        .setEmoji('✅')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`${PERM_ACT_PREFIX}deny:${prompt.permId}`)
+        .setLabel('拒绝')
+        .setEmoji('❌')
+        .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(`${PERM_ACT_PREFIX}refresh:${prompt.permId}`)
+        .setLabel('刷新')
+        .setEmoji('🔄')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`${LIVE_KEYS_PREFIX}${member.id}`)
+        .setLabel('遥控')
+        .setEmoji('🎛️')
+        .setStyle(ButtonStyle.Secondary),
     ),
   ];
 
@@ -3293,8 +3383,8 @@ export function buildSlashCommands() {
           .setRequired(true)
           .addChoices(
             { name: 'verbose（实时过程：单卡滚动刷新思考与工具）', value: 'verbose' },
-            { name: 'reply（仅推答复：按需点 👀 临时追看）', value: 'reply' },
-            { name: 'quiet（静音：仅报错或需拍板时提醒）', value: 'quiet' },
+            { name: 'reply（仅推答复：精简处理中卡片 + 最终答复，可点 👀 看过程）', value: 'reply' },
+            { name: 'quiet（静音：仅报错或主动 say，在 Discord 提问自动切为 reply）', value: 'quiet' },
           ),
       )
       .addStringOption((opt) =>

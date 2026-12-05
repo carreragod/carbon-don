@@ -17,6 +17,7 @@ import {
   buildLiveQueueQuickRow,
   buildModePanel,
   buildPeekPanel,
+  buildPermissionPromptView,
   buildQueueEditModal,
   buildQueuePanel,
   buildQuestionFormModal,
@@ -1318,5 +1319,59 @@ describe('Discord Format', () => {
     assert.ok(keysJson.includes('📊 额度：'));
     assert.ok(keysJson.includes('330k/1M'));
     assert.ok(keysJson.includes('97%'));
+  });
+
+  it('renders interactive permission prompt view for pending and frozen states', () => {
+    const member = {
+      id: 'm_p1',
+      alias: 'review克酱',
+      providerId: 'claude',
+      displayName: 'Claude Code',
+      emoji: '🍵',
+      roleColor: 0xf47067,
+      scope: 'solo' as const,
+      notifyMode: 'reply' as const,
+      paneId: '%50',
+      panePid: 1,
+      paneTty: '/dev/pts/50',
+      paneDisplay: 'review · claude · %50',
+      cwd: '/tmp',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+
+    const pendingView = buildPermissionPromptView(member, {
+      permId: 'p_abc12345',
+      memberId: member.id,
+      summary: 'Claude needs your permission',
+      screenTail: 'Do you want to run rm -rf $W?\n❯ 1. Yes\n  2. No',
+      status: 'pending',
+    });
+    assert.equal(pendingView.embeds.length, 1);
+    const pendingEmbed = pendingView.embeds[0]!.toJSON();
+    assert.equal(pendingEmbed.author?.name, '🔐 需要授权');
+    assert.match(pendingEmbed.description ?? '', /```text[\s\S]*rm -rf \$W[\s\S]*```/);
+    assert.equal(pendingView.components.length, 1);
+    const btnJson = JSON.stringify(pendingView.components[0]!.toJSON());
+    assert.ok(btnJson.includes('cd:perm:allow:p_abc12345'));
+    assert.ok(btnJson.includes('cd:perm:deny:p_abc12345'));
+    assert.ok(btnJson.includes('cd:perm:refresh:p_abc12345'));
+    assert.ok(btnJson.includes('cd:live:keys:m_p1'));
+
+    for (const [status, expectedTitle] of [
+      ['approved', '✅ 已允许授权'],
+      ['denied', '❌ 已拒绝授权'],
+      ['resolved_terminal', '✅ 授权已处理'],
+    ] as const) {
+      const frozen = buildPermissionPromptView(member, {
+        permId: 'p_abc12345',
+        memberId: member.id,
+        summary: 'Claude needs your permission',
+        status,
+        resolutionText: `done:${status}`,
+      });
+      assert.equal(frozen.components.length, 0, `${status} should remove all buttons`);
+      assert.equal(frozen.embeds[0]!.toJSON().author?.name, expectedTitle);
+    }
   });
 });

@@ -72,6 +72,17 @@ export type QuestionPromptPayload = {
   summaryText?: string;
 };
 
+export type PermissionPromptAction = 'allow' | 'deny' | 'refresh';
+
+export type PermissionPromptPayload = {
+  permId: string;
+  memberId: string;
+  summary: string;
+  screenTail?: string;
+  status: 'pending' | 'approved' | 'denied' | 'resolved_terminal';
+  resolutionText?: string;
+};
+
 export type OutboundReplyRef = {
   /** 触发本轮进展/答复的原始消息内容 */
   text: string;
@@ -167,6 +178,8 @@ export type OutboundMessage = {
   watchToggle?: 'expand' | 'collapse';
   /** 可选：来自 ask_question / AskUserQuestion 的交互选择题卡片 */
   questionPrompt?: QuestionPromptPayload;
+  /** 可选：来自权限弹窗 Hook 的交互授权卡片（附终端截屏与 允许/拒绝/刷新/遥控 按钮） */
+  permissionPrompt?: PermissionPromptPayload;
   /** 支持一次随消息发送最多 10 个图片/文件附件 */
   files?: OutboundFile[];
   /** 可选：本轮回复结束时采到的上下文与额度快照（供卡片 Footer 紧凑展示） */
@@ -487,6 +500,13 @@ export type TransportHandlers = {
     cancel?: boolean;
   }): Promise<
     { ok: true; member: Member; prompt: QuestionPromptPayload } | { ok: false; error: string }
+  >;
+  onPermissionAction?(args: {
+    permId: string;
+    action: PermissionPromptAction;
+  }): Promise<
+    | { ok: true; member: Member; prompt: PermissionPromptPayload; notice?: string }
+    | { ok: false; error: string }
   >;
   listDiscoverablePanes(): Promise<DiscoveredPane[]>;
   peekPaneContext(paneId: string, nodeId?: string): Promise<PaneContextPreview | null>;
