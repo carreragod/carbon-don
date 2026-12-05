@@ -40,9 +40,13 @@ import {
   formatSoloThreadName,
 } from '../src/transports/discord/threads.ts';
 import {
+  buildPlainReplyChunks,
+  extractMissingMentionPrefix,
   formatReplyQuoteBanner,
   resolveOutboundComponents,
   resolveWebhookIdentity,
+  sendViaWebhook,
+  shouldSendPlainTextReply,
 } from '../src/transports/discord/webhook.ts';
 
 describe('Discord Format', () => {
@@ -1502,5 +1506,124 @@ describe('Discord Format', () => {
     assert.ok(liveKeysStr.includes('cd:keys:model:m_ctrl'));
     assert.ok(liveKeysStr.includes('Compacting conversation'));
     assert.ok(liveKeysStr.includes('自动刷新中'));
+  });
+
+  it('sends normal final replies as copyable plain text while keeping status/tool cards as embeds', async () => {
+    assert.equal(shouldSendPlainTextReply({ text: 'ok' }), true);
+    assert.equal(shouldSendPlainTextReply({ style: 'reply', text: 'ok' }), true);
+    assert.equal(shouldSendPlainTextReply({ style: 'reply', title: '📜 最近历史', text: 'ok' }), false);
+    assert.equal(shouldSendPlainTextReply({ style: 'tool', text: 'Read file' }), false);
+    assert.equal(shouldSendPlainTextReply({ style: 'system', text: 'joined' }), false);
+    assert.equal(shouldSendPlainTextReply({ style: 'error', text: 'boom' }), false);
+    assert.equal(shouldSendPlainTextReply({ style: 'user_echo', text: 'hi' }), false);
+    assert.equal(shouldSendPlainTextReply({ text: 'live', quickActions: 'live_controls' }), false);
+    assert.equal(shouldSendPlainTextReply({ text: 'warn', accentColor: 0xf0b132 }), false);
+
+    assert.equal(extractMissingMentionPrefix('<@u_bot> 已完成检查', '已完成检查'), '<@u_bot>');
+    assert.equal(extractMissingMentionPrefix('<@&r_be>', '请 <@&r_be> 看下'), '');
+    assert.equal(
+      extractMissingMentionPrefix('<@u_sam> <@&r_be> 摘要', '请 <@&r_be> 确认'),
+      '<@u_sam>',
+    );
+
+    const member = {
+      id: 'm_plain',
+      alias: '管家基米',
+      providerId: 'agy',
+      displayName: 'agy',
+      emoji: '🎧',
+      roleColor: 0x58a6ff,
+      scope: 'solo' as const,
+      notifyMode: 'reply' as const,
+      paneId: '%31',
+      panePid: 1,
+      paneTty: '/dev/pts/31',
+      paneDisplay: 'wechat · silico · %31',
+      cwd: '/tmp',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+
+    const single = buildPlainReplyChunks(
+      member,
+      {
+        style: 'reply',
+        text: '已经改好了！',
+        mentionContent: '<@u_sam> 已经改好了！',
+        replyTo: { text: '按第一种改下', source: 'discord', channelId: 'c1', messageId: 'm1' },
+        usage: { contextUsedPct: 2 },
+      },
+      '已经改好了！',
+      'g1',
+    );
+    assert.equal(single.length, 1);
+    assert.ok(single[0]!.startsWith('<@u_sam>\n> ↳ [响应消息](https://discord.com/channels/g1/c1/m1)：按第一种改下\n\n已经改好了！'));
+    assert.ok(single[0]!.endsWith('\n-# 管家基米 (agy) · 🟢ctx 2%'));
+    assert.ok(single[0]!.length <= 2000);
+
+    // 临界长度：正文约 1960 字，加上 header + footer 超过 2000 时应自动拆片且每片 <= 2000
+    const borderlineText = Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 行：${'测'.repeat(42)}`).join('\n');
+    const borderlineChunks = buildPlainReplyChunks(
+      member,
+      {
+        style: 'reply',
+        text: borderlineText,
+        replyTo: { text: '请详细输出检查结果', source: 'discord', channelId: 'c1', messageId: 'm1' },
+        usage: { contextUsedPct: 12 },
+      },
+      borderlineText,
+      'g1',
+    );
+    assert.ok(borderlineChunks.length >= 2);
+    for (const c of borderlineChunks) {
+      assert.ok(c.length <= 2000, `plain chunk length ${c.length} exceeded 2000`);
+    }
+    assert.ok(borderlineChunks[0]!.includes('1/'));
+    assert.ok(borderlineChunks[borderlineChunks.length - 1]!.includes('管家基米 (agy)'));
+
+    // sendViaWebhook: 普通 reply 走纯文本 + SuppressEmbeds + 禁 parse；tool/error 保留 Embed
+    const sentPayloads: Record<string, unknown>[] = [];
+    const fakeWebhook = {
+      async send(payload: Record<string, unknown>) {
+        sentPayloads.push(payload);
+        return { id: `msg_${sentPayloads.length}` };
+      },
+    } as unknown as Parameters<typeof sendViaWebhook>[0];
+
+    await sendViaWebhook(
+      fakeWebhook,
+      member,
+      {
+        style: 'reply',
+        text: '测试回复 https://github.com/fingergohappy/silico @everyone',
+        mentionContent: '<@u_sam> 测试回复',
+        allowedMentionIds: { users: ['u_sam'], roles: [] },
+      },
+      undefined,
+      undefined,
+      'g1',
+    );
+    assert.equal(sentPayloads.length, 1);
+    assert.equal(sentPayloads[0]!.embeds, undefined);
+    assert.equal(sentPayloads[0]!.flags, MessageFlags.SuppressEmbeds);
+    assert.deepEqual(sentPayloads[0]!.allowedMentions, {
+      parse: [],
+      roles: [],
+      users: ['u_sam'],
+    });
+    assert.match(String(sentPayloads[0]!.content), /^<@u_sam>\n测试回复 https:\/\/github\.com/);
+    assert.ok(Array.isArray(sentPayloads[0]!.components) && sentPayloads[0]!.components.length === 1);
+
+    await sendViaWebhook(
+      fakeWebhook,
+      member,
+      { style: 'tool', text: 'Read `src/cli.ts`' },
+      undefined,
+      undefined,
+      'g1',
+    );
+    assert.equal(sentPayloads.length, 2);
+    assert.equal(sentPayloads[1]!.content, undefined);
+    assert.ok(Array.isArray(sentPayloads[1]!.embeds) && sentPayloads[1]!.embeds.length === 1);
   });
 });

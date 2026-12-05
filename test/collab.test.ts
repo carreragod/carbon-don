@@ -223,6 +223,20 @@ describe('Mentions & External Collab Text Helpers', () => {
       '',
     );
     assert.equal(extractExternalCollabText('<@&111> 请查下日志', []), '<@&111> 请查下日志');
+    assert.equal(
+      extractExternalCollabText(
+        '<@&111>\n> 🔗 [来自 @sam](https://discord.com/channels/1/2/3)：旧问题\n\n确认了，字段是 accessToken\n-# 管家基米 (agy) · 🟢ctx 2%',
+        [],
+      ),
+      '<@&111>\n确认了，字段是 accessToken',
+    );
+    assert.equal(
+      extractExternalCollabText(
+        '> ↳ [响应消息](https://discord.com/channels/1/2/3)：旧问题\n\n确认了，字段是 accessToken\n-# 管家基米 (agy) · 🟢ctx 2%',
+        [],
+      ),
+      '确认了，字段是 accessToken',
+    );
   });
 });
 

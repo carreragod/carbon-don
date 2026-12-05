@@ -202,6 +202,50 @@ function stripLeadingQuoteBanner(desc: string): string {
   return lines.slice(i).join('\n').trim();
 }
 
+const SUBTEXT_FOOTER_LINE_RE = /^-#\s+(?:\d+\/\d+|.+\([^)]+\)\s*·\s*.+)$/;
+
+function stripContentQuoteBanner(text: string): string {
+  const lines = text.split('\n');
+  const leadingMentions: string[] = [];
+  let i = 0;
+  let sawQuoteBanner = false;
+
+  while (i < lines.length) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+    if (!sawQuoteBanner && isOnlyDiscordMentions(trimmed)) {
+      leadingMentions.push(trimmed);
+      i++;
+      continue;
+    }
+    if (QUOTE_BANNER_LINE_RE.test(trimmed)) {
+      sawQuoteBanner = true;
+      i++;
+      continue;
+    }
+    break;
+  }
+
+  const body = lines.slice(i).join('\n').trim();
+  if (!body) return text.trim();
+  if (!sawQuoteBanner) return text.trim();
+  return leadingMentions.length ? `${leadingMentions.join(' ')}\n${body}` : body;
+}
+
+function stripTrailingSubtextFooter(text: string): string {
+  const lines = text.split('\n');
+  while (lines.length && !lines[lines.length - 1]!.trim()) {
+    lines.pop();
+  }
+  if (lines.length && SUBTEXT_FOOTER_LINE_RE.test(lines[lines.length - 1]!.trim())) {
+    lines.pop();
+  }
+  return lines.join('\n').trim();
+}
+
 function isOnlyDiscordMentions(text: string): boolean {
   const withoutMentions = text.replace(/<@(?:&|!)?[^>\s]+>/g, '').trim();
   return withoutMentions.length === 0;
@@ -210,7 +254,7 @@ function isOnlyDiscordMentions(text: string): boolean {
 /**
  * 从外部 Bot / Webhook 消息的 content + embeds 提取可供协作路由的纯正文：
  *  - 忽略系统/实况进度卡片（避免把对方 `📡 实时进展` 里的引用横幅误当成正式回复）；
- *  - 剥离 Embed 顶部 `> ↩️` / `> 🔁` 引用横幅；
+ *  - 剥离 Embed 顶部或纯文本回复顶部的 `> ↩️` / `> 🔁` / `> 🔗` 引用横幅与末尾 `-# ` 额度注脚；
  *  - 若 content 仅包含 `<@&id>` / `<@id>` 标签而正文在 Embed 里，则只取 Embed 正文（保留标签给路由器用 msg.mentionedRoleIds）。
  */
 export function extractExternalCollabText(
@@ -233,7 +277,7 @@ export function extractExternalCollabText(
     if (embeds.length > 0 && (!cleanContent || isOnlyDiscordMentions(cleanContent))) {
       return '';
     }
-    return cleanContent;
+    return stripTrailingSubtextFooter(stripContentQuoteBanner(cleanContent));
   }
 
   const joinedEmbed = embedBodies.join('\n\n');

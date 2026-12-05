@@ -5,6 +5,7 @@
 import {
   AttachmentBuilder,
   EmbedBuilder,
+  MessageFlags,
   type ActionRowBuilder,
   type ButtonBuilder,
   type MessageActionRowComponentBuilder,
@@ -35,6 +36,122 @@ import {
 
 const log = logger('discord:webhook');
 const WEBHOOK_NAME = 'SiliCo Relay';
+const DISCORD_PLAIN_MAX = 2000;
+
+/**
+ * 常规小弟最终答复走普通 `content` 文本（手机/电脑端可原生复制文字）；
+ * 工具调用、实况进度、授权/提问卡片、系统/报错通知、终端回显和带标题历史回放继续保留 Embed 卡片。
+ */
+export function shouldSendPlainTextReply(msg: OutboundMessage): boolean {
+  const style: OutboundStyle = msg.style ?? 'reply';
+  return (
+    style === 'reply' &&
+    !msg.title &&
+    !msg.quickActions &&
+    !msg.questionPrompt &&
+    !msg.permissionPrompt &&
+    msg.accentColor === undefined
+  );
+}
+
+/**
+ * 从 hub 传入的 mentionContent 头部提取尚未出现在正文中的 `<@id>` / `<@&id>` 标签
+ * （忽略 hub 为兼容外部 Bot 附带的纯文本摘要，避免纯文本模式下正文重复）。
+ */
+export function extractMissingMentionPrefix(
+  mentionContent: string | undefined,
+  bodyText: string,
+): string {
+  if (!mentionContent) return '';
+  const leadMatch = /^((?:<@(?:&|!)?[^>\s]+>\s*)+)/.exec(mentionContent.trim());
+  if (!leadMatch) return '';
+  const tags = leadMatch[1]!.match(/<@(?:&|!)?[^>\s]+>/g) ?? [];
+  const missing: string[] = [];
+  for (const tag of tags) {
+    const alt = tag.startsWith('<@!')
+      ? `<@${tag.slice(3)}`
+      : tag.startsWith('<@&')
+        ? tag
+        : `<@!${tag.slice(2)}`;
+    if (!bodyText.includes(tag) && !bodyText.includes(alt) && !missing.includes(tag)) {
+      missing.push(tag);
+    }
+  }
+  return missing.join(' ');
+}
+
+function buildPlainReplyFooter(
+  member: Member,
+  msg: OutboundMessage,
+  pageTag?: string,
+  isLast = true,
+): string {
+  if (msg.footer && isLast) {
+    const raw = pageTag ? `${msg.footer} · ${pageTag}` : msg.footer;
+    return `-# ${raw.slice(0, 180)}`;
+  }
+  if (isLast) {
+    const usageStr = formatUsageCompact(msg.usage);
+    const base = usageStr
+      ? `${member.alias} (${member.displayName}) · ${usageStr}`
+      : `${member.alias} (${member.displayName}) · ${member.paneDisplay}`;
+    const raw = pageTag ? `${base} · ${pageTag}` : base;
+    return `-# ${raw.slice(0, 180)}`;
+  }
+  if (pageTag) {
+    return `-# ${pageTag}`;
+  }
+  return '';
+}
+
+export function buildPlainReplyChunks(
+  member: Member,
+  msg: OutboundMessage,
+  text: string,
+  guildId?: string,
+): string[] {
+  const mentionPrefix = extractMissingMentionPrefix(msg.mentionContent, text);
+  const quoteBanner = formatReplyQuoteBanner(msg.replyTo, guildId);
+  const header = [mentionPrefix, quoteBanner].filter(Boolean).join('\n');
+  const headerSep = quoteBanner ? '\n\n' : '\n';
+
+  const singleFooter = buildPlainReplyFooter(member, msg, undefined, true);
+  const singleBody = header ? (text ? `${header}${headerSep}${text}` : header) : text;
+  const singleCombined = singleFooter
+    ? singleBody
+      ? `${singleBody}\n${singleFooter}`
+      : singleFooter
+    : singleBody;
+  if (singleCombined.length <= DISCORD_PLAIN_MAX) {
+    return singleCombined ? [singleCombined] : [];
+  }
+
+  const headerLen = header ? header.length + headerSep.length : 0;
+  const footerReserve = Math.min(200, buildPlainReplyFooter(member, msg, '99/99', true).length + 2);
+  const bodyBudget = Math.max(600, DISCORD_PLAIN_MAX - Math.max(headerLen, footerReserve) - 16);
+  let chunks = splitDiscordMessage(text, bodyBudget);
+  if (chunks.length === 1) {
+    const tighterBudget = Math.max(400, DISCORD_PLAIN_MAX - headerLen - footerReserve - 24);
+    chunks = splitDiscordMessage(text, tighterBudget);
+  }
+
+  const total = chunks.length;
+  return chunks.map((chunk, i) => {
+    const isFirst = i === 0;
+    const isLast = i === total - 1;
+    const pageTag = total > 1 ? `${i + 1}/${total}` : undefined;
+    const footer = buildPlainReplyFooter(member, msg, pageTag, isLast);
+    let body = isFirst && header ? `${header}${headerSep}${chunk}` : chunk;
+    if (footer) {
+      const maxBodyLen = DISCORD_PLAIN_MAX - footer.length - 1;
+      if (body.length > maxBodyLen) {
+        body = body.slice(0, Math.max(0, maxBodyLen));
+      }
+      body = body ? `${body}\n${footer}` : footer;
+    }
+    return body.slice(0, DISCORD_PLAIN_MAX);
+  });
+}
 
 export type WebhookOwnerProfile = {
   name: string;
@@ -301,6 +418,94 @@ export async function sendViaWebhook(
       }
     : {};
   const text = cleanDiscordMarkdown(msg.text ?? '');
+
+  if (shouldSendPlainTextReply(msg)) {
+    const allowedMentions = {
+      parse: [] as ('roles' | 'users' | 'everyone')[],
+      roles: msg.allowedMentionIds?.roles ?? [],
+      users: msg.allowedMentionIds?.users ?? [],
+    };
+
+    if (msg.files?.length) {
+      const files = msg.files.slice(0, 10);
+      const builders = files.map((f) => {
+        if (f.path) return new AttachmentBuilder(f.path, { name: f.name });
+        const data =
+          typeof f.content === 'string'
+            ? Buffer.from(f.content, 'utf8')
+            : (f.content ?? Buffer.alloc(0));
+        return new AttachmentBuilder(data, { name: f.name });
+      });
+      const chunks = buildPlainReplyChunks(member, msg, text, guildId);
+      const effectiveChunks = chunks.length ? chunks : [''];
+      const ids: string[] = [];
+      for (let i = 0; i < effectiveChunks.length; i++) {
+        const isLast = i === effectiveChunks.length - 1;
+        const content = effectiveChunks[i]!;
+        const sent = await webhook.send({
+          username,
+          avatarURL,
+          threadId,
+          allowedMentions,
+          ...(content ? { content, flags: MessageFlags.SuppressEmbeds } : {}),
+          ...(isLast ? { files: builders } : {}),
+          ...(isLast && withComponents
+            ? { components: resolvedComponents, withComponents: true }
+            : {}),
+        });
+        ids.push(sent.id);
+      }
+      return ids;
+    }
+
+    if (!text) return [];
+
+    if (text.length > ATTACHMENT_THRESHOLD) {
+      const preview = `${text.slice(0, 1200).trim()}\n\n…（共 ${text.length} 字，完整内容见附件）`;
+      const file = new AttachmentBuilder(Buffer.from(text, 'utf8'), {
+        name: `${member.alias}-${Date.now()}.md`,
+      });
+      const chunks = buildPlainReplyChunks(member, msg, preview, guildId);
+      const ids: string[] = [];
+      for (let i = 0; i < chunks.length; i++) {
+        const isLast = i === chunks.length - 1;
+        const sent = await webhook.send({
+          username,
+          avatarURL,
+          threadId,
+          content: chunks[i]!,
+          allowedMentions,
+          flags: MessageFlags.SuppressEmbeds,
+          ...(isLast ? { files: [file] } : {}),
+          ...(isLast && withComponents
+            ? { components: resolvedComponents, withComponents: true }
+            : {}),
+        });
+        ids.push(sent.id);
+      }
+      return ids;
+    }
+
+    const chunks = buildPlainReplyChunks(member, msg, text, guildId);
+    const ids: string[] = [];
+    for (let i = 0; i < chunks.length; i++) {
+      const isLast = i === chunks.length - 1;
+      const sent = await webhook.send({
+        username,
+        avatarURL,
+        threadId,
+        content: chunks[i]!,
+        allowedMentions,
+        flags: MessageFlags.SuppressEmbeds,
+        ...(isLast && withComponents
+          ? { components: resolvedComponents, withComponents: true }
+          : {}),
+      });
+      ids.push(sent.id);
+    }
+    return ids;
+  }
+
   const providerIconUrl = providerIcons?.get(member.providerId.toLowerCase())?.url;
   const quoteBanner =
     (msg.style ?? 'reply') !== 'user_echo' ? formatReplyQuoteBanner(msg.replyTo, guildId) : '';
