@@ -18,13 +18,12 @@ import type { Member, OutboundMessage, OutboundReplyRef, OutboundStyle } from '.
 import type { ProviderIconMap } from './avatars.ts';
 import {
   buildCollabQuickRow,
-  buildGroupToSoloRow,
   buildLiveControlsRow,
   buildLiveQueueOnlyRow,
   buildLiveQueueQuickRow,
+  buildMemberReplyRow,
   buildPermissionPromptView,
   buildQuestionPromptView,
-  buildSoloToCollabRow,
 } from './commands.ts';
 import {
   ATTACHMENT_THRESHOLD,
@@ -198,10 +197,9 @@ function resolveWebhookThreadId(member: Member): string | undefined {
 
 function resolveLiveScopeAction(
   member: Member,
-  collabEnabled: boolean,
-): 'solo' | 'collab' | 'group' | 'return_solo' | undefined {
-  if (member.scope === 'group') return 'solo';
-  if (member.scope === 'solo' && collabEnabled) return 'collab';
+  _collabEnabled: boolean,
+): 'control' | 'group' | 'return_solo' | undefined {
+  if (member.scope === 'group' || member.scope === 'solo') return 'control';
   if (member.scope === 'collab') return member.returnScope === 'solo' ? 'return_solo' : 'group';
   return undefined;
 }
@@ -224,20 +222,27 @@ export function resolveOutboundComponents(
     return rows;
   }
   if (msg.quickActions === 'queue_only') {
+    const queueScope =
+      member.scope === 'collab'
+        ? member.returnScope === 'solo'
+          ? 'return_solo'
+          : 'group'
+        : member.scope === 'group'
+          ? 'solo'
+          : collabEnabled
+            ? 'collab'
+            : undefined;
     return queued > 0
       ? [
-          buildLiveQueueOnlyRow(member.id, queued, liveScopeAction, collabEnabled),
+          buildLiveQueueOnlyRow(member.id, queued, queueScope, collabEnabled),
           buildLiveQueueQuickRow(member.id, member.providerId),
         ]
       : undefined;
   }
   if (msg.quickActions === 'clear') return undefined;
-  if ((msg.style ?? 'reply') !== 'system') {
-    if (member.scope === 'group') {
-      return [buildGroupToSoloRow(member.id, collabEnabled)];
-    }
-    if (member.scope === 'solo' && collabEnabled) {
-      return [buildSoloToCollabRow(member.id)];
+  if ((msg.style ?? 'reply') !== 'system' && msg.style !== 'user_echo') {
+    if (member.scope === 'group' || member.scope === 'solo') {
+      return [buildMemberReplyRow(member.id)];
     }
     if (member.scope === 'collab') {
       return [buildCollabQuickRow(member.id, member.returnScope)];
@@ -493,7 +498,20 @@ export async function editViaWebhook(
       : msg.quickActions === 'queue_only' && queued > 0
         ? {
             components: [
-              buildLiveQueueOnlyRow(member.id, queued, liveScopeAction, isCollabEnabled),
+              buildLiveQueueOnlyRow(
+                member.id,
+                queued,
+                member.scope === 'collab'
+                  ? member.returnScope === 'solo'
+                    ? 'return_solo'
+                    : 'group'
+                  : member.scope === 'group'
+                    ? 'solo'
+                    : isCollabEnabled
+                      ? 'collab'
+                      : undefined,
+                isCollabEnabled,
+              ),
               buildLiveQueueQuickRow(member.id, member.providerId),
             ],
             withComponents: true,

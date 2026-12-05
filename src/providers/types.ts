@@ -150,6 +150,19 @@ export type ModelStateSnapshot = {
   supportsEffortSwitch: boolean;
 };
 
+export type AgentSlashCommand = {
+  /** 完整斜杠命令（以 `/` 开头，可附默认参数，如 `/compact` 或 `/compact 保留结论`） */
+  command: string;
+  /** 展示名（缺省使用 command） */
+  label?: string;
+  /** 简短说明（用于下拉选项描述） */
+  description?: string;
+  /** 可选 Emoji 前缀 */
+  emoji?: string;
+  /** 来源：user=配置文件注册 | builtin=Provider 内置 | discovered=本地扫描到的 commands/skills */
+  source?: 'user' | 'builtin' | 'discovered';
+};
+
 export interface AgentProvider {
   readonly id: string;
   readonly displayName: string;
@@ -158,6 +171,14 @@ export interface AgentProvider {
   readonly roleColor: number;
   /** 该 Agent 适配的快捷键清单（供遥控面板与 !key 聊天口令使用） */
   readonly shortcuts?: readonly ProviderShortcut[];
+  /** Provider 原生内置常用斜杠命令（如 Claude 的 /compact /clear，agy 的 /compact /new /plan） */
+  readonly slashCommands?: readonly AgentSlashCommand[];
+  /** 可选：动态扫描该 Provider 本地自定义命令（commands/）与已安装 Skills */
+  discoverSlashCommands?(ctx: {
+    cwd?: string;
+    transcriptPath?: string;
+    env?: NodeJS.ProcessEnv;
+  }): AgentSlashCommand[];
 
   /** 判定某个 tmux pane 前台是否正在运行本 Agent */
   detect(ctx: DetectContext): DetectResult | null;

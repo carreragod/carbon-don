@@ -85,6 +85,11 @@ export const KEYS_REFRESH_PREFIX = 'cd:keys:refresh:';
 export const KEYS_SWITCH_ID = 'cd:keys:switch';
 export const KEYS_MODEL_PREFIX = 'cd:keys:model:';
 export const KEYS_EFFORT_PREFIX = 'cd:keys:effort:';
+export const KEYS_CMD_SELECT_PREFIX = 'cd:keys:cmd:';
+export const KEYS_CMD_CUSTOM_PREFIX = 'cd:keys:cmdc:';
+export const KEYS_CMD_MODAL_PREFIX = 'cd:keys:cmdm:';
+export const CTRL_OPEN_PREFIX = 'cd:ctrl:open:';
+export const CTRL_MODE_PREFIX = 'cd:ctrl:mode:';
 export const LIVE_ESC_PREFIX = 'cd:live:esc:';
 export const LIVE_KEYS_PREFIX = 'cd:live:keys:';
 export const LIVE_WATCH_PREFIX = 'cd:live:watch:';
@@ -2238,6 +2243,152 @@ export function buildPermissionPromptView(
   return { embeds: [embed], components };
 }
 
+export function buildMemberReplyRow(memberId: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${LIVE_KEYS_PREFIX}${memberId}`)
+      .setLabel('遥控')
+      .setEmoji('🎛️')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`${CTRL_OPEN_PREFIX}${memberId}`)
+      .setLabel('控制')
+      .setEmoji('⚙️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+}
+
+/**
+ * 渲染小弟的「⚙️ 控制」合集面板（Ephemeral Components V2）：
+ * 收纳房间切换（单聊/事务所/议事厅）、推送级别（过程/答复/静音）、遥控与退场操作。
+ */
+export function buildMemberControlPanel(
+  member: Member,
+  opts: {
+    collabEnabled?: boolean;
+    providerIcons?: ProviderIconMap;
+    statusNote?: string;
+  } = {},
+): {
+  components: ContainerBuilder[];
+  flags: MessageFlags.IsComponentsV2;
+} {
+  const icon = providerMention(member.providerId, member.emoji, opts.providerIcons);
+  const coord = encodePaneRef(member.paneId, member.nodeId);
+  const container = new ContainerBuilder().setAccentColor(member.roleColor || 0x5865f2);
+
+  const headerLines = [
+    `### ⚙️ 控制 · ${icon} **${member.alias}** \`${coord}\``,
+    `-# ${formatScopeLabel(member.scope)} · 推送：**${MODE_LABELS[member.notifyMode]}**`,
+  ];
+  if (opts.statusNote) {
+    headerLines.push(`-# ${opts.statusNote}`);
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerLines.join('\n')));
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+  );
+
+  // Row 1: 房间流转（单聊 / 事务所 / 议事厅）
+  const scopeRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+  if (member.scope === 'group') {
+    scopeRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}s:${member.id}`)
+        .setLabel('转单聊')
+        .setEmoji('💬')
+        .setStyle(ButtonStyle.Secondary),
+    );
+    if (opts.collabEnabled) {
+      scopeRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${member.id}`)
+          .setLabel('进议事厅')
+          .setEmoji('🏛️')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
+  } else if (member.scope === 'solo') {
+    scopeRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}g:${member.id}`)
+        .setLabel('退回事务所')
+        .setEmoji('🏠')
+        .setStyle(ButtonStyle.Secondary),
+    );
+    if (opts.collabEnabled) {
+      scopeRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${member.id}`)
+          .setLabel('进议事厅')
+          .setEmoji('🏛️')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
+  } else {
+    const ret = collabReturnMeta(member.returnScope);
+    scopeRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}${ret.code}:${member.id}`)
+        .setLabel(ret.label)
+        .setEmoji(ret.emoji)
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+  container.addActionRowComponents(scopeRow);
+
+  // Row 2: 推送级别一键切换
+  container.addActionRowComponents(
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${CTRL_MODE_PREFIX}${member.id}:verbose`)
+        .setLabel('过程')
+        .setEmoji('🔍')
+        .setStyle(member.notifyMode === 'verbose' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+        .setDisabled(member.notifyMode === 'verbose'),
+      new ButtonBuilder()
+        .setCustomId(`${CTRL_MODE_PREFIX}${member.id}:reply`)
+        .setLabel('答复')
+        .setEmoji('💬')
+        .setStyle(member.notifyMode === 'reply' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+        .setDisabled(member.notifyMode === 'reply'),
+      new ButtonBuilder()
+        .setCustomId(`${CTRL_MODE_PREFIX}${member.id}:quiet`)
+        .setLabel('静音')
+        .setEmoji('🔇')
+        .setStyle(member.notifyMode === 'quiet' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+        .setDisabled(member.notifyMode === 'quiet'),
+    ),
+  );
+
+  // Row 3: 遥控 / 退场 / 关闭
+  container.addActionRowComponents(
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${LIVE_KEYS_PREFIX}${member.id}`)
+        .setLabel('遥控')
+        .setEmoji('🎛️')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`${DISMISS_BTN_PREFIX}${member.id}`)
+        .setLabel('退出群聊')
+        .setEmoji('🚪')
+        .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(PEEK_CLOSE_ID)
+        .setLabel('关闭')
+        .setEmoji('✖️')
+        .setStyle(ButtonStyle.Secondary),
+    ),
+  );
+
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+  };
+}
+
 export function buildGroupToSoloRow(
   memberId: string,
   collabEnabled = false,
@@ -2378,7 +2529,7 @@ export function buildCollabChannelPicker(
 export function buildLiveControlsRow(
   memberId: string,
   queuedCount = 0,
-  scopeAction?: boolean | 'solo' | 'collab' | 'group' | 'return_solo',
+  scopeAction?: boolean | 'solo' | 'collab' | 'group' | 'return_solo' | 'control',
   watchToggle?: 'expand' | 'collapse',
 ): ActionRowBuilder<ButtonBuilder> {
   const action = scopeAction === true ? 'solo' : scopeAction || undefined;
@@ -2442,6 +2593,14 @@ export function buildLiveControlsRow(
         .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}s:${memberId}`)
         .setLabel('退回单聊')
         .setEmoji('💬')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  } else if (action === 'control') {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${CTRL_OPEN_PREFIX}${memberId}`)
+        .setLabel('控制')
+        .setEmoji('⚙️')
         .setStyle(ButtonStyle.Secondary),
     );
   } else if (action === 'group') {
@@ -2746,6 +2905,23 @@ export function buildQueuePanel(
   return { embeds: [embed], components };
 }
 
+export function buildCustomSlashCommandModal(memberId: string, alias: string): ModalBuilder {
+  const modal = new ModalBuilder()
+    .setCustomId(`${KEYS_CMD_MODAL_PREFIX}${memberId}`)
+    .setTitle(`发送 /命令 → ${alias}`.slice(0, 45));
+
+  const cmdInput = new TextInputBuilder()
+    .setCustomId('command')
+    .setLabel('Agent 斜杠命令（可带参数，自动补前导 /）')
+    .setPlaceholder('例如：/compact、/compact 保留核心结论、/new、/clear')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(180);
+
+  modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(cmdInput));
+  return modal;
+}
+
 export function buildCustomKeyModal(memberId: string, alias: string): ModalBuilder {
   const modal = new ModalBuilder()
     .setCustomId(`${KEYS_MODAL_PREFIX}${memberId}`)
@@ -2837,7 +3013,7 @@ export function buildKeysPanel(
   if (opts.statusNote) {
     headerLines.push(`-# ${opts.statusNote}`);
   }
-  headerLines.push(`-# ${legend ? `${legend} · ` : ''}聊天发 !esc / !alt-m 也生效`);
+  headerLines.push(`-# ${legend ? `${legend} · ` : ''}聊天发 //compact 可直通命令，!esc 急停`);
 
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerLines.join('\n')));
 
@@ -2911,6 +3087,34 @@ export function buildKeysPanel(
     );
   }
 
+  const slashCmds = view.slashCommands ?? [];
+  if (slashCmds.length > 0) {
+    const cmdOptions = slashCmds.slice(0, 25).map((c) => {
+      const prefix = c.emoji ? `${c.emoji} ` : c.source === 'user' ? '⭐ ' : '';
+      const rawLabel =
+        c.label && c.label !== c.command ? `${prefix}${c.label} (${c.command})` : `${prefix}${c.command}`;
+      const descBase =
+        c.description ||
+        (c.source === 'user' ? '自定义常用命令' : c.source === 'discovered' ? '本地扫描命令/Skill' : '内置命令');
+      return {
+        label: rawLabel.slice(0, 100),
+        description: descBase.slice(0, 100),
+        value: c.command.slice(0, 100),
+      };
+    });
+    container.addActionRowComponents(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`${KEYS_CMD_SELECT_PREFIX}${member.id}`)
+          .setPlaceholder(`⚡ 执行 ${member.displayName} 命令（/compact、/new、/clear…）`.slice(0, 150))
+          .addOptions(cmdOptions),
+      ),
+    );
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+    );
+  }
+
   if (primaryShortcuts.length) {
     const row1 = new ActionRowBuilder<MessageActionRowComponentBuilder>();
     for (const sc of primaryShortcuts) {
@@ -2939,8 +3143,13 @@ export function buildKeysPanel(
 
   const row3 = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     new ButtonBuilder()
+      .setCustomId(`${KEYS_CMD_CUSTOM_PREFIX}${member.id}`)
+      .setLabel('/命令')
+      .setEmoji('⚡')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
       .setCustomId(`${KEYS_CUSTOM_PREFIX}${member.id}`)
-      .setLabel('自定义')
+      .setLabel('按键')
       .setEmoji('🚀')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()

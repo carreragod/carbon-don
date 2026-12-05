@@ -15,6 +15,7 @@ import {
   buildLiveControlsRow,
   buildLiveQueueOnlyRow,
   buildLiveQueueQuickRow,
+  buildMemberControlPanel,
   buildModePanel,
   buildPeekPanel,
   buildPermissionPromptView,
@@ -1007,13 +1008,14 @@ describe('Discord Format', () => {
     for (const msg of [
       { text: '普通答复' },
       { style: 'error' as const, text: '报错' },
-      { style: 'user_echo' as const, text: '终端输入' },
     ]) {
       const rows = resolveOutboundComponents(grpMember, msg);
       assert.ok(rows?.length === 1);
       const serialized = JSON.stringify(rows[0]!.toJSON());
-      assert.ok(serialized.includes('cd:scope:s:m_g'), `expected solo button for ${JSON.stringify(msg)}`);
+      assert.ok(serialized.includes('cd:live:keys:m_g'), `expected keys button for ${JSON.stringify(msg)}`);
+      assert.ok(serialized.includes('cd:ctrl:open:m_g'), `expected control button for ${JSON.stringify(msg)}`);
     }
+    assert.equal(resolveOutboundComponents(grpMember, { style: 'user_echo', text: '终端输入' }), undefined);
 
     // 实况进展卡有排队消息时，自动在第二行挂 [📥 输进终端 #1] 与 [⚡ Alt+M 立即发 #1]
     // 同时支持 watchToggle='expand'/'collapse'（且最多 5 个按钮不超 Discord 上限）
@@ -1028,7 +1030,7 @@ describe('Discord Format', () => {
     const liveRow1Json = liveWithQueue![0]!.toJSON() as { components?: unknown[] };
     assert.ok((liveRow1Json.components?.length ?? 0) <= 5);
     const liveRow1 = JSON.stringify(liveRow1Json);
-    assert.ok(liveRow1.includes('cd:scope:s:m_g'));
+    assert.ok(liveRow1.includes('cd:ctrl:open:m_g'));
     assert.ok(liveRow1.includes('cd:live:watch:on:m_g'));
     assert.ok(liveRow1.includes('看过程'));
     assert.ok(liveRow1.includes('✋') && liveRow1.includes('🎛️'));
@@ -1078,16 +1080,20 @@ describe('Discord Format', () => {
 
     assert.equal(resolveOutboundComponents(grpMember, { style: 'system', text: '已退出' }), undefined);
     assert.equal(resolveOutboundComponents(grpMember, { text: '定格', quickActions: 'clear' }), undefined);
-    assert.equal(resolveOutboundComponents(soloMember, { text: '单聊答复' }), undefined);
+    const soloReplyRows = resolveOutboundComponents(soloMember, { text: '单聊答复' });
+    assert.equal(soloReplyRows?.length, 1);
+    const soloReplyStr = JSON.stringify(soloReplyRows![0]!.toJSON());
+    assert.ok(soloReplyStr.includes('cd:live:keys:m_s'));
+    assert.ok(soloReplyStr.includes('cd:ctrl:open:m_s'));
     const soloLive = resolveOutboundComponents(soloMember, {
       text: '单聊实况',
       quickActions: 'live_controls',
       queuedCount: 0,
     });
     assert.ok(soloLive?.length === 1);
-    assert.ok(!JSON.stringify(soloLive[0]!.toJSON()).includes('cd:scope:s:'));
+    assert.ok(JSON.stringify(soloLive[0]!.toJSON()).includes('cd:ctrl:open:m_s'));
 
-    // 启用议事厅（collabEnabled）后：事务所/单聊消息带「进议事厅」，议事厅消息带「退回事务所」+「退出群聊」
+    // 启用议事厅（collabEnabled）后：事务所/单聊消息统一收拢为「遥控 + 控制」；控制菜单内收纳转单聊/进议事厅/退回事务所/推送模式；议事厅消息带「退回事务所」+「退出群聊」
     const collabMember = {
       ...grpMember,
       id: 'm_col',
@@ -1099,15 +1105,16 @@ describe('Discord Format', () => {
     });
     assert.equal(grpCollabRows?.length, 1);
     const grpCollabStr = JSON.stringify(grpCollabRows![0]!.toJSON());
-    assert.ok(grpCollabStr.includes('cd:scope:s:m_g'));
-    assert.ok(grpCollabStr.includes('cd:scope:c:m_g'));
+    assert.ok(grpCollabStr.includes('cd:live:keys:m_g'));
+    assert.ok(grpCollabStr.includes('cd:ctrl:open:m_g'));
 
     const soloCollabRows = resolveOutboundComponents(soloMember, { text: '单聊答复' }, undefined, {
       collabEnabled: true,
     });
     assert.equal(soloCollabRows?.length, 1);
     const soloCollabStr = JSON.stringify(soloCollabRows![0]!.toJSON());
-    assert.ok(soloCollabStr.includes('cd:scope:c:m_s'));
+    assert.ok(soloCollabStr.includes('cd:live:keys:m_s'));
+    assert.ok(soloCollabStr.includes('cd:ctrl:open:m_s'));
 
     const collabReplyRows = resolveOutboundComponents(
       collabMember,
@@ -1129,7 +1136,7 @@ describe('Discord Format', () => {
     assert.equal(soloLiveCollab?.length, 2);
     const soloLiveRow1 = soloLiveCollab![0]!.toJSON() as { components?: unknown[] };
     assert.ok((soloLiveRow1.components?.length ?? 0) <= 5);
-    assert.ok(JSON.stringify(soloLiveRow1).includes('cd:scope:c:m_s'));
+    assert.ok(JSON.stringify(soloLiveRow1).includes('cd:ctrl:open:m_s'));
 
     const collabLive = resolveOutboundComponents(
       collabMember,
@@ -1373,5 +1380,85 @@ describe('Discord Format', () => {
       assert.equal(frozen.components.length, 0, `${status} should remove all buttons`);
       assert.equal(frozen.embeds[0]!.toJSON().author?.name, expectedTitle);
     }
+  });
+
+  it('renders control menu panel and /keys panel with agent slash commands under Discord 40-node V2 limit', () => {
+    const countV2Nodes = (nodes: unknown[]): number => {
+      let total = 0;
+      const walk = (n: unknown) => {
+        if (!n || typeof n !== 'object') return;
+        total++;
+        const kids = (n as { components?: unknown[] }).components;
+        if (Array.isArray(kids)) for (const k of kids) walk(k);
+      };
+      for (const n of nodes) walk(n);
+      return total;
+    };
+    const member = {
+      id: 'm_ctrl',
+      alias: 'review克酱',
+      providerId: 'claude',
+      displayName: 'Claude Code',
+      emoji: '🍵',
+      roleColor: 0xf47067,
+      scope: 'solo' as const,
+      notifyMode: 'reply' as const,
+      paneId: '%50',
+      panePid: 1,
+      paneTty: '/dev/pts/50',
+      paneDisplay: 'review · claude · %50',
+      cwd: '/tmp',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+
+    const ctrlSolo = buildMemberControlPanel(member, { collabEnabled: true });
+    assert.equal(ctrlSolo.flags, MessageFlags.IsComponentsV2);
+    const ctrlSoloJson = ctrlSolo.components.map((c) => c.toJSON());
+    assert.ok(countV2Nodes(ctrlSoloJson) <= 40);
+    const ctrlSoloStr = JSON.stringify(ctrlSoloJson);
+    assert.ok(ctrlSoloStr.includes('cd:scope:g:m_ctrl'));
+    assert.ok(ctrlSoloStr.includes('cd:scope:c:m_ctrl'));
+    assert.ok(ctrlSoloStr.includes('cd:ctrl:mode:m_ctrl:verbose'));
+    assert.ok(ctrlSoloStr.includes('cd:ctrl:mode:m_ctrl:reply'));
+    assert.ok(ctrlSoloStr.includes('cd:ctrl:mode:m_ctrl:quiet'));
+    assert.ok(ctrlSoloStr.includes('cd:live:keys:m_ctrl'));
+    assert.ok(ctrlSoloStr.includes('cd:dismiss:m_ctrl'));
+
+    const ctrlGroup = buildMemberControlPanel({ ...member, scope: 'group' }, { collabEnabled: true });
+    const ctrlGroupStr = JSON.stringify(ctrlGroup.components.map((c) => c.toJSON()));
+    assert.ok(ctrlGroupStr.includes('cd:scope:s:m_ctrl'));
+    assert.ok(ctrlGroupStr.includes('cd:scope:c:m_ctrl'));
+
+    const keysPanel = buildKeysPanel(
+      {
+        member,
+        shortcuts: agyProvider.shortcuts ?? [],
+        slashCommands: [
+          { command: '/compact', emoji: '🗜️', description: '压缩上下文', source: 'builtin' },
+          { command: '/clear', emoji: '🧹', description: '清空会话', source: 'builtin' },
+          { command: '/ship-pr', label: '发PR', source: 'user' },
+        ],
+        screenTail: '',
+        modelState: {
+          currentModelLabel: 'Opus 5.5',
+          currentFamilyId: 'opus',
+          currentEffort: 'high',
+          models: [{ id: 'opus', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }],
+          availableEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+          supportsModelSwitch: true,
+          supportsEffortSwitch: true,
+        },
+      },
+      { allMembers: [member, { ...member, id: 'm_2', alias: '另一个' }] },
+    );
+    const keysJson = keysPanel.components.map((c) => c.toJSON());
+    const totalNodes = countV2Nodes(keysJson);
+    assert.ok(totalNodes <= 40, `/keys panel V2 nodes ${totalNodes} exceeded 40`);
+    const keysStr = JSON.stringify(keysJson);
+    assert.ok(keysStr.includes('cd:keys:cmd:m_ctrl'));
+    assert.ok(keysStr.includes('cd:keys:cmdc:m_ctrl'));
+    assert.ok(keysStr.includes('/compact'));
+    assert.ok(keysStr.includes('发PR (/ship-pr)'));
   });
 });

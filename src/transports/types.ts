@@ -6,6 +6,7 @@
  */
 
 import type {
+  AgentSlashCommand,
   ModelStateSnapshot,
   PromptQuestion,
   ProviderShortcut,
@@ -376,6 +377,7 @@ export type PaneContextPreview = {
 export type MemberKeysView = {
   member: Member;
   shortcuts: readonly ProviderShortcut[];
+  slashCommands?: readonly AgentSlashCommand[];
   screenTail: string;
   modelState?: ModelStateSnapshot;
   usage?: UsageSnapshot;
@@ -388,6 +390,7 @@ export type SendKeyResult =
       display: string;
       description?: string;
       shortcuts: readonly ProviderShortcut[];
+      slashCommands?: readonly AgentSlashCommand[];
       screenTail: string;
       modelState?: ModelStateSnapshot;
       usage?: UsageSnapshot;
@@ -487,6 +490,10 @@ export type TransportHandlers = {
   onSwitchEffortAction?(args: {
     target: string;
     effort: string;
+  }): Promise<SwitchModelResult>;
+  onRunSlashCommandAction?(args: {
+    target: string;
+    command: string;
   }): Promise<SwitchModelResult>;
   getPendingQuestion?(askId: string): QuestionPromptPayload | null;
   onQuestionSelect?(args: {

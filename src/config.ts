@@ -7,6 +7,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { AgentSlashCommand } from './providers/types.ts';
 import type { TmuxQuickCommand } from './transports/types.ts';
 
 export type Config = {
@@ -214,6 +215,190 @@ export function loadTmuxQuickCommands(
     }
   }
   pushAll(parseTmuxQuickCommandsEnv(values.TMUX_QUICK_COMMANDS));
+  return out;
+}
+
+const MAX_AGENT_QUICK_COMMANDS = 25;
+
+function normalizeSlashCommand(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return null;
+  const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  if (normalized.length < 2 || normalized.length > 95) return null;
+  return normalized;
+}
+
+function parseAgentCommandList(
+  items: unknown,
+  providerFilter: string | undefined,
+  out: AgentSlashCommand[],
+  seen: Set<string>,
+): void {
+  if (!Array.isArray(items)) return;
+  const targetProvider = providerFilter?.trim().toLowerCase();
+  for (const item of items) {
+    let command = '';
+    let label: string | undefined;
+    let description: string | undefined;
+    let emoji: string | undefined;
+    let itemProvider: string | undefined;
+
+    if (typeof item === 'string') {
+      command = item.trim();
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      command = typeof obj.command === 'string' ? obj.command.trim() : '';
+      label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : undefined;
+      description =
+        typeof obj.description === 'string' && obj.description.trim()
+          ? obj.description.trim()
+          : undefined;
+      emoji = typeof obj.emoji === 'string' && obj.emoji.trim() ? obj.emoji.trim() : undefined;
+      itemProvider =
+        typeof obj.provider === 'string' && obj.provider.trim()
+          ? obj.provider.trim().toLowerCase()
+          : undefined;
+    }
+
+    if (targetProvider && itemProvider && itemProvider !== 'common' && itemProvider !== targetProvider) {
+      continue;
+    }
+    const normalized = normalizeSlashCommand(command);
+    if (!normalized) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      command: normalized,
+      ...(label ? { label: label.slice(0, 60) } : {}),
+      ...(description ? { description: description.slice(0, 90) } : {}),
+      ...(emoji ? { emoji } : {}),
+      source: 'user',
+    });
+    if (out.length >= MAX_AGENT_QUICK_COMMANDS) break;
+  }
+}
+
+/**
+ * 解析 `~/.config/silico/agent-commands.json`：
+ *  - 分组对象写法：`{ "claude": ["/ship-pr", { "command": "/compact 保留结论", "label": "精简压缩" }], "agy": ["/goal"], "common": [...] }`
+ *  - 扁平数组写法：`["/compact 保留结论", { "command": "/ship-pr", "provider": "claude" }]`
+ */
+export function parseAgentQuickCommandsJson(
+  raw: unknown,
+  providerId?: string,
+): AgentSlashCommand[] {
+  const out: AgentSlashCommand[] = [];
+  const seen = new Set<string>();
+  const target = providerId?.trim().toLowerCase();
+
+  if (Array.isArray(raw)) {
+    parseAgentCommandList(raw, target, out, seen);
+    return out;
+  }
+  if (raw && typeof raw === 'object') {
+    const map = raw as Record<string, unknown>;
+    if (target) {
+      for (const [k, v] of Object.entries(map)) {
+        if (k.trim().toLowerCase() === target) {
+          parseAgentCommandList(v, target, out, seen);
+        }
+      }
+    }
+    if (map.common) {
+      parseAgentCommandList(map.common, target, out, seen);
+    }
+    if (!target) {
+      for (const [k, v] of Object.entries(map)) {
+        if (k === 'common') continue;
+        parseAgentCommandList(v, undefined, out, seen);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 解析 `.env` 中的 `AGENT_QUICK_COMMANDS`：
+ *  - 写法：`精简压缩=>/compact 保留结论,claude:/ship-pr,agy:深度规划=>/plan`
+ */
+export function parseAgentQuickCommandsEnv(
+  raw: string | undefined,
+  providerId?: string,
+): AgentSlashCommand[] {
+  if (!raw?.trim()) return [];
+  const target = providerId?.trim().toLowerCase();
+  const out: AgentSlashCommand[] = [];
+  const seen = new Set<string>();
+
+  for (const part of raw.split(',')) {
+    let entry = part.trim();
+    if (!entry) continue;
+    let scopedProvider: string | undefined;
+    const scopeMatch = /^([a-zA-Z][a-zA-Z0-9_-]{1,20}):(.*)$/.exec(entry);
+    if (scopeMatch && !entry.startsWith('/')) {
+      scopedProvider = scopeMatch[1]!.toLowerCase();
+      entry = (scopeMatch[2] ?? '').trim();
+    }
+    if (target && scopedProvider && scopedProvider !== 'common' && scopedProvider !== target) {
+      continue;
+    }
+    const arrow = entry.indexOf('=>');
+    let label: string | undefined;
+    let cmdRaw: string;
+    if (arrow > 0) {
+      label = entry.slice(0, arrow).trim() || undefined;
+      cmdRaw = entry.slice(arrow + 2).trim();
+    } else {
+      cmdRaw = entry;
+    }
+    const normalized = normalizeSlashCommand(cmdRaw);
+    if (!normalized) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      command: normalized,
+      ...(label ? { label: label.slice(0, 60) } : {}),
+      source: 'user',
+    });
+    if (out.length >= MAX_AGENT_QUICK_COMMANDS) break;
+  }
+  return out;
+}
+
+/**
+ * 热读取用户自定义的 Agent 快捷斜杠命令（`agent-commands.json` 优先，并与 `.env` 中的 `AGENT_QUICK_COMMANDS` 合并去重）。
+ */
+export function loadAgentQuickCommands(
+  homeDir: string | undefined,
+  providerId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): AgentSlashCommand[] {
+  const effectiveEnv = homeDir ? { ...env, SILICO_HOME: homeDir } : env;
+  const { homeDir: resolvedHome, values } = loadMergedEnv(effectiveEnv);
+  const out: AgentSlashCommand[] = [];
+  const seen = new Set<string>();
+  const pushAll = (items: AgentSlashCommand[]) => {
+    for (const item of items) {
+      const key = item.command.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+      if (out.length >= MAX_AGENT_QUICK_COMMANDS) break;
+    }
+  };
+
+  const jsonPath = join(resolvedHome, 'agent-commands.json');
+  if (existsSync(jsonPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(jsonPath, 'utf8')) as unknown;
+      pushAll(parseAgentQuickCommandsJson(parsed, providerId));
+    } catch {
+      /* 忽略格式损坏的 JSON */
+    }
+  }
+  pushAll(parseAgentQuickCommandsEnv(values.AGENT_QUICK_COMMANDS, providerId));
   return out;
 }
 

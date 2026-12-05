@@ -368,4 +368,84 @@ describe('Provider shortcuts & !key routing', () => {
       assert.equal(r1.keySpec, 'alt-m');
     }
   });
+
+  it('unescapes //command chat passthrough to /command for owner in solo & group while leaving comments and external peers untouched', () => {
+    const reg = new MemberRegistry();
+    reg.upsert(makeMember({ id: 'm_g', alias: '阿强', paneId: '%1', roleId: 'r1', scope: 'group' }));
+    reg.upsert(
+      makeMember({ id: 'm_s', alias: '单聊克', paneId: '%2', scope: 'solo', threadId: 'ch_solo' }),
+    );
+    reg.upsert(
+      makeMember({
+        id: 'm_c',
+        alias: '议事员',
+        paneId: '%3',
+        roleId: 'r3',
+        scope: 'collab',
+        collabChannelId: 'ch_collab',
+      }),
+    );
+
+    const soloCompact = routeInboundMessage(
+      {
+        userId: 'u_boss',
+        channelId: 'ch_solo',
+        threadId: 'ch_solo',
+        messageId: 'm1',
+        mentionedRoleIds: [],
+        text: '//compact 保留核心结论',
+        attachments: [],
+      },
+      reg,
+    );
+    assert.deepEqual(
+      soloCompact.kind === 'deliver' ? soloCompact.text : null,
+      '/compact 保留核心结论',
+    );
+
+    const grpNew = routeInboundMessage(
+      {
+        userId: 'u_boss',
+        channelId: 'ch_main',
+        messageId: 'm2',
+        mentionedRoleIds: ['r1'],
+        text: '<@&r1> //new',
+        attachments: [],
+      },
+      reg,
+    );
+    assert.deepEqual(grpNew.kind === 'deliver' ? grpNew.text : null, '/new');
+
+    const jsComment = routeInboundMessage(
+      {
+        userId: 'u_boss',
+        channelId: 'ch_solo',
+        threadId: 'ch_solo',
+        messageId: 'm3',
+        mentionedRoleIds: [],
+        text: '// todo fix this comment',
+        attachments: [],
+      },
+      reg,
+    );
+    assert.deepEqual(
+      jsComment.kind === 'deliver' ? jsComment.text : null,
+      '// todo fix this comment',
+    );
+
+    const extPeer = routeInboundMessage(
+      {
+        userId: 'u_ext',
+        channelId: 'ch_collab',
+        isCollab: true,
+        senderPeer: { id: 'user:u_ext', kind: 'user', discordId: 'u_ext', displayName: 'Sam' },
+        messageId: 'm4',
+        mentionedRoleIds: ['r3'],
+        text: '<@&r3> //clear',
+        attachments: [],
+      },
+      reg,
+    );
+    assert.deepEqual(extPeer.kind === 'deliver' ? extPeer.text : null, '//clear');
+  });
 });

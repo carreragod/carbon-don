@@ -1960,4 +1960,129 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('merges user agent-commands.json + provider built-ins + discovered skills and executes slash commands safely', async () => {
+    registerProvider(claudeProvider);
+    registerProvider(agyProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-agent-cmds-'));
+    const homeDir = join(dir, 'silico-home');
+    const projDir = join(dir, 'proj');
+    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(join(projDir, '.claude', 'commands', 'git'), { recursive: true });
+    mkdirSync(join(projDir, '.claude', 'skills', 'ship-pr'), { recursive: true });
+    mkdirSync(join(projDir, '.gemini', 'skills', 'my-agy-skill'), { recursive: true });
+
+    writeFileSync(
+      join(homeDir, 'agent-commands.json'),
+      JSON.stringify({
+        common: [{ command: '/compact 保留关键结论', label: '精简压缩', emoji: '✂️' }],
+        claude: ['/custom-cl'],
+        agy: ['/custom-agy'],
+      }),
+    );
+    writeFileSync(
+      join(projDir, '.claude', 'commands', 'git', 'sync.md'),
+      '---\ndescription: 同步主分支代码\n---\n# sync',
+    );
+    writeFileSync(
+      join(projDir, '.claude', 'skills', 'ship-pr', 'SKILL.md'),
+      '---\nname: ship-pr\ndescription: 一键提交并创建 PR\n---\n',
+    );
+    writeFileSync(
+      join(projDir, '.gemini', 'skills', 'my-agy-skill', 'SKILL.md'),
+      '---\nname: my-agy-skill\ndescription: 自定义 agy 技能\n---\n',
+    );
+
+    const transport = new MockTransport();
+    const registry = new MemberRegistry(join(dir, 'state.json'));
+    const sent: { paneId: string; text: string }[] = [];
+
+    const hub = new CarbonDonHub({
+      config: {
+        homeDir,
+        allowedUsers: ['u_boss'],
+        sessionAllowlist: [],
+        reaperIntervalMs: 0,
+        watcherIntervalMs: 0,
+      },
+      registry,
+      transport,
+      verifyPresence: async () => 'ok',
+      sendKeysFn: async (paneId, text) => {
+        sent.push({ paneId, text });
+      },
+      capturePaneFn: async () => '',
+      modelSwitchWaitMs: 0,
+    });
+
+    const claudeMember: Member = {
+      id: 'm_cl_cmd',
+      alias: '克酱',
+      providerId: 'claude',
+      displayName: 'Claude Code',
+      emoji: '🟠',
+      roleColor: 0xfb6f5f,
+      scope: 'solo',
+      notifyMode: 'reply',
+      paneId: '%61',
+      panePid: 6100,
+      paneTty: '/dev/pts/61',
+      paneDisplay: 'work · claude · %61',
+      cwd: projDir,
+      threadId: 'ch_cl',
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    const agyMember: Member = {
+      ...claudeMember,
+      id: 'm_agy_cmd',
+      alias: '基米',
+      providerId: 'agy',
+      displayName: 'agy',
+      emoji: '🔵',
+      paneId: '%62',
+      threadId: 'ch_agy',
+    };
+    registry.upsert(claudeMember);
+    registry.upsert(agyMember);
+
+    try {
+      const clCmds = hub.getMemberSlashCommands(claudeMember);
+      const agyCmds = hub.getMemberSlashCommands(agyMember);
+
+      // 1. 用户配置排在最前，且按 provider 隔离
+      assert.equal(clCmds[0]?.command, '/custom-cl');
+      assert.equal(clCmds[1]?.command, '/compact 保留关键结论');
+      assert.ok(!clCmds.some((c) => c.command === '/custom-agy'));
+      assert.equal(agyCmds[0]?.command, '/custom-agy');
+      assert.equal(agyCmds[1]?.command, '/compact 保留关键结论');
+      assert.ok(!agyCmds.some((c) => c.command === '/custom-cl'));
+
+      // 2. Provider 内置命令区分（Claude 有 /clear，agy 有 /new）
+      assert.ok(clCmds.some((c) => c.command === '/clear' && c.source === 'builtin'));
+      assert.ok(!clCmds.some((c) => c.command === '/new'));
+      assert.ok(agyCmds.some((c) => c.command === '/new' && c.source === 'builtin'));
+
+      // 3. 本地 commands/ 与 skills/ 自动扫描发现
+      assert.ok(clCmds.some((c) => c.command === '/git:sync' && c.source === 'discovered'));
+      assert.ok(clCmds.some((c) => c.command === '/ship-pr' && c.source === 'discovered'));
+      assert.ok(agyCmds.some((c) => c.command === '/my-agy-skill' && c.source === 'discovered'));
+
+      // 4. 执行斜杠命令（自动补前导 /，运行中安全拦截）
+      const r1 = await hub.runMemberSlashCommand(claudeMember.id, 'compact');
+      assert.equal(r1.ok, true);
+      assert.deepEqual(sent.at(-1), { paneId: '%61', text: '/compact' });
+
+      const r2 = await hub.runMemberSlashCommand(agyMember.id, '/new');
+      assert.equal(r2.ok, true);
+      assert.deepEqual(sent.at(-1), { paneId: '%62', text: '/new' });
+
+      hub.liveProgress.beginTurn(claudeMember.id, { active: true, compact: true });
+      const rBusy = await hub.runMemberSlashCommand(claudeMember.id, '/clear');
+      assert.equal(rBusy.ok, false);
+    } finally {
+      hub.watcher.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

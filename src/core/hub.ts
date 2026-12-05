@@ -21,7 +21,7 @@ import {
   type NodeToHubFrame,
   type SerializedFilePayload,
 } from '../cluster/protocol.ts';
-import { loadTmuxQuickCommands } from '../config.ts';
+import { loadAgentQuickCommands, loadTmuxQuickCommands } from '../config.ts';
 import { logger } from '../infra/logger.ts';
 import {
   capturePane,
@@ -39,6 +39,7 @@ import {
 import { getProvider, listProviders } from '../providers/registry.ts';
 import { COMMON_NAV_SHORTCUTS, resolveKeySpec } from '../providers/shortcuts.ts';
 import type {
+  AgentSlashCommand,
   ChatEntry,
   ModelStateSnapshot,
   PromptQuestion,
@@ -1489,6 +1490,7 @@ export class CarbonDonHub {
       }),
       onSwitchModelAction: (args) => this.switchMemberModel(args.target, args.familyId),
       onSwitchEffortAction: (args) => this.switchMemberEffort(args.target, args.effort),
+      onRunSlashCommandAction: (args) => this.runMemberSlashCommand(args.target, args.command),
       getPendingQuestion: (askId) => this.getPendingQuestion(askId),
       onQuestionSelect: (args) => this.handleQuestionSelect(args),
       onQuestionSubmit: (args) => this.handleQuestionSubmit(args),
@@ -2513,6 +2515,42 @@ export class CarbonDonHub {
     }
   }
 
+  getMemberSlashCommands(member: Member): AgentSlashCommand[] {
+    const provider = getProvider(member.providerId);
+    const out: AgentSlashCommand[] = [];
+    const seen = new Set<string>();
+    const pushAll = (items: readonly AgentSlashCommand[] | undefined) => {
+      if (!items?.length) return;
+      for (const item of items) {
+        const cmd = item.command.trim();
+        if (!cmd) continue;
+        const key = cmd.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(item);
+        if (out.length >= 25) return;
+      }
+    };
+
+    if (this.#cfg.homeDir) {
+      pushAll(loadAgentQuickCommands(this.#cfg.homeDir, member.providerId));
+    }
+    pushAll(provider?.slashCommands);
+    if (!member.nodeId && provider?.discoverSlashCommands) {
+      try {
+        pushAll(
+          provider.discoverSlashCommands({
+            cwd: member.cwd,
+            transcriptPath: member.transcriptPath,
+          }),
+        );
+      } catch (err) {
+        log.debug('扫描本地 Agent 命令失败（忽略）', { alias: member.alias, err: String(err) });
+      }
+    }
+    return out;
+  }
+
   async getMemberKeysView(target: string): Promise<MemberKeysView | null> {
     const member = this.registry.findByTarget(target);
     if (!member) return null;
@@ -2523,6 +2561,7 @@ export class CarbonDonHub {
     return {
       member,
       shortcuts: this.getMemberShortcuts(member),
+      slashCommands: this.getMemberSlashCommands(member),
       screenTail,
       modelState,
       usage,
@@ -2602,6 +2641,7 @@ export class CarbonDonHub {
       display: resolved.display,
       description: resolved.description,
       shortcuts,
+      slashCommands: this.getMemberSlashCommands(member),
       screenTail,
       modelState,
       usage,
@@ -2696,6 +2736,7 @@ export class CarbonDonHub {
       view: {
         member,
         shortcuts: this.getMemberShortcuts(member),
+        slashCommands: this.getMemberSlashCommands(member),
         screenTail,
         modelState,
         usage,
@@ -2803,6 +2844,87 @@ export class CarbonDonHub {
       view: {
         member,
         shortcuts: this.getMemberShortcuts(member),
+        slashCommands: this.getMemberSlashCommands(member),
+        screenTail,
+        modelState,
+        usage,
+      },
+    };
+  }
+
+  async runMemberSlashCommand(target: string, rawCommand: string): Promise<SwitchModelResult> {
+    const member = this.registry.findByTarget(target);
+    if (!member) return { ok: false, error: `找不到在场的小弟 \`${target}\`` };
+
+    const trimmed = rawCommand.trim();
+    if (!trimmed || /[\r\n]/.test(trimmed)) {
+      return { ok: false, error: '命令不能为空，且仅支持单行斜杠命令（例如 `/compact`）。' };
+    }
+    const cleanCmd = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+    if (cleanCmd.length < 2 || cleanCmd.length > 200) {
+      return { ok: false, error: '命令长度不合法（1–200 字）。' };
+    }
+
+    if (this.liveProgress.isRunning(member.id)) {
+      return {
+        ok: false,
+        error: `**${member.alias}** 正在思考或执行工具中，请先点「Esc」中断或等本轮完成后再执行命令。`,
+      };
+    }
+
+    const presence = await this.#verifyPresenceForMember(member);
+    if (presence === 'node_offline') {
+      return {
+        ok: false,
+        error: `**${member.alias}** 所在节点 \`${member.nodeId}\` 当前离线，恢复连线后再试。`,
+      };
+    }
+    if (presence !== 'ok') {
+      const reason =
+        presence === 'pane_dead'
+          ? '终端已关闭'
+          : presence === 'fingerprint_mismatch'
+            ? '终端已被其他进程接管'
+            : `${member.displayName} 已退出`;
+      await this.dismissMember(member.id, `💤 ${reason}，自动回收`);
+      return { ok: false, error: `**${member.alias}** ${reason}` };
+    }
+
+    try {
+      await this.#sendKeysForMember(member, cleanCmd, {
+        enter: true,
+        enterDelayMs: 120,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        error: `发送命令失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    if (this.#modelSwitchWaitMs > 0) {
+      await new Promise((r) => setTimeout(r, this.#modelSwitchWaitMs));
+    }
+    const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
+    const modelState = await this.#inspectMemberModelState(member, screenTail);
+    const usage = parseUsageFromScreen(screenTail, member.providerId);
+    this.#usageCache.set(member.id, { usage, at: Date.now() });
+    this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
+    log.info('已向小弟发送 Agent 斜杠命令', {
+      nodeId: member.nodeId,
+      alias: member.alias,
+      paneId: member.paneId,
+      command: cleanCmd,
+    });
+
+    return {
+      ok: true,
+      member,
+      summary: `⚡ 已发送 \`${cleanCmd}\``,
+      view: {
+        member,
+        shortcuts: this.getMemberShortcuts(member),
+        slashCommands: this.getMemberSlashCommands(member),
         screenTail,
         modelState,
         usage,

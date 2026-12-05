@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { COMMON_NAV_SHORTCUTS } from '../shortcuts.ts';
 import type { AgentProvider, ProviderShortcut } from '../types.ts';
+import { AGY_SLASH_COMMANDS, discoverAgySlashCommands } from './commands.ts';
 import { detectAgy } from './detect.ts';
 import { fetchAgyHistory, pollAgyTranscript, resolveAgySessionByPidAsync } from './history.ts';
 import { installAgyHook, uninstallAgyHook } from './hook-config.ts';
@@ -92,6 +93,8 @@ export const agyProvider: AgentProvider = {
   emoji: '🔵',
   roleColor: 0x58a6ff,
   shortcuts: AGY_SHORTCUTS,
+  slashCommands: AGY_SLASH_COMMANDS,
+  discoverSlashCommands: discoverAgySlashCommands,
   detect: detectAgy,
   normalizeHook: normalizeAgyHook,
   pollTranscript: pollAgyTranscript,

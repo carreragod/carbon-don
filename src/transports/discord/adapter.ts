@@ -89,6 +89,7 @@ import {
   buildCollabConfirmCard,
   buildCollabTrustPanel,
   buildCustomKeyModal,
+  buildCustomSlashCommandModal,
   buildDismissRow,
   buildDmDraftCard,
   buildDmDraftEditModal,
@@ -96,6 +97,7 @@ import {
   buildDmStatusPanel,
   buildJoinModal,
   buildKeysPanel,
+  buildMemberControlPanel,
   buildModePanel,
   buildPeekPanel,
   buildQueueEditModal,
@@ -115,6 +117,8 @@ import {
   COLLAB_PICK_SELECT_PREFIX,
   COLLAB_TRUST_BTN_PREFIX,
   COLLAB_TRUST_SELECT_ID,
+  CTRL_MODE_PREFIX,
+  CTRL_OPEN_PREFIX,
   DISMISS_BTN_PREFIX,
   DM_CFG_PREFIX,
   DM_DRAFT_MODAL_PREFIX,
@@ -123,6 +127,9 @@ import {
   formatSwitchScopeResult,
   handleAutocomplete,
   handleSlashCommand,
+  KEYS_CMD_CUSTOM_PREFIX,
+  KEYS_CMD_MODAL_PREFIX,
+  KEYS_CMD_SELECT_PREFIX,
   KEYS_CUSTOM_PREFIX,
   KEYS_EFFORT_PREFIX,
   KEYS_MODAL_PREFIX,
@@ -2647,6 +2654,7 @@ export class DiscordTransport implements ChatTransport {
             {
               member: res.member,
               shortcuts: res.shortcuts,
+              slashCommands: res.slashCommands,
               screenTail: res.screenTail,
               modelState: res.modelState,
               usage: res.usage,
@@ -2695,6 +2703,70 @@ export class DiscordTransport implements ChatTransport {
       await interaction
         .showModal(buildCustomKeyModal(memberId, m?.alias ?? memberId))
         .catch((err) => log.warn('弹出自定义按键弹窗失败', String(err)));
+      return;
+    }
+
+    // /keys 遥控器：弹出自定义 /命令 弹窗
+    if (interaction.isButton() && interaction.customId.startsWith(KEYS_CMD_CUSTOM_PREFIX)) {
+      const memberId = interaction.customId.slice(KEYS_CMD_CUSTOM_PREFIX.length);
+      const m = this.#handlers.listActiveMembers().find((x) => x.id === memberId);
+      await interaction
+        .showModal(buildCustomSlashCommandModal(memberId, m?.alias ?? memberId))
+        .catch((err) => log.warn('弹出自定义命令弹窗失败', String(err)));
+      return;
+    }
+
+    // 消息卡片底部快捷入口：[⚙️ 控制] → 弹出小弟控制合集面板
+    if (interaction.isButton() && interaction.customId.startsWith(CTRL_OPEN_PREFIX)) {
+      const memberId = interaction.customId.slice(CTRL_OPEN_PREFIX.length);
+      const m = this.#handlers.listActiveMembers().find((x) => x.id === memberId);
+      if (!m) {
+        await interaction
+          .reply({ content: '这位小弟已经退场了。', flags: MessageFlags.Ephemeral })
+          .catch(() => {});
+        return;
+      }
+      try {
+        const panel = buildMemberControlPanel(m, {
+          collabEnabled: Boolean(this.#collabChannel),
+          providerIcons: this.#providerIcons,
+        });
+        await interaction.reply({
+          components: panel.components,
+          flags: MessageFlags.Ephemeral | panel.flags,
+        });
+        const sent = await interaction.fetchReply().catch(() => null);
+        if (sent) this.#trackEphemeralPanel(sent.id, interaction, true);
+      } catch (err) {
+        log.warn('打开小弟控制面板失败', String(err));
+      }
+      return;
+    }
+
+    // 控制面板内一键切换推送级别
+    if (interaction.isButton() && interaction.customId.startsWith(CTRL_MODE_PREFIX)) {
+      const rest = interaction.customId.slice(CTRL_MODE_PREFIX.length);
+      const sep = rest.lastIndexOf(':');
+      const memberId = rest.slice(0, sep);
+      const level = rest.slice(sep + 1) as NotifyMode;
+      if (memberId && (level === 'reply' || level === 'verbose' || level === 'quiet')) {
+        try {
+          await this.#handlers.onModeCommand({ target: memberId, mode: level });
+          const updated = this.#handlers.listActiveMembers().find((x) => x.id === memberId);
+          if (!updated) {
+            await interaction.update({ content: '这位小弟已经退场了。', components: [] }).catch(() => {});
+            return;
+          }
+          const panel = buildMemberControlPanel(updated, {
+            collabEnabled: Boolean(this.#collabChannel),
+            providerIcons: this.#providerIcons,
+            statusNote: `✅ 推送模式已切换为 \`${level}\``,
+          });
+          await interaction.update({ components: panel.components, flags: panel.flags });
+        } catch (err) {
+          log.warn('控制面板切换推送级别失败', String(err));
+        }
+      }
       return;
     }
 
@@ -3504,6 +3576,38 @@ export class DiscordTransport implements ChatTransport {
       const selected = interaction.values[0];
       if (!selected) return;
 
+      // /keys 遥控器：下拉执行 Agent 斜杠命令（/compact、/new、/clear 等）
+      if (interaction.customId.startsWith(KEYS_CMD_SELECT_PREFIX)) {
+        const memberId = interaction.customId.slice(KEYS_CMD_SELECT_PREFIX.length);
+        try {
+          await interaction.deferUpdate();
+          const res = await this.#handlers.onRunSlashCommandAction?.({
+            target: memberId,
+            command: selected,
+          });
+          const members = this.#handlers.listActiveMembers();
+          if (!res || !res.ok) {
+            await interaction
+              .followUp({
+                content: `⚠️ ${res ? res.error : '暂不支持执行 Agent 命令。'}`,
+                flags: MessageFlags.Ephemeral,
+              })
+              .catch(() => {});
+            return;
+          }
+          await interaction.editReply(
+            buildKeysPanel(res.view, {
+              allMembers: members,
+              providerIcons: this.#providerIcons,
+              statusNote: res.summary,
+            }),
+          );
+        } catch (err) {
+          log.warn('遥控执行 Agent 命令失败', String(err));
+        }
+        return;
+      }
+
       // /keys 遥控器：下拉切换模型
       if (interaction.customId.startsWith(KEYS_MODEL_PREFIX)) {
         const memberId = interaction.customId.slice(KEYS_MODEL_PREFIX.length);
@@ -3840,6 +3944,45 @@ export class DiscordTransport implements ChatTransport {
       return;
     }
 
+    if (interaction.isModalSubmit() && interaction.customId.startsWith(KEYS_CMD_MODAL_PREFIX)) {
+      const memberId = interaction.customId.slice(KEYS_CMD_MODAL_PREFIX.length);
+      const rawCommand = interaction.fields.getTextInputValue('command').trim();
+      let acked = false;
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        acked = true;
+      } catch (err) {
+        log.warn('自定义命令弹窗 deferReply 超时，仍继续发送', String(err));
+      }
+      const res = await this.#handlers.onRunSlashCommandAction?.({
+        target: memberId,
+        command: rawCommand,
+      });
+      if (acked) {
+        await interaction
+          .editReply(
+            res?.ok
+              ? `${res.summary} → **${res.member.alias}**`
+              : `❌ ${res ? res.error : '暂不支持执行 Agent 命令。'}`,
+          )
+          .catch(() => {});
+      }
+      const tracked = this.#lastKeysPanel.get(interaction.user.id);
+      if (res?.ok && tracked && tracked.memberId === res.member.id) {
+        const members = this.#handlers.listActiveMembers();
+        await tracked.interaction
+          .editReply(
+            buildKeysPanel(res.view, {
+              allMembers: members,
+              providerIcons: this.#providerIcons,
+              statusNote: res.summary,
+            }),
+          )
+          .catch(() => {});
+      }
+      return;
+    }
+
     if (interaction.isModalSubmit() && interaction.customId.startsWith(KEYS_MODAL_PREFIX)) {
       const memberId = interaction.customId.slice(KEYS_MODAL_PREFIX.length);
       const rawKeys = interaction.fields.getTextInputValue('keys').trim();
@@ -3876,6 +4019,7 @@ export class DiscordTransport implements ChatTransport {
               {
                 member: res.member,
                 shortcuts: res.shortcuts,
+                slashCommands: res.slashCommands,
                 screenTail: res.screenTail,
                 modelState: res.modelState,
               },

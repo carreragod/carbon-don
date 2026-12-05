@@ -27,6 +27,16 @@ const SOLO_QUICK_DISMISS_RE =
   /^(\/(?:leave|end)|(?:退下|退出|退群|下去|离开|结束(?:单聊|对话|聊天)?|收工|散会)(?:吧|啦|了)?)$/i;
 const QUICK_RENAME_RE = /^(?:\/rename|改名叫?|更名为?|叫)\s+(.+)$/i;
 const QUICK_KEY_RE = /^[!！]([a-zA-Z0-9_^+\- ]{1,36})$/;
+const ESCAPED_SLASH_CMD_RE = /^\/\/([a-zA-Z][a-zA-Z0-9_:-]{0,48})(?:\s+([\s\S]*))?$/;
+
+/** 将聊天里用于绕开 Discord 斜杠劫持的 `//compact ...` 还原为 `/compact ...`（不影响 `// 注释` 或 URL）。 */
+function unescapeSlashCommand(text: string): string {
+  const m = ESCAPED_SLASH_CMD_RE.exec(text.trim());
+  if (!m) return text;
+  const cmd = m[1]!;
+  const rest = m[2]?.trim();
+  return rest ? `/${cmd} ${rest}` : `/${cmd}`;
+}
 
 function matchQuickRename(text: string): string | null {
   const m = QUICK_RENAME_RE.exec(text.trim());
@@ -69,7 +79,8 @@ function decideForTargets(
     if (keySpec) return { kind: 'send_key', targets, keySpec };
   }
   if (!cleaned && !hasAttachments) return { kind: 'ignore' };
-  return { kind: 'deliver', targets, text: cleaned };
+  const finalText = allowCommands ? unescapeSlashCommand(cleaned) : cleaned;
+  return { kind: 'deliver', targets, text: finalText };
 }
 
 export function routeInboundMessage(
@@ -164,7 +175,8 @@ export function routeInboundMessage(
       if (keySpec) return { kind: 'send_key', targets: [solo], keySpec };
     }
     if (!cleaned && !hasAttachments) return { kind: 'ignore' };
-    return { kind: 'deliver', targets: [solo], text: cleaned };
+    const finalText = allowCommands ? unescapeSlashCommand(cleaned) : cleaned;
+    return { kind: 'deliver', targets: [solo], text: finalText };
   }
 
   // P1: Reply 某条历史消息（主群内只匹配 group 小弟）

@@ -2,6 +2,7 @@
 import { join } from 'node:path';
 import { COMMON_NAV_SHORTCUTS } from '../shortcuts.ts';
 import type { AgentProvider, ProviderShortcut } from '../types.ts';
+import { CLAUDE_SLASH_COMMANDS, discoverClaudeSlashCommands } from './commands.ts';
 import { resolveClaudeConfigDirs } from './config-dirs.ts';
 import { detectClaude } from './detect.ts';
 import {
@@ -75,6 +76,8 @@ export const claudeProvider: AgentProvider = {
   emoji: '🟠',
   roleColor: 0xfb6f5f,
   shortcuts: CLAUDE_SHORTCUTS,
+  slashCommands: CLAUDE_SLASH_COMMANDS,
+  discoverSlashCommands: discoverClaudeSlashCommands,
   detect: detectClaude,
   normalizeHook: normalizeClaudeHook,
   pollTranscript: pollClaudeTranscript,
