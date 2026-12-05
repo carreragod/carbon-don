@@ -1460,6 +1460,7 @@ describe('Discord Format', () => {
     const totalNodes = countV2Nodes(keysJson);
     assert.ok(totalNodes <= 40, `/keys panel V2 nodes ${totalNodes} exceeded 40`);
     const keysStr = JSON.stringify(keysJson);
+    assert.ok(keysStr.includes('cd:keys:switch'));
     assert.ok(keysStr.includes('cd:keys:scr:m_ctrl:1'));
     assert.ok(keysStr.includes('cd:keys:cmd:m_ctrl'));
     assert.ok(keysStr.includes('cd:keys:cmdc:m_ctrl'));
@@ -1488,13 +1489,17 @@ describe('Discord Format', () => {
         allMembers: [member, { ...member, id: 'm_2', alias: '另一个' }],
         showScreen: true,
         liveAutoRefresh: true,
+        hideMemberSwitcher: true,
       },
     );
     const liveKeysJson = keysWithLiveScreen.components.map((c) => c.toJSON());
     const liveNodes = countV2Nodes(liveKeysJson);
     assert.ok(liveNodes <= 40, `/keys live-screen panel V2 nodes ${liveNodes} exceeded 40`);
     const liveKeysStr = JSON.stringify(liveKeysJson);
+    assert.ok(!liveKeysStr.includes('cd:keys:switch'), 'bound remote panel should hide agent switcher');
     assert.ok(liveKeysStr.includes('cd:keys:scr:m_ctrl:0'));
+    assert.ok(liveKeysStr.includes('cd:keys:cmd:m_ctrl'));
+    assert.ok(liveKeysStr.includes('cd:keys:model:m_ctrl'));
     assert.ok(liveKeysStr.includes('Compacting conversation'));
     assert.ok(liveKeysStr.includes('自动刷新中'));
   });

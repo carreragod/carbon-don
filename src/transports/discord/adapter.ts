@@ -280,6 +280,7 @@ export class DiscordTransport implements ChatTransport {
         | import('discord.js').ButtonInteraction;
       memberId: string;
       showScreen: boolean;
+      hideMemberSwitcher?: boolean;
       liveTimer?: NodeJS.Timeout;
       lastScreenText?: string;
     }
@@ -528,6 +529,19 @@ export class DiscordTransport implements ChatTransport {
     }
   }
 
+  #resolveKeysHideSwitcher(userId: string, msg?: { components?: unknown }): boolean {
+    const tracked = this.#lastKeysPanel.get(userId);
+    if (tracked && typeof tracked.hideMemberSwitcher === 'boolean') {
+      return tracked.hideMemberSwitcher;
+    }
+    if (!msg?.components) return false;
+    try {
+      return !JSON.stringify(msg.components).includes(KEYS_SWITCH_ID);
+    } catch {
+      return false;
+    }
+  }
+
   #startKeysLiveRefresh(userId: string): void {
     this.#stopKeysLiveRefresh(userId);
     const initial = this.#lastKeysPanel.get(userId);
@@ -561,6 +575,7 @@ export class DiscordTransport implements ChatTransport {
               providerIcons: this.#providerIcons,
               showScreen: true,
               liveAutoRefresh: !isLastTick,
+              hideMemberSwitcher: Boolean(tracked.hideMemberSwitcher),
               ...(isLastTick
                 ? { statusNote: '📺 实时刷新已满 30s 自动暂停（点「🔄 刷新」续时）' }
                 : {}),
@@ -2113,6 +2128,7 @@ export class DiscordTransport implements ChatTransport {
         }
         const members = this.#handlers.listActiveMembers();
         const explicitTarget = interaction.options.getString('target') ?? undefined;
+        const roomSolo = members.find((m) => m.scope === 'solo' && m.threadId === interaction.channelId);
         const matched = explicitTarget
           ? members.find(
               (m) =>
@@ -2121,13 +2137,13 @@ export class DiscordTransport implements ChatTransport {
                 encodePaneRef(m.paneId, m.nodeId) === explicitTarget ||
                 m.id === explicitTarget,
             )
-          : (members.find((m) => m.scope === 'solo' && m.threadId === interaction.channelId) ??
-            members[0]);
+          : (roomSolo ?? members[0]);
         if (matched) {
           this.#lastKeysPanel.set(interaction.user.id, {
             interaction,
             memberId: matched.id,
             showScreen: false,
+            hideMemberSwitcher: Boolean(roomSolo && !explicitTarget),
           });
         }
       }
@@ -2665,11 +2681,16 @@ export class DiscordTransport implements ChatTransport {
           interaction,
           memberId: view.member.id,
           showScreen: false,
+          hideMemberSwitcher: true,
           lastScreenText: view.screenTail,
         });
         const members = this.#handlers.listActiveMembers();
         const sent = await interaction.editReply(
-          buildKeysPanel(view, { allMembers: members, providerIcons: this.#providerIcons }),
+          buildKeysPanel(view, {
+            allMembers: members,
+            providerIcons: this.#providerIcons,
+            hideMemberSwitcher: true,
+          }),
         );
         this.#trackEphemeralPanel(sent.id, interaction, true);
       } catch (err) {
@@ -2698,6 +2719,7 @@ export class DiscordTransport implements ChatTransport {
         }
         const tracked = this.#lastKeysPanel.get(interaction.user.id);
         const showScreen = Boolean(tracked?.showScreen);
+        const hideMemberSwitcher = this.#resolveKeysHideSwitcher(interaction.user.id, interaction.message);
         if (tracked) tracked.lastScreenText = res.view.screenTail;
         const members = this.#handlers.listActiveMembers();
         await interaction.editReply(
@@ -2707,6 +2729,7 @@ export class DiscordTransport implements ChatTransport {
             statusNote: res.summary,
             showScreen,
             liveAutoRefresh: showScreen,
+            hideMemberSwitcher,
           }),
         );
         if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
@@ -2735,6 +2758,7 @@ export class DiscordTransport implements ChatTransport {
         }
         const tracked = this.#lastKeysPanel.get(interaction.user.id);
         const showScreen = Boolean(tracked?.showScreen);
+        const hideMemberSwitcher = this.#resolveKeysHideSwitcher(interaction.user.id, interaction.message);
         if (tracked) tracked.lastScreenText = res.screenTail;
         const members = this.#handlers.listActiveMembers();
         const desc = res.description ? `（${res.description}）` : '';
@@ -2754,6 +2778,7 @@ export class DiscordTransport implements ChatTransport {
               statusNote: `⌨️ 刚刚发送：${res.display}${desc}`,
               showScreen,
               liveAutoRefresh: showScreen,
+              hideMemberSwitcher,
             },
           ),
         );
@@ -2779,18 +2804,21 @@ export class DiscordTransport implements ChatTransport {
             .catch(() => {});
           return;
         }
+        const hideMemberSwitcher = this.#resolveKeysHideSwitcher(interaction.user.id, interaction.message);
         let tracked = this.#lastKeysPanel.get(interaction.user.id);
         if (!tracked) {
           tracked = {
             interaction,
             memberId: view.member.id,
             showScreen: enable,
+            hideMemberSwitcher,
             lastScreenText: view.screenTail,
           };
           this.#lastKeysPanel.set(interaction.user.id, tracked);
         } else {
           tracked.memberId = view.member.id;
           tracked.showScreen = enable;
+          tracked.hideMemberSwitcher = hideMemberSwitcher;
           tracked.lastScreenText = view.screenTail;
         }
         const members = this.#handlers.listActiveMembers();
@@ -2800,6 +2828,7 @@ export class DiscordTransport implements ChatTransport {
             providerIcons: this.#providerIcons,
             showScreen: enable,
             liveAutoRefresh: enable,
+            hideMemberSwitcher,
             statusNote: enable
               ? '📺 已开启实时画面（每 2.5s 自动刷新，持续 30s）'
               : '🙈 已隐藏实时画面',
@@ -2825,6 +2854,7 @@ export class DiscordTransport implements ChatTransport {
         }
         const tracked = this.#lastKeysPanel.get(interaction.user.id);
         const showScreen = Boolean(tracked?.showScreen);
+        const hideMemberSwitcher = this.#resolveKeysHideSwitcher(interaction.user.id, interaction.message);
         if (tracked) tracked.lastScreenText = view.screenTail;
         const members = this.#handlers.listActiveMembers();
         await interaction.editReply(
@@ -2834,6 +2864,7 @@ export class DiscordTransport implements ChatTransport {
             statusNote: showScreen ? '🔄 已刷新画面并续时自动刷新 30s' : '🔄 已刷新状态',
             showScreen,
             liveAutoRefresh: showScreen,
+            hideMemberSwitcher,
           }),
         );
         if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
@@ -3776,6 +3807,7 @@ export class DiscordTransport implements ChatTransport {
           }
           const tracked = this.#lastKeysPanel.get(interaction.user.id);
           const showScreen = Boolean(tracked?.showScreen);
+          const hideMemberSwitcher = this.#resolveKeysHideSwitcher(interaction.user.id, interaction.message);
           if (tracked) tracked.lastScreenText = res.view.screenTail;
           await interaction.editReply(
             buildKeysPanel(res.view, {
@@ -3784,6 +3816,7 @@ export class DiscordTransport implements ChatTransport {
               statusNote: res.summary,
               showScreen,
               liveAutoRefresh: showScreen,
+              hideMemberSwitcher,
             }),
           );
           if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
@@ -3805,6 +3838,7 @@ export class DiscordTransport implements ChatTransport {
           const members = this.#handlers.listActiveMembers();
           const tracked = this.#lastKeysPanel.get(interaction.user.id);
           const showScreen = Boolean(tracked?.showScreen);
+          const hideMemberSwitcher = this.#resolveKeysHideSwitcher(interaction.user.id, interaction.message);
           if (!res || !res.ok) {
             await interaction
               .followUp({
@@ -3823,6 +3857,7 @@ export class DiscordTransport implements ChatTransport {
                     providerIcons: this.#providerIcons,
                     showScreen,
                     liveAutoRefresh: showScreen,
+                    hideMemberSwitcher,
                   }),
                 )
                 .catch(() => {});
@@ -3837,6 +3872,7 @@ export class DiscordTransport implements ChatTransport {
               statusNote: res.summary,
               showScreen,
               liveAutoRefresh: showScreen,
+              hideMemberSwitcher,
             }),
           );
           if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
@@ -4187,6 +4223,7 @@ export class DiscordTransport implements ChatTransport {
               statusNote: res.summary,
               showScreen,
               liveAutoRefresh: showScreen,
+              hideMemberSwitcher: Boolean(tracked.hideMemberSwitcher),
             }),
           )
           .catch(() => {});
@@ -4243,6 +4280,7 @@ export class DiscordTransport implements ChatTransport {
                 statusNote: `⌨️ 刚刚发送：${res.display}${desc}`,
                 showScreen,
                 liveAutoRefresh: showScreen,
+                hideMemberSwitcher: Boolean(tracked.hideMemberSwitcher),
               },
             ),
           )

@@ -2985,6 +2985,7 @@ export function buildKeysPanel(
     statusNote?: string;
     showScreen?: boolean;
     liveAutoRefresh?: boolean;
+    hideMemberSwitcher?: boolean;
   },
 ): {
   components: ContainerBuilder[];
@@ -3026,7 +3027,7 @@ export function buildKeysPanel(
 
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerLines.join('\n')));
 
-  if (opts.allMembers.length > 1) {
+  if (!opts.hideMemberSwitcher && opts.allMembers.length > 1) {
     const memberOptions = opts.allMembers.slice(0, 25).map((m) => ({
       label: `${m.alias} (${m.displayName} · ${encodePaneRef(m.paneId, m.nodeId)})`.slice(0, 100),
       description: `${formatScopeLabel(m.scope)} · ${m.paneDisplay}`.slice(0, 100),
@@ -4322,10 +4323,12 @@ export async function handleSlashCommand(
         await interaction.editReply(`❌ 找不到在场的小弟 \`${resolvedTarget}\`。`);
         return;
       }
+      const hideMemberSwitcher = Boolean(roomSolo && !explicitTarget);
       const sent = await interaction.editReply(
         buildKeysPanel(view, {
           allMembers: members,
           providerIcons: extras?.providerIcons,
+          hideMemberSwitcher,
         }),
       );
       extras?.onPanelSent?.(sent.id, true);
