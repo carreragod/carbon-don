@@ -90,6 +90,8 @@ export type OutboundReplyRef = {
   source: 'discord' | 'terminal' | 'question' | 'agent' | 'peer';
   /** 来源展示名（source === 'agent' | 'peer' 时用于显示「来自 @xxx」） */
   fromAlias?: string;
+  /** 仅 source === 'peer' 时记录外部协作者身份，供议事厅答复时自动 @ 回去 */
+  fromPeer?: CollabPeerIdentity;
   /** 仅来自 Discord 时存在：用于生成点击直达原消息的链接（跨服协作群会带对应 guildId） */
   guildId?: string;
   channelId?: string;
@@ -198,6 +200,8 @@ export type CollabPeerIdentity = {
   kind: CollabPeerKind;
   discordId: string;
   displayName: string;
+  /** 仅 kind === 'user' 时可选记录 Discord 账号名（如 sam），便于区分展示昵称 */
+  username?: string;
   /** 若通过 Webhook 发言，记录具体马甲显示名（如「🟠 后端」） */
   personaName?: string;
 };

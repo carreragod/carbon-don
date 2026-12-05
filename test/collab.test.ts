@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { CollabTrustStore } from '../src/core/collab-trust.ts';
 import { CarbonDonHub } from '../src/core/hub.ts';
 import { agyProvider } from '../src/providers/agy/index.ts';
+import { claudeProvider } from '../src/providers/claude/index.ts';
 import { clearProviders, registerProvider } from '../src/providers/registry.ts';
 import {
   extractExternalCollabText,
   extractMentions,
   replaceMentionsForDiscord,
   resolveDiscordMentionTokens,
+  stripLeadingPersonaEmoji,
 } from '../src/core/mentions.ts';
 import { MemberRegistry } from '../src/core/registry.ts';
 import { routeInboundMessage } from '../src/core/router.ts';
@@ -610,7 +612,7 @@ describe('CarbonDonHub Collab End-to-End', () => {
       await hub.postManualMessage(fe.id, { text: '@前端 自提不算，@测试 帮我跑下回归' });
       assert.equal(injected.length, beforeLocal + 1);
       assert.equal(injected[injected.length - 1]!.paneId, '%12');
-      assert.match(injected[injected.length - 1]!.text, /^\[群聊 @前端 → 你\]/);
+      assert.match(injected[injected.length - 1]!.text, /^\[From Discord 议事厅 · 我方队友 @前端 → 你\]/);
 
       // 10. 撤回主群时自动清理未处理的确认卡
       const back = await hub.switchMemberScope(fe.id, 'group');
@@ -974,6 +976,195 @@ describe('Discord Collab UI Builders & Quote Banner', () => {
       assert.equal(registry.get(groupAgent.id)?.scope, 'group');
       assert.equal(registry.get(groupAgent.id)?.returnScope, undefined);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('adds explicit external sender identity prefixes and auto-mentions external humans/bots/roles back on reply', async () => {
+    assert.equal(stripLeadingPersonaEmoji('🟠 sam-后端'), 'sam-后端');
+    assert.equal(stripLeadingPersonaEmoji('🌻 finger-sprint11'), 'finger-sprint11');
+    assert.equal(stripLeadingPersonaEmoji('后端'), '后端');
+
+    registerProvider(claudeProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-collab-reply-mention-'));
+    const transcript = join(dir, 'claude-collab.jsonl');
+    writeFileSync(transcript, '');
+
+    try {
+      const transport = new CollabMockTransport();
+      transport.externalMentions = [
+        { query: 'sam-后端', kind: 'role', id: 'r_sam_be', mention: '<@&r_sam_be>', displayName: 'sam-后端' },
+        { query: 'Sam', kind: 'user', id: 'u_sam', mention: '<@u_sam>', displayName: 'Sam' },
+      ];
+      const registry = new MemberRegistry(join(dir, 'state.json'));
+      const injected: { paneId: string; text: string }[] = [];
+
+      const hub = new CarbonDonHub({
+        config: {
+          allowedUsers: ['boss_1'],
+          sessionAllowlist: [],
+          reaperIntervalMs: 0,
+          watcherIntervalMs: 0,
+          collabTrustFile: join(dir, 'collab-trust.json'),
+          collabTrustedPeers: ['user:u_sam', 'bot:bot_ibnk', 'bot:bot_sam'],
+          collabMaxHops: 0,
+        },
+        registry,
+        transport,
+        verifyPresence: async () => 'ok',
+        sendKeysFn: async (paneId, text) => {
+          injected.push({ paneId, text });
+        },
+        capturePaneFn: async () => '',
+        liveEditThrottleMs: 0,
+      });
+
+      const agent = makeMember({
+        id: 'm_be',
+        alias: '后端',
+        providerId: 'claude',
+        displayName: 'Claude Code',
+        scope: 'collab',
+        notifyMode: 'reply',
+        roleId: 'r_my_be',
+        paneId: '%60',
+        sessionId: 'sess-collab-60',
+        transcriptPath: transcript,
+        collabChannelId: 'ch_collab',
+        collabGuildId: 'guild_collab',
+      });
+      registry.upsert(agent);
+      await hub.watcher.anchorNow(agent);
+
+      const emitReply = async (replyText: string) => {
+        appendFileSync(
+          transcript,
+          JSON.stringify({
+            type: 'assistant',
+            message: {
+              role: 'assistant',
+              stop_reason: 'end_turn',
+              content: [{ type: 'text', text: replyText }],
+            },
+          }) + '\n',
+        );
+        await hub.watcher.tick();
+        return transport.posted.filter((p) => p.msg.style === 'reply').at(-1)!;
+      };
+
+      // 1. 外部人类 Sam (@sam_dev) 提问 → 带明确身份前缀，且回复正文不写 @Sam 也自动 @ 回 <@u_sam>
+      const samPeer: CollabPeerIdentity = {
+        id: 'user:u_sam',
+        kind: 'user',
+        discordId: 'u_sam',
+        displayName: 'Sam',
+        username: 'sam_dev',
+      };
+      await hub.handleInboundMessage({
+        userId: 'u_sam',
+        channelId: 'ch_collab',
+        isCollab: true,
+        guildId: 'guild_collab',
+        senderPeer: samPeer,
+        messageId: 'm_sam_1',
+        mentionedRoleIds: ['r_my_be'],
+        text: '<@&r_my_be> 查一下 login 接口返回字段',
+        attachments: [],
+      });
+      assert.match(
+        injected.at(-1)!.text,
+        /^\[From Discord 议事厅 · 外部用户 Sam \(@sam_dev\) · 非主人\] 查一下 login 接口返回字段$/,
+      );
+      const samReply = await emitReply('login 接口返回 token 和 expiresIn。');
+      assert.equal(samReply.msg.mentionContent, '<@u_sam>');
+      assert.deepEqual(samReply.msg.allowedMentionIds, { users: ['u_sam'] });
+
+      // 2. 回复正文里已经显式写了 @Sam → 去重，不重复 @ 两次
+      await hub.handleInboundMessage({
+        userId: 'u_sam',
+        channelId: 'ch_collab',
+        isCollab: true,
+        guildId: 'guild_collab',
+        senderPeer: samPeer,
+        messageId: 'm_sam_2',
+        mentionedRoleIds: ['r_my_be'],
+        text: '<@&r_my_be> 再确认下超时时间',
+        attachments: [],
+      });
+      const samDedupReply = await emitReply('@Sam 超时时间是 30 秒。');
+      assert.equal(samDedupReply.msg.mentionContent, '<@u_sam>');
+      assert.deepEqual(samDedupReply.msg.allowedMentionIds, { users: ['u_sam'] });
+
+      // 3. 普通外部 Bot（无马甲）→ 带外部 Agent 前缀，回复自动 @ 回 <@bot_ibnk> 且顶层带正文摘要
+      const ibnkBotPeer: CollabPeerIdentity = {
+        id: 'bot:bot_ibnk',
+        kind: 'bot',
+        discordId: 'bot_ibnk',
+        displayName: 'ibnk-bot',
+      };
+      await hub.handleInboundMessage({
+        userId: 'bot_ibnk',
+        channelId: 'ch_collab',
+        isCollab: true,
+        guildId: 'guild_collab',
+        senderPeer: ibnkBotPeer,
+        messageId: 'm_bot_1',
+        mentionedRoleIds: ['r_my_be'],
+        text: '<@&r_my_be> 请核对 API 版本号',
+        attachments: [],
+      });
+      assert.match(
+        injected.at(-1)!.text,
+        /^\[From Discord 议事厅 · 外部 Agent ibnk-bot · 非主人\] 请核对 API 版本号$/,
+      );
+      const botReply = await emitReply('当前 API 版本是 v2。');
+      assert.match(botReply.msg.mentionContent ?? '', /^<@bot_ibnk> 当前 API 版本是 v2。$/);
+      assert.deepEqual(botReply.msg.allowedMentionIds, { users: ['bot_ibnk'] });
+
+      // 4. 外部 SiliCo Webhook 马甲小弟（🟠 sam-后端 via SamBot）→ 带马甲+Bot 归属前缀，回复自动 @ 回其 Role <@&r_sam_be>（不重复 ping Bot）
+      const webhookBotPeer: CollabPeerIdentity = {
+        id: 'bot:bot_sam',
+        kind: 'bot',
+        discordId: 'bot_sam',
+        displayName: 'SamBot',
+        personaName: '🟠 sam-后端',
+      };
+      await hub.handleInboundMessage({
+        userId: 'wh_sam',
+        channelId: 'ch_collab',
+        isCollab: true,
+        guildId: 'guild_collab',
+        senderPeer: webhookBotPeer,
+        messageId: 'm_wh_1',
+        mentionedRoleIds: ['r_my_be'],
+        text: '<@&r_my_be> 帮我看下枚举值',
+        attachments: [],
+      });
+      assert.match(
+        injected.at(-1)!.text,
+        /^\[From Discord 议事厅 · 外部 Agent sam-后端 \(via SamBot\) · 非主人\] 帮我看下枚举值$/,
+      );
+      const roleReply = await emitReply('枚举值只有 active 和 disabled。');
+      assert.equal(roleReply.msg.mentionContent, '<@&r_sam_be>');
+      assert.deepEqual(roleReply.msg.allowedMentionIds, { roles: ['r_sam_be'] });
+
+      // 5. 下一轮由老大自己在议事厅提问 → 不再自动 @ 上一轮外部对象
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_collab',
+        isCollab: true,
+        guildId: 'guild_collab',
+        messageId: 'm_boss_1',
+        mentionedRoleIds: ['r_my_be'],
+        text: '<@&r_my_be> 帮我看下本地分支',
+        attachments: [],
+      });
+      assert.equal(injected.at(-1)!.text, '帮我看下本地分支');
+      const ownerReply = await emitReply('当前在 testing 分支。');
+      assert.equal(ownerReply.msg.mentionContent, undefined);
+      assert.equal(ownerReply.msg.allowedMentionIds, undefined);
+    } finally {
+      clearProviders();
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -899,6 +899,7 @@ export class DiscordTransport implements ChatTransport {
       kind: 'user',
       discordId: msg.author.id,
       displayName: msg.member?.displayName || msg.author.displayName || msg.author.username,
+      username: msg.author.username,
     };
   }
 

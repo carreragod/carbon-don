@@ -124,6 +124,7 @@ import {
   extractMentions,
   replaceMentionsForDiscord,
   resolveDiscordMentionTokens,
+  stripLeadingPersonaEmoji,
 } from './mentions.ts';
 import { Reaper } from './reaper.ts';
 import { MemberRegistry, sanitizeAlias } from './registry.ts';
@@ -3915,7 +3916,7 @@ export class CarbonDonHub {
           postedAny = true;
           continue;
         }
-        const prepared = await this.#prepareOutboundMentions(member, pkt.text);
+        const prepared = await this.#prepareOutboundMentions(member, pkt.text, pkt.replyTo);
         const ids = await this.#transport.postAs(member, {
           style: pkt.style,
           text: prepared.textForDiscord,
@@ -5198,6 +5199,34 @@ export class CarbonDonHub {
     });
   }
 
+  #formatExternalCollabPrefix(peer: CollabPeerIdentity, readOnly: boolean): string {
+    const rawDisplay = peer.displayName.trim();
+    const rawPersona = peer.personaName?.trim() || '';
+    const cleanPersona = rawPersona ? stripLeadingPersonaEmoji(rawPersona) || rawPersona : '';
+    const cleanDisplay = rawDisplay ? stripLeadingPersonaEmoji(rawDisplay) || rawDisplay : '';
+
+    let label: string;
+    if (peer.kind === 'user') {
+      const base = rawDisplay || peer.username?.trim() || '外部用户';
+      const uname = peer.username?.trim();
+      const who =
+        uname && uname.toLowerCase() !== base.toLowerCase() ? `${base} (@${uname})` : base;
+      label = `外部用户 ${who}`;
+    } else if (peer.kind === 'bot') {
+      if (cleanPersona && cleanDisplay && cleanPersona.toLowerCase() !== cleanDisplay.toLowerCase()) {
+        label = `外部 Agent ${cleanPersona} (via ${cleanDisplay})`;
+      } else {
+        label = `外部 Agent ${cleanPersona || cleanDisplay || 'Bot'}`;
+      }
+    } else {
+      label = `外部 Agent ${cleanPersona || cleanDisplay || 'Webhook'}`;
+    }
+
+    return readOnly
+      ? `[From Discord 议事厅 · ${label} · 非主人（仅只读核对，请只查阅代码回答，不要修改文件或执行写命令）]`
+      : `[From Discord 议事厅 · ${label} · 非主人]`;
+  }
+
   async #deliverExternalCollabMessage(args: {
     peer: CollabPeerIdentity;
     targets: Member[];
@@ -5209,9 +5238,7 @@ export class CarbonDonHub {
     readOnly: boolean;
   }): Promise<void> {
     const senderName = (args.peer.personaName || args.peer.displayName).trim() || '外部协作者';
-    const prefix = args.readOnly
-      ? `[协作群 @${senderName} → 你（仅只读核对，请只查阅代码回答，不要修改文件或执行写命令）]`
-      : `[协作群 @${senderName} → 你]`;
+    const prefix = this.#formatExternalCollabPrefix(args.peer, args.readOnly);
     const bodyWithHeader = args.text.trim() ? `${prefix} ${args.text.trim()}` : prefix;
 
     const localFormatted = formatInboundWithAttachments(bodyWithHeader, args.attachments);
@@ -5226,6 +5253,7 @@ export class CarbonDonHub {
       text: promptSummary || bodyWithHeader,
       source: 'peer',
       fromAlias: senderName,
+      fromPeer: args.peer,
       guildId: args.guildId,
       channelId: args.channelId,
       messageId: args.messageId,
@@ -5335,6 +5363,7 @@ export class CarbonDonHub {
   async #prepareOutboundMentions(
     member: Member,
     rawText: string,
+    replyTo?: OutboundReplyRef,
   ): Promise<{
     textForDiscord: string;
     mentionContent?: string;
@@ -5345,8 +5374,10 @@ export class CarbonDonHub {
       return { textForDiscord: rawText, localTargets: [] };
     }
 
+    const replyPeer =
+      member.scope === 'collab' && replyTo?.source === 'peer' ? replyTo.fromPeer : undefined;
     const names = extractMentions(rawText);
-    if (!names.length) {
+    if (!names.length && !replyPeer) {
       return { textForDiscord: rawText, localTargets: [] };
     }
 
@@ -5409,10 +5440,65 @@ export class CarbonDonHub {
       }
     }
 
-    const textForDiscord = replaceMentionsForDiscord(rawText, (name) => {
-      const lower = name.toLowerCase();
-      return localMap.get(lower) ?? externalMap.get(lower);
-    });
+    // 议事厅答复外部人类或外部 Bot/Agent 时，自动 @ 回原发言者（若正文未显式 @ 过）
+    if (replyPeer) {
+      const prependUser = (id: string, isBot: boolean): void => {
+        if (!id) return;
+        const tag = `<@${id}>`;
+        if (!userIds.includes(id)) userIds.unshift(id);
+        if (!mentionTags.includes(tag)) mentionTags.unshift(tag);
+        if (isBot) hasExternalBotUser = true;
+      };
+      const prependRole = (id: string, mention: string): void => {
+        if (!roleIds.includes(id)) roleIds.unshift(id);
+        if (!mentionTags.includes(mention)) mentionTags.unshift(mention);
+      };
+      const tryResolvePersonaRole = async (rawName: string): Promise<boolean> => {
+        if (!this.#transport.resolveCollabMentions) return false;
+        const stripped = stripLeadingPersonaEmoji(rawName);
+        const trimmed = rawName.trim();
+        const queries = [stripped, trimmed].filter((q, idx, arr) => Boolean(q) && arr.indexOf(q) === idx);
+        if (!queries.length) return false;
+        try {
+          const resolved = await this.#transport.resolveCollabMentions(
+            queries,
+            this.registry.activeRoleIds(),
+            member.collabGuildId,
+          );
+          const roleHit = resolved.find((r) => r.kind === 'role');
+          if (roleHit) {
+            prependRole(roleHit.id, roleHit.mention);
+            return true;
+          }
+        } catch (err) {
+          log.debug('自动 @ 回外部马甲 Role 解析失败（忽略）', { alias: member.alias, err: String(err) });
+        }
+        return false;
+      };
+
+      if (replyPeer.kind === 'user') {
+        prependUser(replyPeer.discordId, false);
+      } else if (replyPeer.kind === 'bot') {
+        const matchedRole = replyPeer.personaName
+          ? await tryResolvePersonaRole(replyPeer.personaName)
+          : false;
+        if (!matchedRole) {
+          prependUser(replyPeer.discordId, true);
+        }
+      } else if (replyPeer.kind === 'webhook') {
+        const name = replyPeer.personaName || replyPeer.displayName;
+        if (name) {
+          await tryResolvePersonaRole(name);
+        }
+      }
+    }
+
+    const textForDiscord = names.length
+      ? replaceMentionsForDiscord(rawText, (name) => {
+          const lower = name.toLowerCase();
+          return localMap.get(lower) ?? externalMap.get(lower);
+        })
+      : rawText;
 
     let mentionContent: string | undefined;
     let allowedMentionIds: { roles?: string[]; users?: string[] } | undefined;
@@ -5457,7 +5543,10 @@ export class CarbonDonHub {
     }
     this.#localAutoHops.set(sender.scope, used + 1);
 
-    const injectedText = `[群聊 @${sender.alias} → 你] ${rawText.trim()}`;
+    const injectedText =
+      sender.scope === 'collab'
+        ? `[From Discord 议事厅 · 我方队友 @${sender.alias} → 你] ${rawText.trim()}`
+        : `[群聊 @${sender.alias} → 你] ${rawText.trim()}`;
     const promptRef: OutboundReplyRef = {
       text: rawText.trim(),
       source: 'agent',

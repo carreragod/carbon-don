@@ -23,6 +23,13 @@ const SYSTEM_EMBED_PREFIXES = [
 
 const QUOTE_BANNER_LINE_RE = /^>\s*(?:↳|💻|🔗|↩️|🔁|⌨️|❓)\s*/u;
 
+/** 剥离 Webhook 马甲显示名前导 Emoji 与空格（如「🟠 sam-后端」→「sam-后端」）。 */
+export function stripLeadingPersonaEmoji(raw: string): string {
+  return raw
+    .replace(/^[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D\u20E3\s]+/u, '')
+    .trim();
+}
+
 type Segment = { kind: 'text' | 'code'; value: string };
 
 /** 将文本切分为普通正文与代码段（围栏代码块 ```...``` 和行内代码 `...`），保证只改正文不动代码。 */
