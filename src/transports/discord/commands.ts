@@ -88,6 +88,7 @@ export const KEYS_EFFORT_PREFIX = 'cd:keys:effort:';
 export const KEYS_CMD_SELECT_PREFIX = 'cd:keys:cmd:';
 export const KEYS_CMD_CUSTOM_PREFIX = 'cd:keys:cmdc:';
 export const KEYS_CMD_MODAL_PREFIX = 'cd:keys:cmdm:';
+export const KEYS_SCREEN_PREFIX = 'cd:keys:scr:';
 export const CTRL_OPEN_PREFIX = 'cd:ctrl:open:';
 export const CTRL_MODE_PREFIX = 'cd:ctrl:mode:';
 export const LIVE_ESC_PREFIX = 'cd:live:esc:';
@@ -2246,6 +2247,11 @@ export function buildPermissionPromptView(
 export function buildMemberReplyRow(memberId: string): ActionRowBuilder<ButtonBuilder> {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
+      .setCustomId(`${LIVE_ESC_PREFIX}${memberId}`)
+      .setLabel('Esc 中断')
+      .setEmoji('✋')
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
       .setCustomId(`${LIVE_KEYS_PREFIX}${memberId}`)
       .setLabel('遥控')
       .setEmoji('🎛️')
@@ -2362,14 +2368,9 @@ export function buildMemberControlPanel(
     ),
   );
 
-  // Row 3: 遥控 / 退场 / 关闭
+  // Row 3: 退场 / 关闭
   container.addActionRowComponents(
     new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`${LIVE_KEYS_PREFIX}${member.id}`)
-        .setLabel('遥控')
-        .setEmoji('🎛️')
-        .setStyle(ButtonStyle.Secondary),
       new ButtonBuilder()
         .setCustomId(`${DISMISS_BTN_PREFIX}${member.id}`)
         .setLabel('退出群聊')
@@ -2976,6 +2977,8 @@ export function buildKeysPanel(
     allMembers: Member[];
     providerIcons?: ProviderIconMap;
     statusNote?: string;
+    showScreen?: boolean;
+    liveAutoRefresh?: boolean;
   },
 ): {
   components: ContainerBuilder[];
@@ -3032,6 +3035,21 @@ export function buildKeysPanel(
           .setPlaceholder('切换要遥控的小弟…')
           .addOptions(memberOptions),
       ),
+    );
+  }
+
+  if (opts.showScreen) {
+    const safeScreen = (view.screenTail?.trim() || '(终端画面为空)')
+      .replace(/```/g, "'''")
+      .slice(-1800);
+    const screenCaption = opts.liveAutoRefresh
+      ? '-# 📺 **实时画面**（自动刷新中 · 每 2.5s，点「🔄 刷新」续时）'
+      : '-# 📺 **终端画面**（自动刷新已暂停 · 点「🔄 刷新」重新开启）';
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
+    );
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`${screenCaption}\n\`\`\`text\n${safeScreen}\n\`\`\``),
     );
   }
 
@@ -3142,6 +3160,17 @@ export function buildKeysPanel(
   }
 
   const row3 = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    opts.showScreen
+      ? new ButtonBuilder()
+          .setCustomId(`${KEYS_SCREEN_PREFIX}${member.id}:0`)
+          .setLabel('隐藏画面')
+          .setEmoji('🙈')
+          .setStyle(ButtonStyle.Primary)
+      : new ButtonBuilder()
+          .setCustomId(`${KEYS_SCREEN_PREFIX}${member.id}:1`)
+          .setLabel('实时画面')
+          .setEmoji('🖥️')
+          .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`${KEYS_CMD_CUSTOM_PREFIX}${member.id}`)
       .setLabel('/命令')

@@ -135,6 +135,7 @@ import {
   KEYS_MODAL_PREFIX,
   KEYS_MODEL_PREFIX,
   KEYS_REFRESH_PREFIX,
+  KEYS_SCREEN_PREFIX,
   KEYS_SEND_PREFIX,
   KEYS_SWITCH_ID,
   LIVE_ESC_PREFIX,
@@ -269,7 +270,7 @@ export class DiscordTransport implements ChatTransport {
   #lastPeekPanel = new Map<string, import('discord.js').ButtonInteraction>();
   /** 记住每个用户最近一次 /mode 面板，重敲 /mode 时自动清理旧面板 */
   #lastModePanel = new Map<string, import('discord.js').ChatInputCommandInteraction>();
-  /** 记住每个用户最近一次 /keys 遥控器面板，用于防堆积与自定义按键弹窗提交后自动刷屏 */
+  /** 记住每个用户最近一次 /keys 遥控器面板，用于防堆积、实时画面自动刷新与弹窗提交后刷屏 */
   #lastKeysPanel = new Map<
     string,
     {
@@ -277,6 +278,9 @@ export class DiscordTransport implements ChatTransport {
         | import('discord.js').ChatInputCommandInteraction
         | import('discord.js').ButtonInteraction;
       memberId: string;
+      showScreen: boolean;
+      liveTimer?: NodeJS.Timeout;
+      lastScreenText?: string;
     }
   >();
   /** 记住每个用户最近一次 /tmux list 控制台面板，新建 session/window 后原地刷新 */
@@ -507,8 +511,72 @@ export class DiscordTransport implements ChatTransport {
   async stop(): Promise<void> {
     if (this.#keepAliveTimer) clearInterval(this.#keepAliveTimer);
     this.#keepAliveTimer = undefined;
+    for (const userId of [...this.#lastKeysPanel.keys()]) {
+      this.#stopKeysLiveRefresh(userId);
+    }
+    this.#lastKeysPanel.clear();
     await this.#client.destroy();
     await this.#restAgent.close().catch(() => {});
+  }
+
+  #stopKeysLiveRefresh(userId: string): void {
+    const tracked = this.#lastKeysPanel.get(userId);
+    if (tracked?.liveTimer) {
+      clearInterval(tracked.liveTimer);
+      tracked.liveTimer = undefined;
+    }
+  }
+
+  #startKeysLiveRefresh(userId: string): void {
+    this.#stopKeysLiveRefresh(userId);
+    const initial = this.#lastKeysPanel.get(userId);
+    if (!initial || !initial.showScreen) return;
+    let ticks = 0;
+    let inFlight = false;
+    const timer = setInterval(() => {
+      if (inFlight) return;
+      const tracked = this.#lastKeysPanel.get(userId);
+      if (!tracked || !tracked.showScreen || !this.#handlers) {
+        this.#stopKeysLiveRefresh(userId);
+        return;
+      }
+      inFlight = true;
+      ticks++;
+      const isLastTick = ticks >= 12;
+      void (async () => {
+        try {
+          const view = await this.#handlers?.getMemberKeysView(tracked.memberId);
+          if (!view) {
+            this.#stopKeysLiveRefresh(userId);
+            return;
+          }
+          const changed = view.screenTail !== tracked.lastScreenText;
+          if (!changed && !isLastTick) return;
+          tracked.lastScreenText = view.screenTail;
+          const members = this.#handlers?.listActiveMembers() ?? [];
+          await tracked.interaction.editReply(
+            buildKeysPanel(view, {
+              allMembers: members,
+              providerIcons: this.#providerIcons,
+              showScreen: true,
+              liveAutoRefresh: !isLastTick,
+              ...(isLastTick
+                ? { statusNote: '📺 实时刷新已满 30s 自动暂停（点「🔄 刷新」续时）' }
+                : {}),
+            }),
+          );
+          if (isLastTick) {
+            this.#stopKeysLiveRefresh(userId);
+          }
+        } catch {
+          this.#stopKeysLiveRefresh(userId);
+        } finally {
+          inFlight = false;
+        }
+      })();
+    }, 2500);
+    timer.unref?.();
+    initial.liveTimer = timer;
   }
 
   #resolveGuild(member: Member): Guild {
@@ -2037,6 +2105,7 @@ export class DiscordTransport implements ChatTransport {
         this.#lastModePanel.set(interaction.user.id, interaction);
       }
       if (interaction.commandName === 'keys' && !interaction.options.getString('key')) {
+        this.#stopKeysLiveRefresh(interaction.user.id);
         const prev = this.#lastKeysPanel.get(interaction.user.id);
         if (prev) {
           void prev.interaction.deleteReply().catch(() => {});
@@ -2054,7 +2123,11 @@ export class DiscordTransport implements ChatTransport {
           : (members.find((m) => m.scope === 'solo' && m.threadId === interaction.channelId) ??
             members[0]);
         if (matched) {
-          this.#lastKeysPanel.set(interaction.user.id, { interaction, memberId: matched.id });
+          this.#lastKeysPanel.set(interaction.user.id, {
+            interaction,
+            memberId: matched.id,
+            showScreen: false,
+          });
         }
       }
       if (interaction.commandName === 'collab' && interaction.options.getSubcommand(false) === 'trust') {
@@ -2577,6 +2650,7 @@ export class DiscordTransport implements ChatTransport {
       const memberId = interaction.customId.slice(LIVE_KEYS_PREFIX.length);
       try {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        this.#stopKeysLiveRefresh(interaction.user.id);
         const prev = this.#lastKeysPanel.get(interaction.user.id);
         if (prev) {
           void prev.interaction.deleteReply().catch(() => {});
@@ -2586,7 +2660,12 @@ export class DiscordTransport implements ChatTransport {
           await interaction.editReply('这位小弟已经退场了。');
           return;
         }
-        this.#lastKeysPanel.set(interaction.user.id, { interaction, memberId: view.member.id });
+        this.#lastKeysPanel.set(interaction.user.id, {
+          interaction,
+          memberId: view.member.id,
+          showScreen: false,
+          lastScreenText: view.screenTail,
+        });
         const members = this.#handlers.listActiveMembers();
         const sent = await interaction.editReply(
           buildKeysPanel(view, { allMembers: members, providerIcons: this.#providerIcons }),
@@ -2616,14 +2695,20 @@ export class DiscordTransport implements ChatTransport {
             .catch(() => {});
           return;
         }
+        const tracked = this.#lastKeysPanel.get(interaction.user.id);
+        const showScreen = Boolean(tracked?.showScreen);
+        if (tracked) tracked.lastScreenText = res.view.screenTail;
         const members = this.#handlers.listActiveMembers();
         await interaction.editReply(
           buildKeysPanel(res.view, {
             allMembers: members,
             providerIcons: this.#providerIcons,
             statusNote: res.summary,
+            showScreen,
+            liveAutoRefresh: showScreen,
           }),
         );
+        if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
       } catch (err) {
         log.warn('遥控切换思考强度失败', String(err));
       }
@@ -2647,6 +2732,9 @@ export class DiscordTransport implements ChatTransport {
           await interaction.followUp({ content: `❌ ${res.error}`, flags: MessageFlags.Ephemeral }).catch(() => {});
           return;
         }
+        const tracked = this.#lastKeysPanel.get(interaction.user.id);
+        const showScreen = Boolean(tracked?.showScreen);
+        if (tracked) tracked.lastScreenText = res.screenTail;
         const members = this.#handlers.listActiveMembers();
         const desc = res.description ? `（${res.description}）` : '';
         await interaction.editReply(
@@ -2663,11 +2751,63 @@ export class DiscordTransport implements ChatTransport {
               allMembers: members,
               providerIcons: this.#providerIcons,
               statusNote: `⌨️ 刚刚发送：${res.display}${desc}`,
+              showScreen,
+              liveAutoRefresh: showScreen,
             },
           ),
         );
+        if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
       } catch (err) {
         log.warn('遥控发送按键失败', String(err));
+      }
+      return;
+    }
+
+    // /keys 遥控器：开关实时画面（开启后每 2.5s 自动刷新，持续 30s）
+    if (interaction.isButton() && interaction.customId.startsWith(KEYS_SCREEN_PREFIX)) {
+      const rest = interaction.customId.slice(KEYS_SCREEN_PREFIX.length);
+      const sep = rest.lastIndexOf(':');
+      const memberId = rest.slice(0, sep);
+      const enable = rest.slice(sep + 1) === '1';
+      try {
+        await interaction.deferUpdate();
+        const view = await this.#handlers.getMemberKeysView(memberId);
+        if (!view) {
+          await interaction
+            .followUp({ content: '⚠️ 该小弟已退场。', flags: MessageFlags.Ephemeral })
+            .catch(() => {});
+          return;
+        }
+        let tracked = this.#lastKeysPanel.get(interaction.user.id);
+        if (!tracked) {
+          tracked = {
+            interaction,
+            memberId: view.member.id,
+            showScreen: enable,
+            lastScreenText: view.screenTail,
+          };
+          this.#lastKeysPanel.set(interaction.user.id, tracked);
+        } else {
+          tracked.memberId = view.member.id;
+          tracked.showScreen = enable;
+          tracked.lastScreenText = view.screenTail;
+        }
+        const members = this.#handlers.listActiveMembers();
+        await interaction.editReply(
+          buildKeysPanel(view, {
+            allMembers: members,
+            providerIcons: this.#providerIcons,
+            showScreen: enable,
+            liveAutoRefresh: enable,
+            statusNote: enable
+              ? '📺 已开启实时画面（每 2.5s 自动刷新，持续 30s）'
+              : '🙈 已隐藏实时画面',
+          }),
+        );
+        if (enable) this.#startKeysLiveRefresh(interaction.user.id);
+        else this.#stopKeysLiveRefresh(interaction.user.id);
+      } catch (err) {
+        log.warn('切换遥控实时画面失败', String(err));
       }
       return;
     }
@@ -2682,14 +2822,20 @@ export class DiscordTransport implements ChatTransport {
           await interaction.followUp({ content: '⚠️ 该小弟已退场。', flags: MessageFlags.Ephemeral }).catch(() => {});
           return;
         }
+        const tracked = this.#lastKeysPanel.get(interaction.user.id);
+        const showScreen = Boolean(tracked?.showScreen);
+        if (tracked) tracked.lastScreenText = view.screenTail;
         const members = this.#handlers.listActiveMembers();
         await interaction.editReply(
           buildKeysPanel(view, {
             allMembers: members,
             providerIcons: this.#providerIcons,
-            statusNote: '🔄 已刷新状态',
+            statusNote: showScreen ? '🔄 已刷新画面并续时自动刷新 30s' : '🔄 已刷新状态',
+            showScreen,
+            liveAutoRefresh: showScreen,
           }),
         );
+        if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
       } catch (err) {
         log.warn('刷新遥控屏幕失败', String(err));
       }
@@ -3327,6 +3473,11 @@ export class DiscordTransport implements ChatTransport {
       const msgId = interaction.message.id;
       const origin = this.#ephemeralPanels.get(msgId);
       this.#ephemeralPanels.delete(msgId);
+      const trackedKeys = this.#lastKeysPanel.get(interaction.user.id);
+      if (trackedKeys && (!origin || origin.interaction.id === trackedKeys.interaction.id)) {
+        this.#stopKeysLiveRefresh(interaction.user.id);
+        this.#lastKeysPanel.delete(interaction.user.id);
+      }
 
       // 优先使用创建该 ephemeral 面板的原始 interaction token 真正删除消息（按钮自身的 token 无法直接删原 ephemeral 消息）
       await interaction.deferUpdate().catch(() => {});
@@ -3595,13 +3746,19 @@ export class DiscordTransport implements ChatTransport {
               .catch(() => {});
             return;
           }
+          const tracked = this.#lastKeysPanel.get(interaction.user.id);
+          const showScreen = Boolean(tracked?.showScreen);
+          if (tracked) tracked.lastScreenText = res.view.screenTail;
           await interaction.editReply(
             buildKeysPanel(res.view, {
               allMembers: members,
               providerIcons: this.#providerIcons,
               statusNote: res.summary,
+              showScreen,
+              liveAutoRefresh: showScreen,
             }),
           );
+          if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
         } catch (err) {
           log.warn('遥控执行 Agent 命令失败', String(err));
         }
@@ -3618,6 +3775,8 @@ export class DiscordTransport implements ChatTransport {
             familyId: selected,
           });
           const members = this.#handlers.listActiveMembers();
+          const tracked = this.#lastKeysPanel.get(interaction.user.id);
+          const showScreen = Boolean(tracked?.showScreen);
           if (!res || !res.ok) {
             await interaction
               .followUp({
@@ -3628,21 +3787,31 @@ export class DiscordTransport implements ChatTransport {
             // 恢复下拉框视觉状态回真实当前模型，避免停留在被拦截的选项上
             const view = await this.#handlers.getMemberKeysView(memberId).catch(() => null);
             if (view) {
+              if (tracked) tracked.lastScreenText = view.screenTail;
               await interaction
                 .editReply(
-                  buildKeysPanel(view, { allMembers: members, providerIcons: this.#providerIcons }),
+                  buildKeysPanel(view, {
+                    allMembers: members,
+                    providerIcons: this.#providerIcons,
+                    showScreen,
+                    liveAutoRefresh: showScreen,
+                  }),
                 )
                 .catch(() => {});
             }
             return;
           }
+          if (tracked) tracked.lastScreenText = res.view.screenTail;
           await interaction.editReply(
             buildKeysPanel(res.view, {
               allMembers: members,
               providerIcons: this.#providerIcons,
               statusNote: res.summary,
+              showScreen,
+              liveAutoRefresh: showScreen,
             }),
           );
+          if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
         } catch (err) {
           log.warn('遥控切换模型失败', String(err));
         }
@@ -3661,11 +3830,21 @@ export class DiscordTransport implements ChatTransport {
             return;
           }
           const tracked = this.#lastKeysPanel.get(interaction.user.id);
-          if (tracked) tracked.memberId = view.member.id;
+          const showScreen = Boolean(tracked?.showScreen);
+          if (tracked) {
+            tracked.memberId = view.member.id;
+            tracked.lastScreenText = view.screenTail;
+          }
           const members = this.#handlers.listActiveMembers();
           await interaction.editReply(
-            buildKeysPanel(view, { allMembers: members, providerIcons: this.#providerIcons }),
+            buildKeysPanel(view, {
+              allMembers: members,
+              providerIcons: this.#providerIcons,
+              showScreen,
+              liveAutoRefresh: showScreen,
+            }),
           );
+          if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
         } catch (err) {
           log.warn('切换遥控小弟失败', String(err));
         }
@@ -3970,15 +4149,20 @@ export class DiscordTransport implements ChatTransport {
       const tracked = this.#lastKeysPanel.get(interaction.user.id);
       if (res?.ok && tracked && tracked.memberId === res.member.id) {
         const members = this.#handlers.listActiveMembers();
+        const showScreen = Boolean(tracked.showScreen);
+        tracked.lastScreenText = res.view.screenTail;
         await tracked.interaction
           .editReply(
             buildKeysPanel(res.view, {
               allMembers: members,
               providerIcons: this.#providerIcons,
               statusNote: res.summary,
+              showScreen,
+              liveAutoRefresh: showScreen,
             }),
           )
           .catch(() => {});
+        if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
       }
       return;
     }
@@ -4013,6 +4197,8 @@ export class DiscordTransport implements ChatTransport {
       if (res.ok && tracked && tracked.memberId === res.member.id) {
         const members = this.#handlers.listActiveMembers();
         const desc = res.description ? `（${res.description}）` : '';
+        const showScreen = Boolean(tracked.showScreen);
+        tracked.lastScreenText = res.screenTail;
         await tracked.interaction
           .editReply(
             buildKeysPanel(
@@ -4027,10 +4213,13 @@ export class DiscordTransport implements ChatTransport {
                 allMembers: members,
                 providerIcons: this.#providerIcons,
                 statusNote: `⌨️ 刚刚发送：${res.display}${desc}`,
+                showScreen,
+                liveAutoRefresh: showScreen,
               },
             ),
           )
           .catch(() => {});
+        if (showScreen) this.#startKeysLiveRefresh(interaction.user.id);
       }
       return;
     }

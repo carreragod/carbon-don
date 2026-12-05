@@ -1012,6 +1012,7 @@ describe('Discord Format', () => {
       const rows = resolveOutboundComponents(grpMember, msg);
       assert.ok(rows?.length === 1);
       const serialized = JSON.stringify(rows[0]!.toJSON());
+      assert.ok(serialized.includes('cd:live:esc:m_g'), `expected esc button for ${JSON.stringify(msg)}`);
       assert.ok(serialized.includes('cd:live:keys:m_g'), `expected keys button for ${JSON.stringify(msg)}`);
       assert.ok(serialized.includes('cd:ctrl:open:m_g'), `expected control button for ${JSON.stringify(msg)}`);
     }
@@ -1083,6 +1084,7 @@ describe('Discord Format', () => {
     const soloReplyRows = resolveOutboundComponents(soloMember, { text: '单聊答复' });
     assert.equal(soloReplyRows?.length, 1);
     const soloReplyStr = JSON.stringify(soloReplyRows![0]!.toJSON());
+    assert.ok(soloReplyStr.includes('cd:live:esc:m_s'));
     assert.ok(soloReplyStr.includes('cd:live:keys:m_s'));
     assert.ok(soloReplyStr.includes('cd:ctrl:open:m_s'));
     const soloLive = resolveOutboundComponents(soloMember, {
@@ -1422,7 +1424,7 @@ describe('Discord Format', () => {
     assert.ok(ctrlSoloStr.includes('cd:ctrl:mode:m_ctrl:verbose'));
     assert.ok(ctrlSoloStr.includes('cd:ctrl:mode:m_ctrl:reply'));
     assert.ok(ctrlSoloStr.includes('cd:ctrl:mode:m_ctrl:quiet'));
-    assert.ok(ctrlSoloStr.includes('cd:live:keys:m_ctrl'));
+    assert.ok(!ctrlSoloStr.includes('cd:live:keys:m_ctrl'), 'control panel should not duplicate 遥控 button');
     assert.ok(ctrlSoloStr.includes('cd:dismiss:m_ctrl'));
 
     const ctrlGroup = buildMemberControlPanel({ ...member, scope: 'group' }, { collabEnabled: true });
@@ -1456,9 +1458,42 @@ describe('Discord Format', () => {
     const totalNodes = countV2Nodes(keysJson);
     assert.ok(totalNodes <= 40, `/keys panel V2 nodes ${totalNodes} exceeded 40`);
     const keysStr = JSON.stringify(keysJson);
+    assert.ok(keysStr.includes('cd:keys:scr:m_ctrl:1'));
     assert.ok(keysStr.includes('cd:keys:cmd:m_ctrl'));
     assert.ok(keysStr.includes('cd:keys:cmdc:m_ctrl'));
     assert.ok(keysStr.includes('/compact'));
     assert.ok(keysStr.includes('发PR (/ship-pr)'));
+
+    const keysWithLiveScreen = buildKeysPanel(
+      {
+        member,
+        shortcuts: agyProvider.shortcuts ?? [],
+        slashCommands: [
+          { command: '/compact', emoji: '🗜️', description: '压缩上下文', source: 'builtin' },
+        ],
+        screenTail: '✻ Compacting conversation...\n❯ ',
+        modelState: {
+          currentModelLabel: 'Opus 5.5',
+          currentFamilyId: 'opus',
+          currentEffort: 'high',
+          models: [{ id: 'opus', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }],
+          availableEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+          supportsModelSwitch: true,
+          supportsEffortSwitch: true,
+        },
+      },
+      {
+        allMembers: [member, { ...member, id: 'm_2', alias: '另一个' }],
+        showScreen: true,
+        liveAutoRefresh: true,
+      },
+    );
+    const liveKeysJson = keysWithLiveScreen.components.map((c) => c.toJSON());
+    const liveNodes = countV2Nodes(liveKeysJson);
+    assert.ok(liveNodes <= 40, `/keys live-screen panel V2 nodes ${liveNodes} exceeded 40`);
+    const liveKeysStr = JSON.stringify(liveKeysJson);
+    assert.ok(liveKeysStr.includes('cd:keys:scr:m_ctrl:0'));
+    assert.ok(liveKeysStr.includes('Compacting conversation'));
+    assert.ok(liveKeysStr.includes('自动刷新中'));
   });
 });
